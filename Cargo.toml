@@ -1,0 +1,25 @@
+[package]
+name = "repoman"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.87"
+build = "build.rs"
+
+[dependencies]
+dunce = "1"
+fs2 = "0.4"
+roxmltree = "0.20"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.59"
+features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_HiDpi", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"]
+
+[build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+lto = "thin"
+strip = true

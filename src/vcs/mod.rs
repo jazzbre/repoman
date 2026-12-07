@@ -1,0 +1,211 @@
+mod git;
+pub mod history;
+mod process;
+mod svn;
+
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+pub const PREVIEW_LIMIT: usize = 256 * 1024;
+pub type Outcome<T> = Result<T, String>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommitSource {
+    Index,
+    Selection,
+}
+
+#[derive(Clone, Copy)]
+pub struct ProviderFeatures {
+    pub commit_source: CommitSource,
+    pub fetch: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProviderKind {
+    Git,
+    Svn,
+}
+
+impl ProviderKind {
+    pub fn provider(self) -> &'static dyn Provider {
+        match self {
+            Self::Git => &git::Git,
+            Self::Svn => &svn::Subversion,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Git => "Git",
+            Self::Svn => "SVN",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Repository {
+    pub root: PathBuf,
+    pub kind: ProviderKind,
+}
+
+impl Repository {
+    pub fn detect(directory: &Path) -> Outcome<Self> {
+        let directory = dunce::canonicalize(directory).map_err(|error| error.to_string())?;
+        if !directory.is_dir() {
+            return Err("Choose a folder inside a Git repository or an SVN working copy.".into());
+        }
+        for root in directory.ancestors() {
+            for kind in [ProviderKind::Git, ProviderKind::Svn] {
+                if root.join(kind.provider().marker()).exists() {
+                    let root = kind.provider().working_root(root)?;
+                    return Ok(Self { root, kind });
+                }
+            }
+        }
+        Err("Choose a folder inside a Git repository or an SVN working copy.".into())
+    }
+
+    pub fn name(&self) -> String {
+        self.root
+            .file_name()
+            .unwrap_or(self.root.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Area {
+    Staged,
+    Working,
+    Untracked,
+    Versioned,
+    Missing,
+    Blocked,
+}
+
+impl Area {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Staged => "Staged",
+            Self::Working => "Unstaged",
+            Self::Untracked => "Untracked",
+            Self::Versioned => "Versioned",
+            Self::Missing => "Missing",
+            Self::Blocked => "Attention",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub path: String,
+    pub previous_path: Option<String>,
+    pub status: String,
+    pub area: Area,
+}
+
+#[derive(Default)]
+pub struct Snapshot {
+    pub reference: String,
+    pub changes: Vec<Change>,
+    pub groups: [Vec<usize>; 2],
+}
+
+impl Snapshot {
+    pub fn new(reference: String, changes: Vec<Change>) -> Self {
+        let mut groups = [Vec::new(), Vec::new()];
+        for (index, change) in changes.iter().enumerate() {
+            groups[usize::from(change.area == Area::Staged)].push(index);
+        }
+        Self {
+            reference,
+            changes,
+            groups,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Stage,
+    Unstage,
+    Add,
+    MarkDeleted,
+    Commit,
+    Fetch,
+}
+
+impl Action {
+    pub fn progress(self) -> &'static str {
+        match self {
+            Self::Stage => "Staging",
+            Self::Unstage => "Unstaging",
+            Self::Add => "Scheduling additions",
+            Self::MarkDeleted => "Scheduling deletions",
+            Self::Commit => "Committing",
+            Self::Fetch => "Fetching",
+        }
+    }
+}
+
+pub trait Provider: Sync + history::RevisionReader {
+    fn features(&self) -> ProviderFeatures;
+    fn marker(&self) -> &'static str;
+    fn working_root(&self, directory: &Path) -> Outcome<PathBuf>;
+    fn status(&self, repository: &Repository, keys: &[PathBuf]) -> Outcome<Snapshot>;
+    fn diff(&self, repository: &Repository, keys: &[PathBuf], change: &Change) -> Outcome<String>;
+    fn apply(
+        &self,
+        repository: &Repository,
+        keys: &[PathBuf],
+        action: Action,
+        changes: &[Change],
+        message: &str,
+        temporary_directory: &Path,
+    ) -> Outcome<String>;
+}
+
+fn checked_root(output: Vec<u8>) -> Outcome<PathBuf> {
+    let path = std::str::from_utf8(&output)
+        .map_err(|error| error.to_string())?
+        .trim_end_matches(['\r', '\n']);
+    dunce::canonicalize(path).map_err(|error| error.to_string())
+}
+
+fn new_file_preview(root: &Path, change: &Change) -> Outcome<String> {
+    let path = root.join(&change.path);
+    let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+    if metadata.is_symlink() {
+        return fs::read_link(path)
+            .map(|target| format!("Symbolic link to {}", target.display()))
+            .map_err(|error| error.to_string());
+    }
+    if metadata.is_dir() {
+        return Ok("Directory".into());
+    }
+    if !metadata.is_file() {
+        return Ok("No file preview available.".into());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(PREVIEW_LIMIT as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|error| error.to_string())?;
+    if bytes.contains(&0) {
+        return Ok(format!("Binary file ({} bytes)", metadata.len()));
+    }
+    let contents = String::from_utf8_lossy(&bytes[..bytes.len().min(PREVIEW_LIMIT)]);
+    let mut preview = format!("+++ {}\n", change.path);
+    for line in contents.lines() {
+        preview.push('+');
+        preview.push_str(line);
+        preview.push('\n');
+    }
+    if bytes.len() > PREVIEW_LIMIT {
+        preview.push_str("\n[Preview truncated]");
+    }
+    Ok(preview)
+}

@@ -1,0 +1,752 @@
+use super::*;
+use crate::ui::browser::{FilePage, Inspector, Page};
+use crate::ui::diff::LineKind;
+use crate::vcs::history::History;
+
+pub(super) const fn rgb(red: u32, green: u32, blue: u32) -> u32 {
+    red | (green << 8) | (blue << 16)
+}
+pub(super) const CHROME: u32 = rgb(28, 28, 29);
+pub(super) const PANEL: u32 = rgb(43, 43, 44);
+pub(super) const CANVAS: u32 = rgb(33, 33, 34);
+pub(super) const INSPECT: u32 = rgb(48, 48, 49);
+pub(super) const EDGE: u32 = rgb(69, 69, 71);
+pub(super) const INK: u32 = rgb(229, 229, 231);
+pub(super) const MUTED: u32 = rgb(172, 172, 177);
+pub(super) const ACCENT: u32 = rgb(75, 181, 240);
+const SELECTED: u32 = rgb(42, 94, 157);
+const GRAPH: [u32; 6] = [
+    rgb(246, 164, 45),
+    rgb(119, 187, 101),
+    rgb(72, 166, 228),
+    rgb(201, 124, 206),
+    rgb(238, 127, 99),
+    rgb(99, 196, 185),
+];
+
+pub(super) struct Surface {
+    pub snapshot: Option<Arc<Snapshot>>,
+    pub log: Option<Arc<History>>,
+    pub files: Option<Arc<FilePage>>,
+    pub file_rows: Vec<usize>,
+    pub expanded: std::collections::HashSet<String>,
+    pub diff: Option<Arc<FormattedDiff>>,
+    pub message: String,
+    pub page: Page,
+    pub tab: Inspector,
+    pub git: bool,
+    pub sidebar_width: Option<i32>,
+    pub files_percent: i32,
+    pub history_percent: i32,
+    pub unstaged_percent: i32,
+    pub split_local: bool,
+    pub split_history: bool,
+    pub revision: Option<usize>,
+    pub selected_file: Option<usize>,
+    pub repo_names: Vec<String>,
+    pub workspaces: Vec<String>,
+    pub bold: HFONT,
+    pub mono: HFONT,
+    pub small: HFONT,
+    pub icon: HFONT,
+    pub normal: HFONT,
+    pub background: HBRUSH,
+    pub chrome: HBRUSH,
+}
+
+impl Surface {
+    pub unsafe fn new(window: HWND) -> Self {
+        let normal = SendMessageW(window, WM_GETFONT, 0, 0) as HFONT;
+        let mut base: LOGFONTW = zeroed();
+        GetObjectW(
+            normal,
+            size_of::<LOGFONTW>() as i32,
+            (&mut base as *mut LOGFONTW).cast(),
+        );
+        let font = |family: &str, weight, height| {
+            let mut description = base;
+            description.lfWeight = weight;
+            description.lfHeight = height;
+            description.lfFaceName.fill(0);
+            for (field, unit) in description.lfFaceName.iter_mut().zip(family.encode_utf16()) {
+                *field = unit;
+            }
+            CreateFontIndirectW(&description)
+        };
+        Self {
+            snapshot: None,
+            log: None,
+            files: None,
+            file_rows: Vec::new(),
+            expanded: Default::default(),
+            diff: None,
+            message: String::new(),
+            page: Page::Local,
+            tab: Inspector::Commit,
+            git: true,
+            sidebar_width: None,
+            files_percent: 43,
+            history_percent: 49,
+            unstaged_percent: 50,
+            split_local: true,
+            split_history: false,
+            revision: None,
+            selected_file: None,
+            repo_names: Vec::new(),
+            workspaces: Vec::new(),
+            bold: font("Segoe UI", 600, base.lfHeight),
+            mono: font("Consolas", 400, base.lfHeight),
+            small: font("Segoe UI", 400, base.lfHeight * 9 / 10),
+            icon: font("Segoe MDL2 Assets", 400, base.lfHeight * 4 / 3),
+            normal,
+            background: CreateSolidBrush(PANEL),
+            chrome: CreateSolidBrush(CHROME),
+        }
+    }
+    pub fn split(&self) -> bool {
+        if self.page == Page::Local {
+            self.split_local
+        }
+        else {
+            self.tab == Inspector::Changes && self.split_history
+        }
+    }
+    fn change(&self, control: i32, row: usize) -> Option<&crate::vcs::Change> {
+        let snapshot = self.snapshot.as_ref()?;
+        snapshot
+            .changes
+            .get(*snapshot.groups[(control == STAGED) as usize].get(row)?)
+    }
+    pub fn row_text(&self, control: i32, row: usize) -> &str {
+        match control {
+            CHANGES | STAGED => self.change(control, row).map_or("", |change| &change.path),
+            HISTORY_LIST => self
+                .log
+                .as_ref()
+                .and_then(|log| log.revisions.get(row))
+                .map_or("", |revision| &revision.subject),
+            REVISION_FILES => self
+                .files
+                .as_ref()
+                .and_then(|files| files.nodes.get(*self.file_rows.get(row)?))
+                .map_or("", |node| &node.file.path),
+            SPLIT_OLD | SPLIT_NEW => self
+                .diff
+                .as_ref()
+                .and_then(|diff| diff.split.rows.get(row))
+                .map_or("", |pair| &pair[(control == SPLIT_NEW) as usize].text),
+            _ => "",
+        }
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            for font in [self.bold, self.mono, self.small, self.icon] {
+                DeleteObject(font);
+            }
+            DeleteObject(self.background);
+            DeleteObject(self.chrome);
+        }
+    }
+}
+
+pub(super) unsafe fn surface<'a>(window: HWND) -> Option<&'a RefCell<Surface>> {
+    (GetWindowLongPtrW(window, GWLP_USERDATA) as *const RefCell<Surface>).as_ref()
+}
+
+pub(super) fn rect(x: i32, y: i32, right: i32, bottom: i32) -> RECT {
+    RECT {
+        left: x,
+        top: y,
+        right,
+        bottom,
+    }
+}
+pub(super) unsafe fn fill(dc: HDC, area: RECT, color: u32) {
+    SetDCBrushColor(dc, color);
+    FillRect(dc, &area, GetStockObject(DC_BRUSH) as HBRUSH);
+}
+pub(super) unsafe fn label(
+    dc: HDC,
+    font: HFONT,
+    color: u32,
+    text: &str,
+    mut area: RECT,
+    flags: u32,
+) {
+    SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT as i32);
+    SetTextColor(dc, color);
+    let value = wide(text);
+    DrawTextW(
+        dc,
+        value.as_ptr(),
+        (value.len() - 1) as i32,
+        &mut area,
+        DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | flags,
+    );
+}
+unsafe fn measure(dc: HDC, font: HFONT, text: &str) -> i32 {
+    SelectObject(dc, font);
+    let text = wide(text);
+    let mut size: SIZE = zeroed();
+    GetTextExtentPoint32W(dc, text.as_ptr(), (text.len() - 1) as i32, &mut size);
+    size.cx
+}
+unsafe fn line(dc: HDC, color: u32, x: i32, y: i32, to_x: i32, to_y: i32) {
+    SelectObject(dc, GetStockObject(DC_PEN));
+    SetDCPenColor(dc, color);
+    MoveToEx(dc, x, y, null_mut());
+    LineTo(dc, to_x, to_y);
+}
+unsafe fn dot(dc: HDC, color: u32, x: i32, y: i32, r: i32) {
+    SelectObject(dc, GetStockObject(DC_PEN));
+    SelectObject(dc, GetStockObject(DC_BRUSH));
+    SetDCPenColor(dc, color);
+    SetDCBrushColor(dc, color);
+    Ellipse(dc, x - r, y - r, x + r + 1, y + r + 1);
+}
+fn file_badge(status: &str) -> (&str, u32) {
+    match status {
+        "Added" | "New" | "A" => ("+", rgb(70, 167, 90)),
+        "Deleted" | "Missing" | "D" => ("−", rgb(202, 87, 86)),
+        "Renamed" | "R" => ("R", rgb(92, 144, 191)),
+        "Conflict" => ("!", rgb(207, 89, 82)),
+        "Modified" | "M" | "Properties" => ("M", rgb(187, 149, 43)),
+        _ => ("•", rgb(105, 126, 150)),
+    }
+}
+pub(super) fn initials(author: &str) -> String {
+    author
+        .split_whitespace()
+        .take(2)
+        .filter_map(|word| word.chars().next())
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+pub(super) unsafe fn draw_row(window: HWND, control: i32, draw: &NMLVCUSTOMDRAW, data: &Surface) {
+    let list = draw.nmcd.hdr.hwndFrom;
+    let row = draw.nmcd.dwItemSpec;
+    let dc = draw.nmcd.hdc;
+    let saved = SaveDC(dc);
+    let mut bounds: RECT = zeroed();
+    SendMessageW(list, LVM_GETITEMRECT, row, &mut bounds as *mut _ as isize);
+    let mut client: RECT = zeroed();
+    GetClientRect(list, &mut client);
+    let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(window).max(96) as i32;
+    let scale = |v: i32| (v * dpi + 48) / 96;
+    let top = bounds.top;
+    let bottom = bounds.bottom;
+    let center_y = (top + bottom) / 2;
+    let selected = SendMessageW(list, LVM_GETITEMSTATE, row, LVIS_SELECTED as isize) != 0;
+    let background = if selected {
+        if GetFocus() == list {
+            SELECTED
+        }
+        else {
+            rgb(72, 72, 74)
+        }
+    }
+    else if control == REVISION_FILES && data.tab == Inspector::Commit {
+        INSPECT
+    }
+    else {
+        CANVAS
+    };
+    fill(dc, rect(0, top, client.right, bottom), background);
+    let mut x = bounds.left + scale(7);
+    match control {
+        CHANGES | STAGED | REVISION_FILES => {
+            let mut name = "";
+            let mut status = "";
+            let mut directory = false;
+            let mut tree = false;
+            if control == REVISION_FILES {
+                if let Some(node) = data
+                    .files
+                    .as_ref()
+                    .and_then(|files| files.nodes.get(*data.file_rows.get(row)?))
+                {
+                    tree = data.tab == Inspector::Tree;
+                    directory = node.directory;
+                    name = if tree {
+                        node.file.path.rsplit('/').next().unwrap_or(&node.file.path)
+                    }
+                    else {
+                        &node.file.path
+                    };
+                    status = &node.file.status;
+                    if tree {
+                        x += scale(14) * node.depth.min(40) as i32;
+                        let caret = if directory && data.expanded.contains(&node.file.path) {
+                            "⌄"
+                        }
+                        else if directory {
+                            "›"
+                        }
+                        else {
+                            ""
+                        };
+                        label(
+                            dc,
+                            data.normal,
+                            MUTED,
+                            caret,
+                            rect(x, top, x + scale(12), bottom),
+                            0,
+                        );
+                        x += scale(13);
+                    }
+                }
+            }
+            else if let Some(change) = data.change(control, row) {
+                name = &change.path;
+                status = &change.status;
+            }
+            if !tree && !name.is_empty() {
+                let (mark, color) = file_badge(status);
+                let badge = rect(x, center_y - scale(7), x + scale(15), center_y + scale(7));
+                fill(dc, badge, color);
+                label(dc, data.small, rgb(255, 255, 255), mark, badge, DT_CENTER);
+                x += scale(20);
+            }
+            if !name.is_empty() {
+                label(
+                    dc,
+                    data.icon,
+                    if directory {
+                        rgb(214, 177, 106)
+                    }
+                    else {
+                        MUTED
+                    },
+                    if directory {
+                        "\u{e8b7}"
+                    }
+                    else {
+                        "\u{e7c3}"
+                    },
+                    rect(x, top, x + scale(18), bottom),
+                    0,
+                );
+                label(
+                    dc,
+                    data.normal,
+                    INK,
+                    name,
+                    rect(x + scale(20), top, bounds.right - scale(3), bottom),
+                    0,
+                );
+            }
+        }
+        HISTORY_LIST => {
+            if let Some(revision) = data.log.as_ref().and_then(|log| log.revisions.get(row)) {
+                let graph = &revision.graph;
+                let lane_x = |lane: usize| scale(10) + scale(13) * lane.min(15) as i32;
+                let mut max_lane = graph.lane;
+                for &(from, target_lane, color) in &graph.edges {
+                    max_lane = max_lane.max(from).max(target_lane);
+                    if from != graph.lane {
+                        line(
+                            dc,
+                            GRAPH[color % 6],
+                            lane_x(from),
+                            top,
+                            lane_x(from),
+                            center_y,
+                        );
+                    }
+                    line(
+                        dc,
+                        GRAPH[color % 6],
+                        lane_x(from),
+                        center_y,
+                        lane_x(target_lane),
+                        bottom,
+                    );
+                }
+                if graph.incoming {
+                    line(
+                        dc,
+                        GRAPH[graph.color % 6],
+                        lane_x(graph.lane),
+                        top,
+                        lane_x(graph.lane),
+                        center_y,
+                    );
+                }
+                dot(
+                    dc,
+                    GRAPH[graph.color % 6],
+                    lane_x(graph.lane),
+                    center_y,
+                    scale(3),
+                );
+                x = lane_x(max_lane) + scale(12);
+                let width = client.right;
+                let date_x = width - scale(112);
+                let hash_x = date_x - scale(76);
+                let author_x = hash_x - (width / 7).clamp(scale(80), scale(170));
+                if !revision.refs.is_empty() {
+                    let tag = revision.refs.split(", ").next().unwrap_or("");
+                    let badge_width = (measure(dc, data.small, tag) + scale(12)).min(scale(140));
+                    let chip = rect(x, top + scale(2), x + badge_width, bottom - scale(2));
+                    fill(dc, chip, rgb(101, 76, 45));
+                    label(dc, data.small, rgb(255, 221, 160), tag, chip, DT_CENTER);
+                    x += badge_width + scale(5);
+                }
+                label(
+                    dc,
+                    if selected {
+                        data.bold
+                    }
+                    else {
+                        data.normal
+                    },
+                    INK,
+                    &revision.subject,
+                    rect(x, top, author_x - scale(10), bottom),
+                    0,
+                );
+                let avatar = rect(
+                    author_x,
+                    center_y - scale(8),
+                    author_x + scale(18),
+                    center_y + scale(8),
+                );
+                fill(dc, avatar, rgb(67, 132, 90));
+                label(
+                    dc,
+                    data.small,
+                    INK,
+                    &initials(&revision.author),
+                    avatar,
+                    DT_CENTER,
+                );
+                label(
+                    dc,
+                    data.normal,
+                    INK,
+                    &revision.author,
+                    rect(author_x + scale(23), top, hash_x - scale(4), bottom),
+                    0,
+                );
+                label(
+                    dc,
+                    data.small,
+                    MUTED,
+                    revision.id.get(..8).unwrap_or(&revision.id),
+                    rect(hash_x, top, date_x - scale(5), bottom),
+                    0,
+                );
+                label(
+                    dc,
+                    data.small,
+                    MUTED,
+                    revision.date.get(..16).unwrap_or(&revision.date),
+                    rect(date_x, top, width, bottom),
+                    0,
+                );
+            }
+        }
+        SPLIT_OLD | SPLIT_NEW => {
+            if let Some(pair) = data.diff.as_ref().and_then(|diff| diff.split.rows.get(row)) {
+                let entry = &pair[(control == SPLIT_NEW) as usize];
+                let background = if selected {
+                    SELECTED
+                }
+                else {
+                    match entry.kind {
+                        LineKind::Added => rgb(52, 88, 59),
+                        LineKind::Removed => rgb(93, 56, 57),
+                        LineKind::Hunk => rgb(42, 44, 47),
+                        LineKind::Padding => rgb(46, 46, 48),
+                        _ => rgb(38, 38, 39),
+                    }
+                };
+                fill(dc, rect(0, top, client.right, bottom), background);
+                let gutter = bounds.left + scale(46);
+                if let Some(number) = entry.number {
+                    label(
+                        dc,
+                        data.mono,
+                        MUTED,
+                        &number.to_string(),
+                        rect(bounds.left, top, gutter - scale(5), bottom),
+                        DT_RIGHT,
+                    );
+                }
+                line(dc, EDGE, gutter, top, gutter, bottom);
+                let text = &entry.text;
+                SelectObject(dc, data.mono);
+                SetTextColor(
+                    dc,
+                    if entry.kind == LineKind::Hunk {
+                        MUTED
+                    }
+                    else {
+                        INK
+                    },
+                );
+                SetBkMode(dc, TRANSPARENT as i32);
+                let mut area = rect(gutter + scale(5), top, bounds.right, bottom);
+                let value = wide(text);
+                DrawTextW(
+                    dc,
+                    value.as_ptr(),
+                    (value.len() - 1) as i32,
+                    &mut area,
+                    DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_EXPANDTABS,
+                );
+            }
+            else if row == 0 {
+                label(
+                    dc,
+                    data.normal,
+                    MUTED,
+                    &data.message,
+                    rect(scale(8), top, client.right, bottom),
+                    0,
+                );
+            }
+        }
+        _ => {}
+    }
+    RestoreDC(dc, saved);
+}
+
+pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
+    let dc = item.hDC;
+    let saved = SaveDC(dc);
+    let r = item.rcItem;
+    let id = item.CtlID as i32;
+    let on = match id {
+        LOCAL_PAGE => data.page == Page::Local,
+        HISTORY_PAGE_BUTTON => data.page == Page::History,
+        TAB_COMMIT => data.tab == Inspector::Commit,
+        TAB_CHANGES => data.tab == Inspector::Changes,
+        TAB_TREE => data.tab == Inspector::Tree,
+        _ => false,
+    };
+    let disabled = item.itemState & ODS_DISABLED != 0;
+    let pressed = item.itemState & ODS_SELECTED != 0;
+    let fg = if disabled {
+        rgb(111, 111, 113)
+    }
+    else {
+        INK
+    };
+    let text = handle_text(item.hwndItem);
+    let scale = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(item.hwndItem).max(96) as i32;
+    let s = |v: i32| v * scale / 96;
+    match id {
+        WORKSPACE => {
+            fill(
+                dc,
+                r,
+                if pressed {
+                    SELECTED
+                }
+                else {
+                    PANEL
+                },
+            );
+            if let Some(name) = data.workspaces.get(item.itemID as usize) {
+                label(
+                    dc,
+                    data.normal,
+                    INK,
+                    name,
+                    rect(r.left + s(6), r.top, r.right - s(4), r.bottom),
+                    0,
+                );
+            }
+        }
+        REPOSITORIES => {
+            let selected = item.itemState & ODS_SELECTED != 0;
+            fill(
+                dc,
+                r,
+                if selected {
+                    PANEL
+                }
+                else {
+                    CHROME
+                },
+            );
+            if let Some(name) = data.repo_names.get(item.itemID as usize) {
+                dot(
+                    dc,
+                    if selected {
+                        ACCENT
+                    }
+                    else {
+                        rgb(123, 143, 128)
+                    },
+                    r.left + s(10),
+                    (r.top + r.bottom) / 2,
+                    s(3),
+                );
+                label(
+                    dc,
+                    data.normal,
+                    if selected {
+                        INK
+                    }
+                    else {
+                        MUTED
+                    },
+                    name,
+                    rect(r.left + s(19), r.top, r.right - s(7), r.bottom),
+                    0,
+                );
+            }
+            fill(
+                dc,
+                rect(r.right - 1, r.top + s(3), r.right, r.bottom - s(3)),
+                EDGE,
+            );
+            if selected {
+                fill(dc, rect(r.left, r.bottom - s(2), r.right, r.bottom), ACCENT);
+            }
+        }
+        ADD_REPO | REFRESH | FETCH => {
+            fill(
+                dc,
+                r,
+                if pressed {
+                    EDGE
+                }
+                else {
+                    CHROME
+                },
+            );
+            let (glyph, caption) = match id {
+                ADD_REPO => ("\u{e8f4}", "Open repo"),
+                FETCH => ("\u{e896}", "Fetch"),
+                _ => ("\u{e72c}", "Refresh"),
+            };
+            let split = r.top + (r.bottom - r.top) * 55 / 100;
+            label(
+                dc,
+                data.icon,
+                fg,
+                glyph,
+                rect(r.left, r.top + s(1), r.right, split + s(2)),
+                DT_CENTER,
+            );
+            label(
+                dc,
+                data.small,
+                fg,
+                caption,
+                rect(r.left, split, r.right, r.bottom),
+                DT_CENTER,
+            );
+        }
+        LOCAL_PAGE | HISTORY_PAGE_BUTTON => {
+            fill(
+                dc,
+                r,
+                if on || pressed {
+                    rgb(64, 64, 66)
+                }
+                else {
+                    PANEL
+                },
+            );
+            label(
+                dc,
+                data.icon,
+                if on {
+                    ACCENT
+                }
+                else {
+                    MUTED
+                },
+                if id == LOCAL_PAGE {
+                    "\u{e8a5}"
+                }
+                else {
+                    "\u{e81c}"
+                },
+                rect(r.left + s(10), r.top, r.left + s(29), r.bottom),
+                0,
+            );
+            label(
+                dc,
+                data.normal,
+                fg,
+                &text,
+                rect(r.left + s(34), r.top, r.right - s(5), r.bottom),
+                0,
+            );
+        }
+        TAB_COMMIT | TAB_CHANGES | TAB_TREE => {
+            fill(dc, r, PANEL);
+            label(
+                dc,
+                data.bold,
+                if on {
+                    ACCENT
+                }
+                else {
+                    fg
+                },
+                &text,
+                r,
+                DT_CENTER,
+            );
+            if on {
+                fill(dc, rect(r.left, r.bottom - s(2), r.right, r.bottom), ACCENT);
+            }
+        }
+        CHIP => {
+            fill(dc, r, INSPECT);
+            if let Some(revision) = data
+                .log
+                .as_ref()
+                .and_then(|log| log.revisions.get(data.revision?))
+            {
+                let square = rect(
+                    r.left + s(5),
+                    r.top + s(8),
+                    r.right - s(5),
+                    r.top + s(8) + r.right - r.left - s(10),
+                );
+                fill(dc, square, rgb(72, 145, 89));
+                label(
+                    dc,
+                    data.bold,
+                    INK,
+                    &initials(&revision.author),
+                    square,
+                    DT_CENTER,
+                );
+            }
+        }
+        _ => {
+            fill(
+                dc,
+                r,
+                if disabled {
+                    rgb(49, 49, 51)
+                }
+                else if pressed {
+                    SELECTED
+                }
+                else {
+                    rgb(65, 65, 68)
+                },
+            );
+            label(dc, data.normal, fg, &text, r, DT_CENTER);
+        }
+    }
+    if item.itemState & ODS_FOCUS != 0 {
+        let focus = rect(r.left + 2, r.top + 2, r.right - 2, r.bottom - 2);
+        DrawFocusRect(dc, &focus);
+    }
+    RestoreDC(dc, saved);
+}
