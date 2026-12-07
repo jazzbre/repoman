@@ -1,5 +1,7 @@
 #[path = "drawing.rs"]
 mod drawing;
+#[path = "splash.rs"]
+mod splash;
 #[path = "workspace.rs"]
 mod workspace;
 use super::controls::*;
@@ -89,6 +91,13 @@ unsafe extern "system" fn main_proc(
         }
         WM_SIZE => {
             queue(window, Event::Resize);
+            0
+        }
+        WM_WINDOWPOSCHANGED if data != 0 => {
+            let position = &*(data as *const WINDOWPOS);
+            if position.flags & (SWP_NOMOVE | SWP_NOSIZE) != (SWP_NOMOVE | SWP_NOSIZE) {
+                splash::center_on_owner(window);
+            }
             0
         }
         WM_TIMER if parameter == REFERENCE_RENDER_TIMER => {
@@ -455,6 +464,7 @@ impl Window {
                     std::io::Error::last_os_error()
                 ));
             }
+            splash::show(handle);
             let surface = Box::new(RefCell::new(Surface::new(handle)));
             SetWindowLongPtrW(
                 handle,
@@ -911,6 +921,7 @@ impl Window {
                 if GetMessageW(&mut message, null_mut(), 0, 0) <= 0 {
                     return None;
                 }
+                splash::dismiss_on_owner_click(self.handle, &message);
                 if message.message == WM_KEYDOWN {
                     let control = GetKeyState(VK_CONTROL as i32) < 0;
                     match message.wParam as u16 {
