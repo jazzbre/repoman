@@ -1,7 +1,7 @@
 use super::platform::FormattedDiff;
-use crate::vcs::history::{History, RevisionFile, HISTORY_PAGE};
+use crate::vcs::history::{History, HistoryScope, RevisionFile, HISTORY_PAGE};
 use crate::vcs::{Outcome, ProviderKind, Repository};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -109,7 +109,7 @@ impl FilePage {
 #[derive(Clone, PartialEq, Eq)]
 pub enum Read {
     Log {
-        reference: Option<String>,
+        scope: HistoryScope,
         limit: usize,
     },
     Files {
@@ -135,9 +135,16 @@ impl Read {
 }
 
 pub enum ReadResult {
-    Log(Arc<History>),
+    Log(Arc<History>, Vec<Option<usize>>),
     Files(Arc<FilePage>),
     Preview(Arc<FormattedDiff>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HistoryRefresh {
+    Idle,
+    Revisions,
+    RevisionsAndReferences,
 }
 
 pub struct Browser {
@@ -148,10 +155,12 @@ pub struct Browser {
     pub files: Option<Arc<FilePage>>,
     pub file: Option<usize>,
     pub preview: Option<Arc<FormattedDiff>>,
-    pub reference: Option<String>,
+    pub scope: HistoryScope,
     pub limit: usize,
     pub expanded: HashSet<String>,
-    restore_revision: Option<String>,
+    pending_history: HistoryRefresh,
+    pub loading_log: bool,
+    pub log_error: Option<String>,
     pub generation: u64,
     pub busy: Option<Read>,
     pub error: Option<String>,
@@ -167,10 +176,12 @@ impl Default for Browser {
             files: None,
             file: None,
             preview: None,
-            reference: None,
+            scope: HistoryScope::All,
             limit: HISTORY_PAGE,
             expanded: HashSet::new(),
-            restore_revision: None,
+            pending_history: HistoryRefresh::RevisionsAndReferences,
+            loading_log: false,
+            log_error: None,
             generation: 0,
             busy: None,
             error: None,
@@ -179,20 +190,26 @@ impl Default for Browser {
 }
 
 impl Browser {
-    pub fn refresh(&mut self) {
-        self.restore_revision = None;
-        self.generation += 1;
-        self.log = None;
-        self.select_revision(None);
+    pub fn show_history(&mut self, scope: HistoryScope) {
+        self.page = Page::History;
+        if self.scope != scope || self.log_error.is_some() {
+            self.scope = scope;
+            self.limit = HISTORY_PAGE;
+            self.request_log(HistoryRefresh::Revisions);
+        }
     }
 
     pub fn reload_history(&mut self) {
-        let previous = self
-            .log
-            .as_ref()
-            .and_then(|log| Some(log.revisions.get(self.revision?)?.id.clone()));
-        self.refresh();
-        self.restore_revision = previous;
+        self.request_log(HistoryRefresh::RevisionsAndReferences);
+    }
+
+    fn request_log(&mut self, refresh: HistoryRefresh) {
+        self.generation += 1;
+        if self.pending_history != HistoryRefresh::RevisionsAndReferences {
+            self.pending_history = refresh;
+        }
+        self.log_error = None;
+        self.error = None;
     }
 
     pub fn select_revision(&mut self, revision: Option<usize>) {
@@ -216,17 +233,16 @@ impl Browser {
         self.tab = tab;
     }
 
-    pub fn wanted(&self, kind: ProviderKind) -> Option<Read> {
-        if self.error.is_some() {
-            return None;
-        }
-        if self.log.is_none() && (self.page == Page::History || kind == ProviderKind::Git) {
-            return Some(Read::Log {
-                reference: self.reference.clone(),
+    pub fn wanted_log(&self, kind: ProviderKind) -> Option<Read> {
+        (self.pending_history != HistoryRefresh::Idle && (self.page == Page::History || kind == ProviderKind::Git))
+            .then(|| Read::Log {
+                scope: self.scope.clone(),
                 limit: self.limit,
-            });
-        }
-        if self.page != Page::History {
+            })
+    }
+
+    pub fn wanted_detail(&self) -> Option<Read> {
+        if self.error.is_some() || self.page != Page::History {
             return None;
         }
         let revision = self.revision?;
@@ -248,14 +264,26 @@ impl Browser {
         None
     }
 
-    pub fn accept(&mut self, result: Outcome<ReadResult>) {
+    pub fn accept(&mut self, read: &Read, result: Outcome<ReadResult>) {
+        if matches!(read, Read::Log { .. }) {
+            self.pending_history = HistoryRefresh::Idle;
+        }
         match result {
-            Ok(ReadResult::Log(log)) => {
-                let selected = self
-                    .restore_revision
-                    .take()
-                    .and_then(|id| log.revisions.iter().position(|revision| revision.id == id));
-                self.select_revision(selected.or_else(|| (!log.revisions.is_empty()).then_some(0)));
+            Ok(ReadResult::Log(log, previous_rows)) => {
+                if self.log.as_ref().is_some_and(|previous| Arc::ptr_eq(previous, &log)) {
+                    return;
+                }
+                self.generation += 1;
+                let previous_id = self.log.as_ref().and_then(|history| history.revisions.get(self.revision?))
+                    .map(|revision| &revision.id);
+                let selection = self.revision.and_then(|index| previous_rows.get(index).copied().flatten())
+                    .or_else(|| (!log.revisions.is_empty()).then_some(0));
+                if previous_id == selection.map(|index| &log.revisions[index].id) {
+                    self.revision = selection;
+                }
+                else {
+                    self.select_revision(selection);
+                }
                 self.log = Some(log);
             }
             Ok(ReadResult::Files(files)) => {
@@ -263,6 +291,7 @@ impl Browser {
                 self.files = Some(files);
             }
             Ok(ReadResult::Preview(preview)) => self.preview = Some(preview),
+            Err(error) if matches!(read, Read::Log { .. }) => self.log_error = Some(error),
             Err(error) => self.error = Some(error),
         }
     }
@@ -275,12 +304,34 @@ impl Browser {
     ) -> impl FnOnce() -> Outcome<ReadResult> + Send + 'static {
         let log = self.log.clone();
         let files = self.files.clone();
+        let reuse_references = self.pending_history == HistoryRefresh::Revisions;
         move || {
             let provider = repository.kind.provider();
             match read {
-                Read::Log { reference, limit } => provider
-                    .history(&repository, &keys, reference.as_deref(), limit)
-                    .map(|result| ReadResult::Log(Arc::new(result))),
+                Read::Log { scope, limit } => provider
+                    .history(&repository, &keys, &scope, limit,
+                        log.as_deref().filter(|_| reuse_references))
+                    .map(|mut result| {
+                        if let Some(previous) = log {
+                            if *previous == result {
+                                return ReadResult::Log(previous, Vec::new());
+                            }
+                            if previous.references == result.references {
+                                result.references = previous.references.clone();
+                            }
+                            if previous.scope != result.scope {
+                                return ReadResult::Log(Arc::new(result), Vec::new());
+                            }
+                            let positions: HashMap<_, _> = result.revisions.iter().enumerate()
+                                .map(|(index, revision)| (revision.id.as_str(), index)).collect();
+                            let previous_rows = previous.revisions.iter()
+                                .map(|revision| positions.get(revision.id.as_str()).copied()).collect();
+                            ReadResult::Log(Arc::new(result), previous_rows)
+                        }
+                        else {
+                            ReadResult::Log(Arc::new(result), Vec::new())
+                        }
+                    }),
                 Read::Files { revision, tree } => {
                     let log = log.ok_or("History is unavailable.")?;
                     let files = provider.revision_files(

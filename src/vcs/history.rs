@@ -1,18 +1,21 @@
 use super::process::Client;
 use super::*;
 use std::fmt::Write;
+use std::sync::Arc;
 
 pub const HISTORY_PAGE: usize = 200;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reference {
     pub group: &'static str,
     pub name: String,
     pub target: String,
     pub current: bool,
+    pub upstream: Option<super::branches::Upstream>,
+    pub symbolic: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub struct Revision {
     pub id: String,
     pub parents: Vec<String>,
@@ -25,7 +28,7 @@ pub struct Revision {
     pub graph: GraphRow,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub struct GraphRow {
     pub lane: usize,
     pub color: usize,
@@ -33,13 +36,29 @@ pub struct GraphRow {
     pub incoming: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
+pub enum HistoryScope {
+    #[default]
+    All,
+    Reference(String),
+    File(String),
+}
+
+#[derive(Default, PartialEq, Eq)]
 pub struct History {
+    pub scope: HistoryScope,
+    current_branch_index: Option<usize>,
     pub revisions: Vec<Revision>,
-    pub references: Vec<Reference>,
+    pub references: Arc<[Reference]>,
     pub more: bool,
     pub project_url: String,
     pub root_url: String,
+}
+
+impl History {
+    pub fn current_branch(&self) -> Option<&Reference> {
+        self.references.get(self.current_branch_index?)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -55,8 +74,9 @@ pub trait RevisionReader {
         &self,
         repository: &Repository,
         keys: &[PathBuf],
-        reference: Option<&str>,
+        scope: &HistoryScope,
         limit: usize,
+        cached_references: Option<&History>,
     ) -> Outcome<History>;
     fn revision_files(
         &self,
@@ -144,19 +164,13 @@ fn graph_rows(revisions: &mut [Revision]) {
     }
 }
 
-impl RevisionReader for super::git::Git {
-    fn history(
-        &self,
-        repository: &Repository,
-        keys: &[PathBuf],
-        reference: Option<&str>,
-        limit: usize,
-    ) -> Outcome<History> {
+impl super::git::Git {
+    fn history_references(repository: &Repository, keys: &[PathBuf]) -> Outcome<Vec<Reference>> {
         let git = || Client::new(ProviderKind::Git, &repository.root, keys);
         let refs = git()
             .args(&[
                 "for-each-ref",
-                "--format=%(refname)%09%(HEAD)",
+                super::branches::REFERENCE_FORMAT,
                 "refs/heads",
                 "refs/remotes",
                 "refs/tags",
@@ -164,24 +178,10 @@ impl RevisionReader for super::git::Git {
             .output()?;
         let mut references = Vec::new();
         for line in utf8(&refs)?.lines() {
-            let Some((full, head)) = line.split_once('\t') else {
+            let Some(reference) = super::branches::parse_reference(line) else {
                 continue;
             };
-            for (prefix, group) in [
-                ("refs/heads/", "Branches"),
-                ("refs/remotes/", "Remotes"),
-                ("refs/tags/", "Tags"),
-            ] {
-                if let Some(name) = full.strip_prefix(prefix) {
-                    references.push(Reference {
-                        group,
-                        name: name.into(),
-                        target: full.into(),
-                        current: head.trim() == "*",
-                    });
-                    break;
-                }
-            }
+            references.push(reference);
         }
         let stashes = git()
             .args(&["stash", "list", "--format=%H%x09%gd%x09%gs"])
@@ -196,11 +196,34 @@ impl RevisionReader for super::git::Git {
                     name: format!("{label}  {title}"),
                     target: hash.into(),
                     current: false,
+                    upstream: None,
+                    symbolic: false,
                 });
             }
         }
+        Ok(references)
+    }
+}
+
+impl RevisionReader for super::git::Git {
+    fn history(
+        &self,
+        repository: &Repository,
+        keys: &[PathBuf],
+        scope: &HistoryScope,
+        limit: usize,
+        cached_references: Option<&History>,
+    ) -> Outcome<History> {
+        let (references, current_branch_index) = if let Some(previous) = cached_references {
+            (previous.references.clone(), previous.current_branch_index)
+        }
+        else {
+            let references = Self::history_references(repository, keys)?;
+            let current = references.iter().position(|reference| reference.current);
+            (references.into(), current)
+        };
         let count = format!("--max-count={}", limit.saturating_add(1));
-        let mut log = git().args(&[
+        let mut log = Client::new(ProviderKind::Git, &repository.root, keys).args(&[
             "log",
             "--topo-order",
             "--decorate=short",
@@ -210,9 +233,10 @@ impl RevisionReader for super::git::Git {
             "--format=%H%x00%P%x00%an%x00%ae%x00%ai%x00%D%x00%B",
             &count,
         ]);
-        log = match reference {
-            Some(reference) => log.args(&[reference, "--"]),
-            None => log.args(&["--all", "--"]),
+        log = match scope {
+            HistoryScope::File(path) => log.args(&["--follow", "HEAD", "--", path]),
+            HistoryScope::Reference(reference) => log.args(&[reference, "--"]),
+            HistoryScope::All => log.args(&["--all", "--"]),
         };
         let output = log.output()?;
         let mut fields = utf8(&output)?.split_terminator('\0');
@@ -241,6 +265,8 @@ impl RevisionReader for super::git::Git {
         revisions.truncate(limit);
         graph_rows(&mut revisions);
         Ok(History {
+            scope: scope.clone(),
+            current_branch_index,
             revisions,
             references,
             more,
@@ -391,8 +417,9 @@ impl RevisionReader for super::svn::Subversion {
         &self,
         repository: &Repository,
         keys: &[PathBuf],
-        _: Option<&str>,
+        scope: &HistoryScope,
         limit: usize,
+        _: Option<&History>,
     ) -> Outcome<History> {
         let svn = || Client::new(ProviderKind::Svn, &repository.root, keys);
         let info_bytes = svn().args(&["info", "--xml", "."]).output()?;
@@ -409,6 +436,10 @@ impl RevisionReader for super::svn::Subversion {
             .and_then(|node| node.text())
             .ok_or("Missing SVN repository root.")?
             .to_owned();
+        let (target, range) = match scope {
+            HistoryScope::File(path) => (super::svn::target(path), "BASE:0"),
+            _ => (format!("{project_url}@HEAD"), "HEAD:0"),
+        };
         let output = svn()
             .args(&[
                 "log",
@@ -416,9 +447,9 @@ impl RevisionReader for super::svn::Subversion {
                 "--limit",
                 &(limit + 1).to_string(),
                 "-r",
-                "HEAD:0",
+                range,
                 "--",
-                &format!("{project_url}@HEAD"),
+                &target,
             ])
             .output()?;
         let log = roxmltree::Document::parse(utf8(&output)?).map_err(|error| error.to_string())?;
@@ -453,8 +484,10 @@ impl RevisionReader for super::svn::Subversion {
             revisions,
             more,
             project_url,
+            scope: scope.clone(),
             root_url,
-            references: Vec::new(),
+            references: Arc::default(),
+            current_branch_index: None,
         })
     }
 

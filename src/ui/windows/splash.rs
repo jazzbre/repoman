@@ -1,10 +1,26 @@
 use super::*;
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
-use workspace::units;
+use windows_sys::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE,
+};
+
+fn units(window: HWND, size: i32) -> i32 {
+    unsafe { size * GetDpiForWindow(window).max(96) as i32 / 96 }
+}
 
 const SPLASH_PROPERTY: *const u16 = w!("RepoMan.StartupSplash");
+const ARTWORK_SCALE: i32 = 2;
 const DISMISS_TIMER: usize = 1;
 const DISPLAY_MILLISECONDS: u32 = 3_000;
+
+unsafe fn with_physical_pixels<T>(action: impl FnOnce() -> T) -> T {
+    let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
+    let result = action();
+    if !previous.is_null() {
+        SetThreadDpiAwarenessContext(previous);
+    }
+    result
+}
 
 pub(super) unsafe fn show(owner: HWND) {
     let instance = GetModuleHandleW(null());
@@ -27,13 +43,15 @@ pub(super) unsafe fn show(owner: HWND) {
     {
         return;
     }
-    let handle = CreateDialogParamW(
-        instance,
-        w!("SPLASH"),
-        owner,
-        Some(splash_proc),
-        artwork as isize,
-    );
+    let handle = with_physical_pixels(|| {
+        CreateDialogParamW(
+            instance,
+            w!("SPLASH"),
+            owner,
+            Some(splash_proc),
+            artwork as isize,
+        )
+    });
     if handle.is_null() {
         return;
     }
@@ -68,6 +86,10 @@ pub(super) unsafe fn center_on_owner(owner: HWND) {
     if handle.is_null() || IsIconic(owner) != 0 {
         return;
     }
+    with_physical_pixels(|| position_over_owner(handle, owner));
+}
+
+unsafe fn position_over_owner(handle: HWND, owner: HWND) {
     let mut bounds: RECT = zeroed();
     if GetWindowRect(owner, &mut bounds) == 0 {
         return;
@@ -75,10 +97,8 @@ pub(super) unsafe fn center_on_owner(owner: HWND) {
     let artwork = &*(GetWindowLongPtrW(handle, GWLP_USERDATA) as *const BITMAPINFOHEADER);
     let owner_width = bounds.right - bounds.left;
     let owner_height = bounds.bottom - bounds.top;
-    let width = units(owner, artwork.biWidth)
-        .min(owner_width)
-        .min(owner_height * artwork.biWidth / artwork.biHeight);
-    let height = width * artwork.biHeight / artwork.biWidth;
+    let width = artwork.biWidth * ARTWORK_SCALE;
+    let height = artwork.biHeight * ARTWORK_SCALE;
     SetWindowPos(
         handle,
         null_mut(),
@@ -185,8 +205,8 @@ unsafe extern "system" fn splash_proc(
                 let mut shadow = area;
                 OffsetRect(&mut shadow, units(window, 1), units(window, 1));
                 let version = env!("REPOMAN_BUILD_VERSION");
-                label(dc, font, rgb(9, 12, 19), version, shadow, DT_RIGHT);
-                label(dc, font, rgb(236, 229, 213), version, area, DT_RIGHT);
+                label(dc, font, DARK.chrome, version, shadow, DT_RIGHT);
+                label(dc, font, DARK.ink, version, area, DT_RIGHT);
             }
             if message == WM_PAINT {
                 EndPaint(window, &paint);

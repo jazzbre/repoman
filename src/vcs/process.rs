@@ -4,12 +4,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
+fn shell_argument(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 fn ssh_argument(kind: ProviderKind, path: &Path) -> String {
     let path = path.to_string_lossy();
     #[cfg(windows)]
     let path = path.replace('\\', "/");
     match kind {
-        ProviderKind::Git => format!("'{}'", path.replace('\'', "'\\''")),
+        ProviderKind::Git => shell_argument(&path),
         ProviderKind::Svn => format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\"")),
     }
 }
@@ -34,7 +38,11 @@ fn ssh_executable() -> &'static Path {
     })
 }
 
-pub struct Client(Command);
+pub struct Client {
+    command: Command,
+    #[cfg(windows)]
+    authentication: Option<Result<crate::ssh::Registration, String>>,
+}
 
 impl Client {
     pub fn new(kind: ProviderKind, root: &Path, keys: &[PathBuf]) -> Self {
@@ -61,9 +69,41 @@ impl Client {
                 command.arg("--non-interactive");
             }
         }
+        #[cfg(windows)]
+        let mut authentication = None;
         if !keys.is_empty() {
             let mut ssh = ssh_argument(kind, ssh_executable());
-            ssh.push_str(" -o BatchMode=yes -o IdentitiesOnly=yes");
+            #[cfg(windows)]
+            {
+                let registration = crate::ssh::Registration::new(ssh_executable(), root, keys);
+                if let Ok(request) = &registration {
+                    match kind {
+                        ProviderKind::Git => {
+                            // Git also consults SSH_ASKPASS for HTTPS credentials. Scope it to the SSH transport.
+                            let mut transport = String::new();
+                            for (name, value) in request.environment() {
+                                transport.push_str(name);
+                                transport.push('=');
+                                transport.push_str(&shell_argument(&value.to_string_lossy()));
+                                transport.push(' ');
+                            }
+                            transport.push_str(&ssh);
+                            ssh = transport;
+                        }
+                        ProviderKind::Svn => {
+                            command.envs(request.environment());
+                        }
+                    }
+                    ssh.push_str(" -o BatchMode=no -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no");
+                }
+                else {
+                    ssh.push_str(" -o BatchMode=yes");
+                }
+                authentication = Some(registration);
+            }
+            #[cfg(not(windows))]
+            ssh.push_str(" -o BatchMode=yes");
+            ssh.push_str(" -o IdentitiesOnly=yes");
             for key in keys {
                 ssh.push_str(" -i ");
                 ssh.push_str(&ssh_argument(kind, key));
@@ -79,25 +119,34 @@ impl Client {
                 }
             }
         }
-        Self(command)
+        Self {
+            command,
+            #[cfg(windows)]
+            authentication,
+        }
     }
 
     pub fn args(mut self, arguments: &[&str]) -> Self {
-        self.0.args(arguments);
+        self.command.args(arguments);
+        self
+    }
+
+    pub fn in_directory(mut self, directory: &Path) -> Self {
+        self.command.current_dir(directory);
         self
     }
 
     pub fn output(&mut self) -> Outcome<Vec<u8>> {
-        let output = self.0.output().map_err(|error| self.launch_error(error))?;
+        let output = self.command.output().map_err(|error| self.launch_error(error))?;
         if !output.status.success() {
-            return Err(command_error(&output.stderr, &output.stdout));
+            return Err(self.failure(&output));
         }
         Ok(output.stdout)
     }
 
     pub fn with_input(&mut self, input: &[u8]) -> Outcome<Vec<u8>> {
         let mut child = self
-            .0
+            .command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -110,7 +159,7 @@ impl Client {
                 .wait_with_output()
                 .map_err(|error| error.to_string())?;
             if !output.status.success() {
-                return Err(command_error(&output.stderr, &output.stdout));
+                return Err(self.failure(&output));
             }
             written.join().unwrap().map_err(|error| error.to_string())?;
             Ok(output.stdout)
@@ -127,7 +176,7 @@ impl Client {
 
     fn read_preview(&mut self, file: bool) -> Outcome<String> {
         let mut child = self
-            .0
+            .command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -147,7 +196,7 @@ impl Client {
                 .wait_with_output()
                 .map_err(|error| error.to_string())?;
             if !output.status.success() {
-                return Err(command_error(&output.stderr, &output.stdout));
+                return Err(self.failure(&output));
             }
             reader.join().unwrap().map_err(|error| error.to_string())
         })?;
@@ -170,8 +219,22 @@ impl Client {
         Ok(preview)
     }
 
+    fn failure(&self, output: &std::process::Output) -> String {
+        #[cfg(windows)]
+        match &self.authentication {
+            Some(Ok(registration)) => {
+                if let Some(error) = registration.error() {
+                    return error;
+                }
+            }
+            Some(Err(error)) => return format!("{}\nSSH key prompts are unavailable: {error}", command_error(&output.stderr, &output.stdout)),
+            None => {}
+        }
+        command_error(&output.stderr, &output.stdout)
+    }
+
     fn launch_error(&self, error: io::Error) -> String {
-        format!("Could not start {}. Check that the command-line client is installed and the working folder is available.\n{error}", self.0.get_program().to_string_lossy())
+        format!("Could not start {}. Check that the command-line client is installed and the working folder is available.\n{error}", self.command.get_program().to_string_lossy())
     }
 }
 
@@ -186,6 +249,12 @@ fn command_error(stderr: &[u8], stdout: &[u8]) -> String {
     .to_owned();
     if details.is_empty() {
         "The repository command failed.".into()
+    }
+    else if let Some(reason) = details.lines().find(|line| line.starts_with("fatal:"))
+        .or_else(|| details.lines().find(|line| line.starts_with("error:")))
+        .filter(|reason| details.lines().next() != Some(*reason)) {
+        std::iter::once(reason).chain(details.lines().filter(|line| *line != reason))
+            .collect::<Vec<_>>().join("\n")
     }
     else {
         details

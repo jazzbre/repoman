@@ -1,4 +1,5 @@
 mod git;
+pub mod branches;
 pub mod history;
 mod process;
 mod svn;
@@ -20,7 +21,7 @@ pub enum CommitSource {
 #[derive(Clone, Copy)]
 pub struct ProviderFeatures {
     pub commit_source: CommitSource,
-    pub fetch: bool,
+    pub remote_actions: &'static [Action],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +31,20 @@ pub enum ProviderKind {
 }
 
 impl ProviderKind {
+    pub fn checkout_label(self) -> &'static str {
+        match self {
+            Self::Git => "Clone",
+            Self::Svn => "Check out",
+        }
+    }
+
+    pub fn checkout_progress(self) -> &'static str {
+        match self {
+            Self::Git => "Cloning",
+            Self::Svn => "Checking out",
+        }
+    }
+
     pub fn provider(self) -> &'static dyn Provider {
         match self {
             Self::Git => &git::Git,
@@ -42,6 +57,33 @@ impl ProviderKind {
             Self::Git => "Git",
             Self::Svn => "SVN",
         }
+    }
+}
+
+pub struct RemoteCheckout {
+    pub kind: ProviderKind,
+    pub url: String,
+    pub destination: PathBuf,
+}
+
+impl RemoteCheckout {
+    pub fn run(&self, keys: &[PathBuf]) -> Outcome<Repository> {
+        let parent = self.destination.parent().ok_or("Choose a parent folder.")?;
+        let name = self.destination.file_name().ok_or("Enter a folder name.")?;
+        let parent = dunce::canonicalize(parent)
+            .map_err(|error| format!("Could not open {}. {error}", parent.display()))?;
+        let destination = parent.join(name);
+        if destination.try_exists().map_err(|error| error.to_string())? {
+            return Err(format!("{} already exists. Choose a new folder name.", destination.display()));
+        }
+        let staging = tempfile::Builder::new().prefix(".repoman-").tempdir_in(&parent)
+            .map_err(|error| format!("Could not create a working copy in {}. {error}", parent.display()))?;
+        let working_copy = staging.path().join("checkout");
+        fs::create_dir(&working_copy).map_err(|error| error.to_string())?;
+        self.kind.provider().checkout(&self.url, &working_copy, &destination, keys)?;
+        fs::rename(&working_copy, &destination)
+            .map_err(|error| format!("Could not move the working copy to {}. {error}", destination.display()))?;
+        Ok(Repository { kind: self.kind, root: destination })
     }
 }
 
@@ -82,6 +124,7 @@ pub enum Area {
     Staged,
     Working,
     Untracked,
+    Ignored,
     Versioned,
     Missing,
     Blocked,
@@ -93,6 +136,7 @@ impl Area {
             Self::Staged => "Staged",
             Self::Working => "Unstaged",
             Self::Untracked => "Untracked",
+            Self::Ignored => "Ignored",
             Self::Versioned => "Versioned",
             Self::Missing => "Missing",
             Self::Blocked => "Attention",
@@ -103,6 +147,7 @@ impl Area {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
     pub path: String,
+    pub directory: bool,
     pub previous_path: Option<String>,
     pub status: String,
     pub area: Area,
@@ -110,18 +155,20 @@ pub struct Change {
 
 #[derive(Default)]
 pub struct Snapshot {
+    pub includes_ignored: bool,
     pub reference: String,
     pub changes: Vec<Change>,
     pub groups: [Vec<usize>; 2],
 }
 
 impl Snapshot {
-    pub fn new(reference: String, changes: Vec<Change>) -> Self {
+    pub fn new(reference: String, changes: Vec<Change>, includes_ignored: bool) -> Self {
         let mut groups = [Vec::new(), Vec::new()];
         for (index, change) in changes.iter().enumerate() {
             groups[usize::from(change.area == Area::Staged)].push(index);
         }
         Self {
+            includes_ignored,
             reference,
             changes,
             groups,
@@ -137,6 +184,11 @@ pub enum Action {
     MarkDeleted,
     Commit,
     Fetch,
+    Update,
+    Ignore,
+    Discard,
+    Revert,
+    Branch(branches::BranchAction),
 }
 
 impl Action {
@@ -148,15 +200,21 @@ impl Action {
             Self::MarkDeleted => "Scheduling deletions",
             Self::Commit => "Committing",
             Self::Fetch => "Fetching",
+            Self::Update => "Updating working copy",
+            Self::Ignore => "Ignoring file",
+            Self::Discard => "Discarding unstaged changes",
+            Self::Revert => "Reverting changes",
+            Self::Branch(action) => action.progress(),
         }
     }
 }
 
 pub trait Provider: Sync + history::RevisionReader {
+    fn checkout(&self, url: &str, working_copy: &Path, destination: &Path, keys: &[PathBuf]) -> Outcome<()>;
     fn features(&self) -> ProviderFeatures;
     fn marker(&self) -> &'static str;
     fn working_root(&self, directory: &Path) -> Outcome<PathBuf>;
-    fn status(&self, repository: &Repository, keys: &[PathBuf]) -> Outcome<Snapshot>;
+    fn status(&self, repository: &Repository, keys: &[PathBuf], include_ignored: bool) -> Outcome<Snapshot>;
     fn diff(&self, repository: &Repository, keys: &[PathBuf], change: &Change) -> Outcome<String>;
     fn apply(
         &self,

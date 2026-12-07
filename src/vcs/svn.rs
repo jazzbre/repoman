@@ -8,7 +8,7 @@ fn client(root: &Path, keys: &[PathBuf]) -> Client {
     Client::new(ProviderKind::Svn, root, keys)
 }
 
-fn target(path: &str) -> String {
+pub(super) fn target(path: &str) -> String {
     if path.contains('@') {
         format!("./{path}@")
     }
@@ -18,10 +18,16 @@ fn target(path: &str) -> String {
 }
 
 impl Provider for Subversion {
+    fn checkout(&self, url: &str, working_copy: &Path, destination: &Path, keys: &[PathBuf]) -> Outcome<()> {
+        client(destination, keys).in_directory(working_copy)
+            .args(&["checkout", "--quiet", "--", url, "."]).output()?;
+        Ok(())
+    }
+
     fn features(&self) -> ProviderFeatures {
         ProviderFeatures {
             commit_source: CommitSource::Selection,
-            fetch: false,
+            remote_actions: &[Action::Update],
         }
     }
 
@@ -43,15 +49,16 @@ impl Provider for Subversion {
         dunce::canonicalize(root).map_err(|error| error.to_string())
     }
 
-    fn status(&self, repository: &Repository, keys: &[PathBuf]) -> Outcome<Snapshot> {
-        let output = client(&repository.root, keys)
-            .args(&["status", "--xml", "--ignore-externals", "."])
-            .output()?;
-        parse_status(&output)
+    fn status(&self, repository: &Repository, keys: &[PathBuf], include_ignored: bool) -> Outcome<Snapshot> {
+        let mut command = client(&repository.root, keys).args(&["status", "--xml", "--ignore-externals"]);
+        if include_ignored {
+            command = command.args(&["--no-ignore"]);
+        }
+        parse_status(&command.args(&["."]).output()?, &repository.root, include_ignored)
     }
 
     fn diff(&self, repository: &Repository, keys: &[PathBuf], change: &Change) -> Outcome<String> {
-        if change.area == Area::Untracked {
+        if matches!(change.area, Area::Untracked | Area::Ignored) {
             return new_file_preview(&repository.root, change);
         }
         if change.area == Area::Missing {
@@ -81,11 +88,32 @@ impl Provider for Subversion {
         message: &str,
         temporary_directory: &Path,
     ) -> Outcome<String> {
+        let mut command = client(&repository.root, keys);
+        if action == Action::Update {
+            let output = command.args(&["update", "--accept", "postpone", "--", "."]).output()?;
+            let summary = String::from_utf8_lossy(&output);
+            if let Some((_, conflicts)) = summary.rsplit_once("Summary of conflicts:") {
+                return Ok(format!("Update finished with conflicts.\n{}", conflicts.trim()));
+            }
+            return Ok("Update complete.".into());
+        }
         if changes.is_empty() {
             return Err("Select one or more paths.".into());
         }
-        let mut command = client(&repository.root, keys);
         let (area, result) = match action {
+            Action::Ignore => {
+                let [change] = changes else {
+                    return Err("Select one untracked path.".into());
+                };
+                if change.area != Area::Untracked {
+                    return Err("Only untracked paths can be ignored.".into());
+                }
+                return ignore_file(repository, keys, &change.path);
+            }
+            Action::Revert => {
+                command = command.args(&["revert", "--depth", "empty"]);
+                (Area::Versioned, "Reverted selected changes.")
+            }
             Action::Add => {
                 command = command.args(&["add", "--depth", "empty"]);
                 (Area::Untracked, "Additions scheduled.")
@@ -111,7 +139,8 @@ impl Provider for Subversion {
             }
             _ => return Err("Unsupported SVN operation.".into()),
         };
-        if changes.iter().any(|change| change.area != area) {
+        if changes.iter().any(|change| change.area != area
+            && !(action == Action::Revert && change.area == Area::Missing)) {
             return Err(format!(
                 "Select only {} paths for this operation.",
                 area.label().to_lowercase()
@@ -156,6 +185,41 @@ impl Provider for Subversion {
     }
 }
 
+fn ignore_file(repository: &Repository, keys: &[PathBuf], path: &str) -> Outcome<String> {
+    let path = Path::new(path);
+    let name = path.file_name().and_then(|name| name.to_str()).ok_or("Invalid filename.")?;
+    if name.contains(['\n', '\r']) {
+        return Err("This filename cannot be represented in svn:ignore.".into());
+    }
+    let parent = path.parent().and_then(Path::to_str).unwrap_or("");
+    let parent = target(parent);
+    let svn = || client(&repository.root, keys);
+    let properties = svn().args(&["proplist", "--verbose", "--xml", "--", &parent]).output()?;
+    let xml = std::str::from_utf8(&properties).map_err(|error| error.to_string())?;
+    let document = roxmltree::Document::parse(xml).map_err(|error| error.to_string())?;
+    let property = document.descendants().find(|node| node.has_tag_name("property")
+        && node.attribute("name") == Some("svn:ignore"));
+    if property.is_some_and(|node| node.has_attribute("encoding")) {
+        return Err("The existing svn:ignore property is not plain text.".into());
+    }
+    let mut patterns = property.and_then(|node| node.text()).unwrap_or_default().to_owned();
+    if !patterns.is_empty() && !patterns.ends_with('\n') {
+        patterns.push('\n');
+    }
+    for character in name.chars() {
+        match character {
+            '*' => patterns.push_str("[*]"),
+            '?' => patterns.push_str("[?]"),
+            '[' => patterns.push_str("[[]"),
+            '\\' => patterns.push_str("\\\\"),
+            other => patterns.push(other),
+        }
+    }
+    patterns.push('\n');
+    svn().args(&["propset", "svn:ignore", "-F", "-", "--", &parent]).with_input(patterns.as_bytes())?;
+    Ok(format!("Ignored {name}."))
+}
+
 #[cfg(not(windows))]
 fn target_file_bytes(list: String) -> Outcome<Vec<u8>> {
     Ok(list.into_bytes())
@@ -193,7 +257,7 @@ fn target_file_bytes(list: String) -> Outcome<Vec<u8>> {
     Ok(buffer)
 }
 
-fn parse_status(bytes: &[u8]) -> Outcome<Snapshot> {
+fn parse_status(bytes: &[u8], root: &Path, includes_ignored: bool) -> Outcome<Snapshot> {
     let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
     let document = roxmltree::Document::parse(text).map_err(|error| error.to_string())?;
     let mut changes = Vec::new();
@@ -216,7 +280,8 @@ fn parse_status(bytes: &[u8]) -> Outcome<Snapshot> {
             }
             else {
                 match item {
-                    "external" | "ignored" => continue,
+                    "external" => continue,
+                    "ignored" => (Area::Ignored, "Ignored"),
                     "normal" | "none" if props == "modified" => (Area::Versioned, "Properties"),
                     "normal" | "none" => continue,
                     "unversioned" => (Area::Untracked, "New"),
@@ -231,10 +296,12 @@ fn parse_status(bytes: &[u8]) -> Outcome<Snapshot> {
             };
         changes.push(Change {
             path: path.into(),
+            directory: matches!(item, "unversioned" | "ignored" | "added" | "normal")
+                && root.join(path).is_dir(),
             previous_path: None,
             area,
             status: label.into(),
         });
     }
-    Ok(Snapshot::new("Working copy".into(), changes))
+    Ok(Snapshot::new("Working copy".into(), changes, includes_ignored))
 }

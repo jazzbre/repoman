@@ -7,6 +7,8 @@ mod controls;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+mod working_files;
+#[cfg(windows)]
 #[path = "windows/native.rs"]
 mod platform;
 

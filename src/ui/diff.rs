@@ -18,6 +18,7 @@ pub enum LineKind {
     Padding,
 }
 
+#[derive(PartialEq, Eq)]
 pub struct DiffLine {
     pub number: Option<usize>,
     pub text: String,
@@ -34,7 +35,7 @@ impl DiffLine {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub struct SplitDiff {
     pub rows: Vec<[DiffLine; 2]>,
     pub widths: [usize; 2],

@@ -1,13 +1,23 @@
 use super::*;
-use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use crate::vcs::history::HistoryScope;
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
+    DWMWA_USE_IMMERSIVE_DARK_MODE,
+};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 
 pub(super) fn units(window: HWND, size: i32) -> i32 {
-    unsafe { size * GetDpiForWindow(window).max(96) as i32 / 96 }
+    size * layout_dpi(window) / 96
+}
+
+fn layout_dpi(window: HWND) -> i32 {
+    unsafe { GetDpiForWindow(window).max(96) as i32 * interface_points() / 9 }
 }
 
 const REFERENCE_GROUPS: [&str; 4] = ["Branches", "Remotes", "Tags", "Stashes"];
+const REMOTE_BUTTON_START: i32 = 141;
+const REMOTE_BUTTON_WIDTH: i32 = 52;
 
 struct Frame {
     width: i32,
@@ -17,35 +27,48 @@ struct Frame {
     view_top: i32,
     history_bottom: i32,
     staged_top: i32,
+    toolbar_end: i32,
 }
 impl Frame {
+    fn title_edges(&self) -> (i32, i32) {
+        let left = (self.width / 2 - 145).max(self.toolbar_end);
+        (left, (self.width / 2 + 145).min(self.workspace_left() - 4).max(left))
+    }
+
+    fn workspace_left(&self) -> i32 {
+        (self.width - 180).max(self.toolbar_end)
+    }
+
     unsafe fn new(window: HWND, data: &Surface) -> Self {
         let mut client_bounds: RECT = zeroed();
         GetClientRect(window, &mut client_bounds);
         let mut status_bounds: RECT = zeroed();
         GetClientRect(GetDlgItem(window, STATUS), &mut status_bounds);
-        let dpi = GetDpiForWindow(window).max(96) as i32;
+        let dpi = layout_dpi(window);
         let width = client_bounds.right * 96 / dpi;
         let height = (client_bounds.bottom - status_bounds.bottom) * 96 / dpi;
         let side = data
+            .panes
             .sidebar_width
             .unwrap_or((width * 21 / 100).min(405))
             .clamp(145, (width - 320).max(145));
         let view_top = 74;
-        let files_width =
-            ((width - side) * data.files_percent / 100).clamp(123, (width - side - 160).max(123));
+        let files_width = ((width - side) * data.panes.files_percent / 100)
+            .clamp(123, (width - side - 160).max(123));
         Self {
             width,
             height,
             side,
             middle: side + files_width,
             view_top,
-            history_bottom: view_top + (height - view_top) * data.history_percent / 100,
-            staged_top: view_top + (height - view_top) * data.unstaged_percent / 100,
+            history_bottom: view_top + (height - view_top) * data.panes.history_percent / 100,
+            staged_top: view_top + (height - view_top) * data.panes.unstaged_percent / 100,
+            toolbar_end: REMOTE_BUTTON_START + REMOTE_BUTTON_WIDTH * data.remote_actions().len() as i32,
         }
     }
 }
 pub(super) unsafe fn background(window: HWND, dc: HDC, data: &Surface) {
+    let colors = palette();
     let frame = Frame::new(window, data);
     let scale = |v| units(window, v);
     let fill_region = |left, top, right, bottom, color| {
@@ -55,25 +78,26 @@ pub(super) unsafe fn background(window: HWND, dc: HDC, data: &Surface) {
             color,
         )
     };
-    fill_region(0, 0, frame.width, frame.height, CANVAS);
-    fill_region(0, 0, frame.width, 74, CHROME);
-    fill_region(0, frame.view_top, frame.side, frame.height, PANEL);
+    fill_region(0, 0, frame.width, frame.height, colors.canvas);
+    fill_region(0, 0, frame.width, 74, colors.chrome);
+    fill_region(0, frame.view_top, frame.side, frame.height, colors.panel);
     fill_region(
         frame.side - 1,
         frame.view_top,
         frame.side,
         frame.height,
-        EDGE,
+        colors.edge,
     );
-    fill_region(frame.width / 2 - 145, 2, frame.width / 2 + 145, 44, PANEL);
-    fill_region(0, 46, frame.width, 47, EDGE);
-    fill_region(0, 73, frame.width, 74, EDGE);
+    let (title_left, title_right) = frame.title_edges();
+    fill_region(title_left, 2, title_right, 44, colors.panel);
+    fill_region(0, 46, frame.width, 47, colors.edge);
+    fill_region(0, 73, frame.width, 74, colors.edge);
     fill_region(
         0,
         frame.view_top + 91,
         frame.side - 1,
         frame.view_top + 92,
-        EDGE,
+        colors.edge,
     );
     if data.page == Page::Local {
         fill_region(
@@ -81,39 +105,39 @@ pub(super) unsafe fn background(window: HWND, dc: HDC, data: &Surface) {
             frame.view_top,
             frame.middle,
             frame.view_top + 30,
-            PANEL,
+            colors.panel,
         );
         let division = frame.staged_top;
-        if data.git {
-            fill_region(frame.side, division, frame.middle, division + 30, PANEL);
+        if data.shows_staging_area() {
+            fill_region(frame.side, division, frame.middle, division + 30, colors.panel);
         }
         fill_region(
             frame.middle - 1,
             frame.view_top,
             frame.middle,
             frame.height,
-            EDGE,
+            colors.edge,
         );
         fill_region(
             frame.middle,
             frame.view_top,
             frame.width,
             frame.view_top + 28,
-            PANEL,
+            colors.panel,
         );
         fill_region(
             frame.middle,
             frame.height - 101,
             frame.width,
             frame.height,
-            PANEL,
+            colors.panel,
         );
         fill_region(
             frame.middle,
             frame.height - 102,
             frame.width,
             frame.height - 101,
-            EDGE,
+            colors.edge,
         );
     }
     else {
@@ -122,53 +146,54 @@ pub(super) unsafe fn background(window: HWND, dc: HDC, data: &Surface) {
             frame.history_bottom,
             frame.width,
             frame.height,
-            INSPECT,
+            colors.inspect,
         );
         fill_region(
             frame.side,
             frame.history_bottom,
             frame.width,
             frame.history_bottom + 32,
-            PANEL,
+            colors.panel,
         );
         fill_region(
             frame.side,
             frame.history_bottom,
             frame.width,
             frame.history_bottom + 1,
-            EDGE,
+            colors.edge,
         );
         fill_region(
             frame.side,
             frame.history_bottom + 32,
             frame.width,
             frame.history_bottom + 33,
-            EDGE,
+            colors.edge,
         );
     }
 }
 pub(super) unsafe fn control_color(message: u32, parameter: usize, data: isize) -> isize {
+    let colors = palette();
     let id = GetDlgCtrlID(data as HWND);
     let dc = parameter as HDC;
     let color = match id {
-        WORKSPACE_LABEL | REPOSITORIES => CHROME,
-        REVISION_TITLE | FILES_HEADER => INSPECT,
-        MESSAGE | DESCRIPTION | REF_FILTER => rgb(52, 52, 54),
-        OLD_LABEL | NEW_LABEL | DIFF_HEADER => rgb(39, 39, 41),
-        _ => PANEL,
+        WORKSPACE_LABEL | REPOSITORIES => colors.chrome,
+        REVISION_TITLE | FILES_HEADER => colors.inspect,
+        MESSAGE | DESCRIPTION | REF_FILTER => colors.field,
+        OLD_LABEL | NEW_LABEL | DIFF_HEADER => colors.canvas,
+        _ => colors.panel,
     };
     SetBkColor(dc, color);
     SetTextColor(
         dc,
         if matches!(id, LOCATION | WORKSPACE_LABEL | OLD_LABEL | NEW_LABEL) {
-            MUTED
+            colors.muted
         }
         else {
-            INK
+            colors.ink
         },
     );
     if message == WM_CTLCOLORDLG {
-        SetDCBrushColor(dc, PANEL);
+        SetDCBrushColor(dc, colors.panel);
     }
     else {
         SetDCBrushColor(dc, color);
@@ -184,6 +209,7 @@ unsafe extern "system" fn status_proc(
     _: usize,
     _: usize,
 ) -> isize {
+    let colors = palette();
     if msg == WM_PAINT || msg == WM_PRINTCLIENT {
         let mut paint: PAINTSTRUCT = zeroed();
         let dc = if msg == WM_PAINT {
@@ -194,14 +220,14 @@ unsafe extern "system" fn status_proc(
         };
         let mut area: RECT = zeroed();
         GetClientRect(window, &mut area);
-        fill(dc, area, CHROME);
-        fill(dc, rect(0, 0, area.right, 1), EDGE);
+        fill(dc, area, colors.chrome);
+        fill(dc, rect(0, 0, area.right, 1), colors.edge);
         if let Some(data) = surface(GetParent(window)) {
             area.left += units(window, 10);
             label(
                 dc,
-                data.borrow().small,
-                MUTED,
+                data.borrow().fonts.small,
+                colors.muted,
                 &handle_text(window),
                 area,
                 0,
@@ -261,6 +287,7 @@ unsafe extern "system" fn workspace_selector(
     _: usize,
     _: usize,
 ) -> isize {
+    let colors = palette();
     if msg != WM_PAINT && msg != WM_PRINTCLIENT {
         return DefSubclassProc(window, msg, w, l);
     }
@@ -273,26 +300,42 @@ unsafe extern "system" fn workspace_selector(
     };
     let mut area: RECT = zeroed();
     GetClientRect(window, &mut area);
-    fill(dc, area, PANEL);
+    fill(dc, area, colors.panel);
     if let Some(surface) = surface(GetParent(window)) {
         let data = surface.borrow();
         let index = SendMessageW(window, CB_GETCURSEL, 0, 0) as usize;
         let size = units(window, 18);
         let arrow = rect(area.right - size, area.top, area.right, area.bottom);
-        label(dc, data.normal, MUTED, "⌄", arrow, DT_CENTER);
+        label(dc, data.fonts.normal, colors.muted, "⌄", arrow, DT_CENTER);
         area.left += units(window, 6);
         area.right -= size;
         if let Some(name) = data.workspaces.get(index) {
-            label(dc, data.normal, INK, name, area, 0);
+            label(dc, data.fonts.normal, colors.ink, name, area, 0);
         }
         if GetFocus() == window {
-            DrawFocusRect(dc, &area);
+            outline(dc, &area, colors.accent);
         }
     }
     if msg == WM_PAINT {
         EndPaint(window, &paint);
     }
     0
+}
+
+// A disabled RichEdit paints the system face color over EM_SETBKGNDCOLOR. Swallowing
+// WM_ENABLE keeps the theme background, and the WS_DISABLED style still blocks input.
+unsafe extern "system" fn themed_when_disabled(
+    window: HWND,
+    msg: u32,
+    w: usize,
+    l: isize,
+    _: usize,
+    _: usize,
+) -> isize {
+    if msg == WM_ENABLE {
+        return 0;
+    }
+    DefSubclassProc(window, msg, w, l)
 }
 
 unsafe extern "system" fn description_hint(
@@ -319,7 +362,7 @@ unsafe extern "system" fn description_hint(
             GetClientRect(window, &mut area);
             area.left += units(window, 6);
             area.bottom = units(window, 20);
-            label(dc, surface.borrow().normal, MUTED, "Description", area, 0);
+            label(dc, surface.borrow().fonts.normal, palette().muted, "Description", area, 0);
         }
         if msg == WM_PAINT {
             ReleaseDC(window, dc);
@@ -368,28 +411,31 @@ unsafe extern "system" fn divider_proc(
                 };
                 ClientToScreen(window, &mut point);
                 ScreenToClient(parent, &mut point);
-                let dpi = GetDpiForWindow(parent).max(96) as i32;
+                let dpi = layout_dpi(parent);
                 let x = point.x * 96 / dpi;
                 let y = point.y * 96 / dpi;
                 let mut data = surface.borrow_mut();
                 let frame = Frame::new(parent, &data);
                 let percent = |part: i32, whole: i32| (100 * part / whole.max(1)).clamp(16, 82);
                 match control {
-                    SIDEBAR_DIVIDER => data.sidebar_width = Some(x),
+                    SIDEBAR_DIVIDER => {
+                        data.panes.sidebar_width = Some(x.clamp(145, (frame.width - 320).max(145)));
+                    }
                     FILES_DIVIDER => {
-                        data.files_percent = percent(x - frame.side, frame.width - frame.side)
+                        data.panes.files_percent = percent(x - frame.side, frame.width - frame.side)
                     }
                     INSPECTOR_DIVIDER => {
-                        data.history_percent =
+                        data.panes.history_percent =
                             percent(y - frame.view_top, frame.height - frame.view_top)
                     }
                     STAGING_DIVIDER => {
-                        data.unstaged_percent =
+                        data.panes.unstaged_percent =
                             percent(y - frame.view_top, frame.height - frame.view_top)
                     }
                     _ => {}
                 }
                 queue(parent, Event::Resize);
+                schedule_layout_snapshot(parent);
             }
             0
         }
@@ -403,7 +449,7 @@ unsafe extern "system" fn divider_proc(
             };
             let mut area: RECT = zeroed();
             GetClientRect(window, &mut area);
-            fill(dc, area, PANEL);
+            fill(dc, area, palette().panel);
             if vertical {
                 area.left = area.right / 2;
                 area.right = area.left + 1;
@@ -412,7 +458,7 @@ unsafe extern "system" fn divider_proc(
                 area.top = area.bottom / 2;
                 area.bottom = area.top + 1;
             }
-            fill(dc, area, EDGE);
+            fill(dc, area, palette().edge);
             if message == WM_PAINT {
                 EndPaint(window, &paint);
             }
@@ -468,14 +514,126 @@ unsafe extern "system" fn diff_scroll(
     result
 }
 
-pub(super) unsafe fn dark_title(window: HWND) {
-    let enabled = 1i32;
-    DwmSetWindowAttribute(window, 20, (&enabled as *const i32).cast(), 4);
+pub(super) unsafe fn style_title(window: HWND) {
+    let colors = palette();
+    for (attribute, value) in [
+        (DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(!std::ptr::eq(palette(), &LIGHT))),
+        (DWMWA_CAPTION_COLOR, colors.chrome),
+        (DWMWA_BORDER_COLOR, colors.edge),
+        (DWMWA_TEXT_COLOR, colors.ink),
+    ] {
+        DwmSetWindowAttribute(
+            window, attribute as u32, (&value as *const u32).cast(), size_of::<u32>() as u32,
+        );
+    }
 }
 
 impl Window {
+    pub fn set_appearance(&mut self, appearance: &Appearance) {
+        if self.appearance == *appearance {
+            return;
+        }
+        let fonts_changed = self.appearance.interface_font != appearance.interface_font
+            || self.appearance.diff_font != appearance.diff_font;
+        let split = self.surface.borrow().split();
+        if !split && self.displayed_diff.is_some() && self.restore_diff_position.is_none() {
+            self.restore_diff_position = Some(self.text_position(DIFF));
+        }
+        set_drawing_appearance(appearance);
+        self.appearance = appearance.clone();
+        self.diff_header = diff_header(appearance);
+        self.summary_key = None;
+        unsafe {
+            let (previous_fonts, previous_brush) = {
+                let mut surface = self.surface.borrow_mut();
+                let old_fonts = fonts_changed.then(|| {
+                    std::mem::replace(&mut surface.fonts, fonts::Fonts::new(self.handle, appearance))
+                });
+                let old_brush = std::mem::replace(
+                    &mut surface.chrome, CreateSolidBrush(palette().chrome),
+                );
+                (old_fonts, old_brush)
+            };
+            self.style_controls(fonts_changed);
+            drop(previous_fonts);
+            DeleteObject(previous_brush);
+        }
+        if let Some(document) = &self.displayed_diff {
+            self.size_diff_columns(document);
+            if !split {
+                self.render_unified_diff();
+            }
+        }
+        else {
+            let message = self.surface.borrow().message.clone();
+            self.preview(&message);
+        }
+        self.layout();
+        unsafe { RedrawWindow(self.handle, null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME) };
+    }
+
+    unsafe fn style_controls(&self, fonts_changed: bool) {
+        let colors = palette();
+        style_title(self.handle);
+        let menu_items = {
+            let surface = self.surface.borrow();
+            menu::configure(self.handle, surface.fonts.normal, surface.chrome, self.file_list_menu)
+        };
+        self.surface.borrow_mut().menu_items = menu_items;
+        let selected = match self.appearance.scheme {
+            ColorScheme::Dark => DARK_SCHEME,
+            ColorScheme::Light => LIGHT_SCHEME,
+            ColorScheme::Repo => REPO_SCHEME,
+        };
+        CheckMenuRadioItem(GetMenu(self.handle), DARK_SCHEME as u32, REPO_SCHEME as u32, selected as u32, MF_BYCOMMAND);
+        DrawMenuBar(self.handle);
+        let data = self.surface.borrow();
+        if fonts_changed {
+            let mut control = GetWindow(self.handle, GW_CHILD);
+            while !control.is_null() {
+                let font = match GetDlgCtrlID(control) {
+                    TITLE | SIDEBAR_TITLE | CHANGES_LABEL | STAGED_LABEL | BRANCH_LABEL => data.fonts.bold,
+                    STATUS | LOCATION | WORKSPACE_LABEL | OLD_LABEL | NEW_LABEL => data.fonts.small,
+                    DIFF | SPLIT_OLD | SPLIT_NEW => data.fonts.mono,
+                    _ => data.fonts.normal,
+                };
+                SendMessageW(control, WM_SETFONT, font as usize, 0);
+                control = GetWindow(control, GW_HWNDNEXT);
+            }
+        }
+        let theme = explorer_theme();
+        for id in [CHANGES, STAGED, HISTORY_LIST, REVISION_FILES, SPLIT_OLD, SPLIT_NEW, REFS] {
+            SetWindowTheme(self.control(id), theme, null());
+            let background = if id == REVISION_FILES && data.tab == Inspector::Commit {
+                colors.inspect
+            }
+            else if id == REFS {
+                colors.panel
+            }
+            else {
+                colors.canvas
+            };
+            self.send(id, LVM_SETBKCOLOR, 0, background as isize);
+            self.send(id, LVM_SETTEXTBKCOLOR, 0, background as isize);
+            self.send(id, LVM_SETTEXTCOLOR, 0, colors.ink as isize);
+        }
+        for id in [WORKSPACE, REPOSITORIES, DIFF, REVISION_SUMMARY, MESSAGE, DESCRIPTION, REF_FILTER] {
+            SetWindowTheme(self.control(id), theme, null());
+        }
+        self.send(REPOSITORIES, LB_SETITEMHEIGHT, 0, units(self.handle, 25) as isize);
+        self.send(REPOSITORIES, LB_SETCOLUMNWIDTH, units(self.handle, 138) as usize, 0);
+        for part in [0, usize::MAX] {
+            self.send(WORKSPACE, CB_SETITEMHEIGHT, part, units(self.handle, 18) as isize);
+        }
+        self.send(DIFF, WM_USER + 67, 0, colors.canvas as isize);
+        self.send(REVISION_SUMMARY, WM_USER + 67, 0, colors.inspect as isize);
+        self.send(STATUS, SB_SETBKCOLOR, 0, colors.chrome as isize);
+    }
+
     pub(super) unsafe fn configure(&self) {
-        dark_title(self.handle);
+        for id in [CHANGES, STAGED, REFS] {
+            SetWindowSubclass(self.control(id), Some(context::context_mouse), id as usize, 0);
+        }
         for id in [
             SIDEBAR_DIVIDER,
             FILES_DIVIDER,
@@ -493,26 +651,6 @@ impl Window {
                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
             );
         }
-        let data = self.surface.borrow();
-        let menu = GetMenu(self.handle);
-        let menu_info = MENUINFO {
-            cbSize: size_of::<MENUINFO>() as u32,
-            fMask: MIM_BACKGROUND,
-            hbrBack: data.chrome,
-            ..zeroed()
-        };
-        SetMenuInfo(menu, &menu_info);
-        for index in 0..GetMenuItemCount(menu) {
-            let item = MENUITEMINFOW {
-                cbSize: size_of::<MENUITEMINFOW>() as u32,
-                fMask: MIIM_FTYPE | MIIM_DATA,
-                fType: MFT_OWNERDRAW,
-                dwItemData: index as usize,
-                ..zeroed()
-            };
-            SetMenuItemInfoW(menu, index as u32, 1, &item);
-        }
-        DrawMenuBar(self.handle);
         for id in [
             CHANGES,
             STAGED,
@@ -520,12 +658,9 @@ impl Window {
             REVISION_FILES,
             SPLIT_OLD,
             SPLIT_NEW,
+            REFS,
         ] {
             let list = self.control(id);
-            SetWindowTheme(list, w!("DarkMode_Explorer"), null());
-            self.send(id, LVM_SETBKCOLOR, 0, CANVAS as isize);
-            self.send(id, LVM_SETTEXTBKCOLOR, 0, CANVAS as isize);
-            self.send(id, LVM_SETTEXTCOLOR, 0, INK as isize);
             self.send(
                 id,
                 LVM_SETEXTENDEDLISTVIEWSTYLE,
@@ -537,49 +672,11 @@ impl Window {
             col.cx = units(self.handle, 100);
             self.send(id, LVM_INSERTCOLUMNW, 0, &col as *const _ as isize);
             if matches!(id, SPLIT_OLD | SPLIT_NEW) {
-                self.send(id, WM_SETFONT, data.mono as usize, 0);
                 SetWindowSubclass(list, Some(diff_scroll), 1, 0);
             }
         }
-        for id in [
-            REFS,
-            WORKSPACE,
-            REPOSITORIES,
-            MESSAGE,
-            DESCRIPTION,
-            REF_FILTER,
-            DIFF,
-            REVISION_SUMMARY,
-        ] {
-            SetWindowTheme(self.control(id), w!("DarkMode_Explorer"), null());
-        }
-        self.send(REFS, TVM_SETBKCOLOR, 0, PANEL as isize);
-        self.send(REFS, TVM_SETTEXTCOLOR, 0, INK as isize);
-        self.send(REFS, TVM_SETLINECOLOR, 0, EDGE as isize);
-        self.send(REFS, TVM_SETITEMHEIGHT, units(self.handle, 23) as usize, 0);
-        self.send(
-            REPOSITORIES,
-            LB_SETITEMHEIGHT,
-            0,
-            units(self.handle, 25) as isize,
-        );
-        self.send(
-            REPOSITORIES,
-            LB_SETCOLUMNWIDTH,
-            units(self.handle, 138) as usize,
-            0,
-        );
-        for id in [
-            TITLE,
-            SIDEBAR_TITLE,
-            CHANGES_LABEL,
-            STAGED_LABEL,
-            BRANCH_LABEL,
-        ] {
-            self.send(id, WM_SETFONT, data.bold as usize, 0);
-        }
-        for id in [LOCATION, WORKSPACE_LABEL, OLD_LABEL, NEW_LABEL] {
-            self.send(id, WM_SETFONT, data.small as usize, 0);
+        for id in [MESSAGE, DESCRIPTION, REF_FILTER] {
+            dialog::style_edit(self.control(id));
         }
         for (id, hint) in [
             (MESSAGE, "Commit subject"),
@@ -595,25 +692,15 @@ impl Window {
             );
         }
         for id in [DIFF, REVISION_SUMMARY] {
-            self.send(
-                id,
-                WM_USER + 67,
-                0,
-                if id == DIFF {
-                    CANVAS
-                }
-                else {
-                    INSPECT
-                } as isize,
-            );
             self.send(id, WM_USER + 53, 0, 2 * 1024 * 1024);
+            SetWindowSubclass(self.control(id), Some(themed_when_disabled), 1, 0);
         }
         SetWindowSubclass(self.control(REPOSITORIES), Some(repository_tab_strip), 1, 0);
         SetWindowSubclass(self.control(WORKSPACE), Some(workspace_selector), 1, 0);
         SetWindowSubclass(self.control(DESCRIPTION), Some(description_hint), 1, 0);
         SetWindowTheme(self.control(STATUS), w!(""), w!(""));
         SetWindowSubclass(self.control(STATUS), Some(status_proc), 1, 0);
-        self.send(STATUS, SB_SETBKCOLOR, 0, CHROME as isize);
+        self.style_controls(true);
     }
 
     pub fn accept_repository_drops(&self, enabled: bool) {
@@ -625,6 +712,20 @@ impl Window {
                 DragAcceptFiles(tab_strip, enabled.into());
             }
         }
+    }
+
+    fn place_control(&self, id: i32, x: i32, y: i32, width: i32, height: i32) {
+        let scale = |value| units(self.handle, value);
+        unsafe {
+            SetWindowPos(self.control(id), null_mut(), scale(x), scale(y),
+                scale(width.max(1)), scale(height.max(1)), SWP_NOZORDER | SWP_NOACTIVATE | SWP_DEFERERASE);
+        }
+    }
+
+    fn size_history_list(&self, frame: &Frame, more: bool) {
+        let reserved = if more { 24 } else { 0 };
+        self.place_control(HISTORY_LIST, frame.side, frame.view_top, frame.width - frame.side,
+            frame.history_bottom - frame.view_top - reserved);
     }
 
     pub fn layout(&self) {
@@ -642,24 +743,26 @@ impl Window {
             let split = surface.split();
             let history_bottom = frame.history_bottom;
             let staged_top = frame.staged_top;
-            let scale = |v| units(self.handle, v);
-            let place = |id, x, y, width: i32, height: i32| {
-                MoveWindow(
-                    self.control(id),
-                    scale(x),
-                    scale(y),
-                    scale(width.max(1)),
-                    scale(height.max(1)),
-                    1,
-                );
-            };
+            let place = |id, x, y, width, height| self.place_control(id, x, y, width, height);
             place(ADD_REPO, 8, 1, 69, 44);
             place(REFRESH, 80, 1, 58, 44);
-            place(FETCH, 141, 1, 52, 44);
-            place(TITLE, width / 2 - 145, 3, 290, 20);
-            place(LOCATION, width / 2 - 140, 23, 280, 18);
-            place(WORKSPACE_LABEL, width - 179, 2, 169, 16);
-            place(WORKSPACE, width - 180, 18, 170, 240);
+            let supported = surface.remote_actions();
+            for (id, action) in REMOTE_BUTTONS {
+                let position = supported.iter().position(|supported_action| *supported_action == action);
+                if let Some(position) = position {
+                    let left = REMOTE_BUTTON_START + position as i32 * REMOTE_BUTTON_WIDTH;
+                    place(id, left, 1, REMOTE_BUTTON_WIDTH - 2, 44);
+                }
+                self.visible(id, position.is_some());
+            }
+            let (title_left, title_right) = frame.title_edges();
+            self.visible(TITLE, title_right - title_left > 8);
+            self.visible(LOCATION, title_right - title_left > 8);
+            place(TITLE, title_left, 3, title_right - title_left, 20);
+            place(LOCATION, title_left + 4, 23, title_right - title_left - 8, 18);
+            let workspace_left = frame.workspace_left();
+            place(WORKSPACE_LABEL, workspace_left + 1, 2, width - workspace_left - 11, 16);
+            place(WORKSPACE, workspace_left, 18, width - workspace_left - 10, 240);
             place(REPOSITORIES, 0, 47, width, 26);
             place(SIDEBAR_TITLE, 14, content_top + 7, side - 26, 21);
             place(LOCAL_PAGE, 5, content_top + 34, side - 10, 25);
@@ -675,6 +778,7 @@ impl Window {
             );
             for id in [
                 CHANGES_LABEL,
+                FILE_LIST_MENU,
                 CHANGES,
                 PREPARE,
                 MESSAGE,
@@ -684,7 +788,7 @@ impl Window {
                 self.visible(id, local_changes);
             }
             for id in [STAGED_LABEL, STAGED, UNSTAGE] {
-                self.visible(id, local_changes && surface.git);
+                self.visible(id, local_changes && surface.shows_staging_area());
             }
             for id in [
                 HISTORY_LIST,
@@ -718,16 +822,17 @@ impl Window {
                     CHANGES_LABEL,
                     side + 9,
                     content_top + 3,
-                    files_edge - side - 100,
+                    files_edge - side - 121,
                     24,
                 );
                 place(PREPARE, files_edge - 78, content_top + 4, 70, 21);
+                place(FILE_LIST_MENU, files_edge - 109, content_top + 4, 27, 21);
                 place(
                     CHANGES,
                     side,
                     content_top + 30,
                     files_edge - side - 1,
-                    if surface.git {
+                    if surface.shows_staging_area() {
                         staged_top - content_top - 30
                     }
                     else {
@@ -776,20 +881,7 @@ impl Window {
             }
             else {
                 let more = surface.log.as_ref().is_some_and(|log| log.more);
-                place(
-                    HISTORY_LIST,
-                    side,
-                    content_top,
-                    width - side,
-                    history_bottom
-                        - content_top
-                        - if more {
-                            24
-                        }
-                        else {
-                            0
-                        },
-                );
+                self.size_history_list(&frame, more);
                 place(LOAD_MORE, width - 143, history_bottom - 23, 137, 21);
                 place(TAB_COMMIT, side, history_bottom + 1, 83, 31);
                 place(TAB_CHANGES, side + 83, history_bottom + 1, 88, 31);
@@ -867,7 +959,7 @@ impl Window {
                     place(id, x, diff_top + 18, width, diff_bottom - diff_top - 18);
                 }
             }
-            for id in [CHANGES, STAGED, HISTORY_LIST, REVISION_FILES] {
+            for id in [CHANGES, STAGED, HISTORY_LIST, REVISION_FILES, REFS] {
                 let mut area: RECT = zeroed();
                 GetClientRect(self.control(id), &mut area);
                 self.send(id, LVM_SETCOLUMNWIDTH, 0, area.right.max(1) as isize);
@@ -899,31 +991,47 @@ impl Window {
             );
             self.visible(INSPECTOR_DIVIDER, !local_changes);
             place(INSPECTOR_DIVIDER, side, history_bottom - 2, width - side, 3);
-            self.visible(STAGING_DIVIDER, local_changes && surface.git);
+            self.visible(STAGING_DIVIDER, local_changes && surface.shows_staging_area());
             place(STAGING_DIVIDER, side, staged_top - 2, files_edge - side, 3);
-            InvalidateRect(self.handle, null(), 1);
+            InvalidateRect(self.handle, null(), 0);
         }
     }
 
-    pub fn display_browser(&mut self, browser: &Browser, git: bool, name: &str) {
-        if self.surface.borrow().git != git {
+    pub fn display_browser(&mut self, browser: &Browser, provider: Option<ProviderKind>, name: &str) {
+        let colors = palette();
+        let git = provider.is_none_or(|kind| kind == ProviderKind::Git);
+        if self.surface.borrow().provider != provider {
             self.refs_initialized = false;
         }
-        let (layout_changed, log_changed, files_changed, revision_changed, file_selection_changed) = {
+        let more = browser.log.as_ref().is_some_and(|log| log.more);
+        let (layout_changed, pagination_changed, log_changed, files_changed, revision_changed, file_selection_changed) = {
             let d = self.surface.borrow();
             (
-                d.page != browser.page || d.tab != browser.tab || d.git != git,
+                d.page != browser.page || d.tab != browser.tab || d.provider != provider,
+                d.log.as_ref().is_some_and(|log| log.more) != more,
                 !same(&d.log, &browser.log),
                 !same(&d.files, &browser.files) || d.expanded != browser.expanded,
                 d.revision != browser.revision,
                 d.selected_file != browser.file,
             )
         };
+        let summary_position = if log_changed && browser.page == Page::History && browser.tab == Inspector::Commit {
+            let previous = self.surface.borrow();
+            let same_revision = previous.log.as_ref().zip(browser.log.as_ref()).is_some_and(|(old, new)| {
+                old.project_url == new.project_url && previous.revision.and_then(|index| old.revisions.get(index))
+                    .zip(browser.revision.and_then(|index| new.revisions.get(index)))
+                    .is_some_and(|(old, new)| old.id == new.id)
+            });
+            same_revision.then(|| self.text_position(REVISION_SUMMARY))
+        }
+        else {
+            None
+        };
         {
             let mut data = self.surface.borrow_mut();
             data.page = browser.page;
             data.tab = browser.tab;
-            data.git = git;
+            data.provider = provider;
             data.log = browser.log.clone();
             data.revision = browser.revision;
             data.selected_file = browser.file;
@@ -937,35 +1045,23 @@ impl Window {
                     .unwrap_or_default();
             }
         }
-        self.set_text(SIDEBAR_TITLE, name);
-        self.set_text(
-            TAB_COMMIT,
-            if git {
-                "Commit"
-            }
-            else {
-                "Revision"
-            },
-        );
-        self.set_text(
-            HISTORY_PAGE_BUTTON,
-            if git {
-                "All Commits"
-            }
-            else {
-                "All Revisions"
-            },
-        );
-        self.set_text(
-            LOAD_MORE,
-            if git {
-                "Load older commits"
-            }
-            else {
-                "Load older revisions"
-            },
-        );
-        if log_changed || revision_changed || layout_changed {
+        let displayed_scope = browser.log.as_ref().map_or(&browser.scope, |log| &log.scope);
+        match (&browser.page, displayed_scope) {
+            (Page::History, HistoryScope::File(path)) => self.set_text(SIDEBAR_TITLE, &format!("File history · {path}")),
+            _ => self.set_text(SIDEBAR_TITLE, name),
+        }
+        if layout_changed {
+            let (inspector, history, older) = match provider {
+                Some(ProviderKind::Svn) => ("Revision", "All Revisions", "Load older revisions"),
+                _ => ("Commit", "All Commits", "Load older commits"),
+            };
+            self.set_text(TAB_COMMIT, inspector);
+            self.set_text(HISTORY_PAGE_BUTTON, history);
+            self.set_text(LOAD_MORE, older);
+        }
+        if log_changed || layout_changed
+            || (revision_changed && self.revision_selection() != browser.revision)
+        {
             let count = browser.log.as_ref().map_or(0, |log| log.revisions.len());
             self.set_rows(HISTORY_LIST, count, browser.revision.as_slice());
         }
@@ -986,37 +1082,35 @@ impl Window {
                 self.set_rows(REVISION_FILES, count, selected.as_slice());
             }
         }
-        self.update_references(browser.log.as_ref(), git, browser.reference.as_deref());
-        if layout_changed || log_changed {
+        let selected_reference = match &browser.scope {
+            HistoryScope::Reference(reference) => Some(reference.as_str()),
+            _ => None,
+        };
+        self.update_references(browser.log.as_ref(), git, selected_reference);
+        if layout_changed {
             self.send(
                 REVISION_FILES,
                 LVM_SETBKCOLOR,
                 0,
                 if browser.tab == Inspector::Commit {
-                    INSPECT
+                    colors.inspect
                 }
                 else {
-                    CANVAS
+                    colors.canvas
                 } as isize,
             );
             self.layout();
-            if browser.page == Page::History {
-                if let Some(index) = browser.revision {
-                    self.send(HISTORY_LIST, LVM_ENSUREVISIBLE, index, 0);
-                }
+            for id in [LOCAL_PAGE, HISTORY_PAGE_BUTTON, TAB_COMMIT, TAB_CHANGES, TAB_TREE] {
+                unsafe { InvalidateRect(self.control(id), null(), 0); }
             }
         }
-        for id in [
-            LOCAL_PAGE,
-            HISTORY_PAGE_BUTTON,
-            TAB_COMMIT,
-            TAB_CHANGES,
-            TAB_TREE,
-            CHIP,
-        ] {
-            unsafe {
-                InvalidateRect(self.control(id), null(), 0);
-            }
+        else if pagination_changed && browser.page == Page::History {
+            let frame = unsafe { Frame::new(self.handle, &self.surface.borrow()) };
+            self.size_history_list(&frame, more);
+            self.visible(LOAD_MORE, more);
+        }
+        if layout_changed || log_changed || revision_changed {
+            unsafe { InvalidateRect(self.control(CHIP), null(), 0); }
         }
         if browser.page == Page::History {
             let revision = browser
@@ -1064,12 +1158,21 @@ impl Window {
                         format!(r"   \cf2 REFS   \cf3 {}", rtf_text(&rev.refs))
                     };
                     let value = format!(
-                        r"{{\rtf1\ansi\deff0{{\fonttbl{{\f0 Segoe UI;}}{{\f1 Consolas;}}}}{{\colortbl;\red231\green231\blue234;\red169\green169\blue174;\red114\green192\blue231;}}\f0\fs17\cf2 AUTHOR\par\fs21\cf1\b {author}\b0  \fs18\cf2 {email}\par {date}\par\par {identifier}   \f1\cf1 {}{parents}{refs}\f0\par\par\fs21\cf1\b {}\b0\par\fs19 {}}}",
+                        r"{{\rtf1\ansi\deff0{}{}\f0\fs{small}\cf2 AUTHOR\par\fs{heading}\cf1\b {author}\b0  \fs{normal}\cf2 {email}\par {date}\par\par {identifier}   \f1\fs{code}\cf1 {}{parents}{refs}\f0\par\par\fs{heading}\cf1\b {}\b0\par\fs{body} {}}}",
+                        font_table(&self.appearance), rtf_color_table(&[colors.ink, colors.muted, colors.accent]),
                         rtf_text(&rev.id),
                         rtf_text(&rev.subject),
-                        rtf_text(&rev.body)
+                        rtf_text(&rev.body),
+                        small = self.appearance.interface_font.points * 2 - 1,
+                        normal = self.appearance.interface_font.points * 2,
+                        body = self.appearance.interface_font.points * 2 + 1,
+                        heading = self.appearance.interface_font.points * 2 + 3,
+                        code = self.appearance.diff_font.points * 2,
                     );
-                    self.rich_summary(value);
+                    self.set_rich_text(REVISION_SUMMARY, value);
+                    if let Some(position) = &summary_position {
+                        self.restore_text_position(REVISION_SUMMARY, position);
+                    }
                     self.set_text(
                         REVISION_TITLE,
                         &format!(
@@ -1085,16 +1188,19 @@ impl Window {
             else {
                 self.summary_key = None;
                 let message = browser
-                    .error
+                    .log_error
                     .as_deref()
+                    .or(browser.error.as_deref())
                     .unwrap_or(if browser.log.is_some() {
                         "No revisions."
                     }
                     else {
                         "Loading history…"
                     });
-                self.rich_summary(format!(
-                    r"{{\rtf1\ansi{{\colortbl;\red189\green189\blue194;}}\cf1 {} }}",
+                self.set_rich_text(REVISION_SUMMARY, format!(
+                    r"{{\rtf1\ansi{}{}\f0\fs{}\cf1 {} }}",
+                    font_table(&self.appearance), rtf_color_table(&[colors.muted]),
+                    self.appearance.interface_font.points * 2,
                     rtf_text(message)
                 ));
                 self.set_text(REVISION_TITLE, message);
@@ -1146,11 +1252,11 @@ impl Window {
         );
     }
 
-    fn rich_summary(&self, mut value: String) {
+    pub(super) fn set_rich_text(&self, id: i32, mut value: String) {
         value.push('\0');
         let options = [0u32, 0];
         self.send(
-            REVISION_SUMMARY,
+            id,
             WM_USER + 97,
             options.as_ptr() as usize,
             value.as_ptr() as isize,
@@ -1190,26 +1296,14 @@ impl Window {
             .and_then(|row| self.surface.borrow().file_rows.get(*row).copied())
     }
     pub fn reference_selection(&self) -> Option<String> {
-        unsafe {
-            let handle = self.send(REFS, TVM_GETNEXTITEM, TVGN_CARET as usize, 0);
-            if handle == 0 {
-                return None;
-            }
-            let mut item: TVITEMW = zeroed();
-            item.mask = TVIF_PARAM;
-            item.hItem = handle;
-            if self.send(REFS, TVM_GETITEMW, 0, &mut item as *mut _ as isize) == 0
-                || item.lParam <= 0
-            {
-                return None;
-            }
-            self.ref_history
-                .as_ref()?
-                .references
-                .get(item.lParam as usize - 1)
-                .map(|reference| reference.target.clone())
-        }
+        let row = *self.selected_rows(REFS).first()?;
+        let surface = self.surface.borrow();
+        let ReferenceRow::Reference(index) = *surface.reference_rows.get(row)? else {
+            return None;
+        };
+        surface.reference_log.as_ref()?.references.get(index).map(|reference| reference.target.clone())
     }
+
     fn update_references(
         &mut self,
         log: Option<&Arc<crate::vcs::history::History>>,
@@ -1217,126 +1311,120 @@ impl Window {
         selected: Option<&str>,
     ) {
         let filter = self.text(REF_FILTER).to_lowercase();
-        if self.refs_initialized
-            && same(&self.ref_history, &log.cloned())
+        let unchanged = self.refs_initialized
             && filter == self.ref_filter
-        {
-            return;
-        }
-        self.refs_initialized = true;
-        self.ref_history = log.cloned();
-        self.ref_filter = filter;
+            && match (self.surface.borrow().reference_log.as_ref(), log) {
+                (Some(previous), Some(next)) => Arc::ptr_eq(&previous.references, &next.references)
+                    && previous.project_url == next.project_url,
+                (None, None) => true,
+                _ => false,
+            };
+        self.surface.borrow_mut().reference_log = log.cloned();
+        let selection_changed = self.selected_reference.as_deref() != selected;
         self.selected_reference = selected.map(str::to_owned);
-        self.pending_references = log.map_or(0, |log| log.references.len());
-        self.send(REFS, WM_SETREDRAW, 0, 0);
-        self.send(REFS, TVM_DELETEITEM, 0, TVI_ROOT);
-        let groups: &[&str] = if git {
-            &REFERENCE_GROUPS
+        if !unchanged {
+            self.refs_initialized = true;
+            self.ref_filter = filter;
+            self.reference_git = git;
+            self.rebuild_reference_rows(true);
         }
-        else {
-            &["Working copy"]
-        };
-        for (index, group) in groups.iter().enumerate() {
-            self.reference_groups[index] = self.tree_item(TVI_ROOT, group, 0, true);
+        else if selection_changed {
+            self.select_reference_row(true);
         }
-        if !git {
-            if let Some(log) = log {
-                if !log.project_url.is_empty()
-                    && log.project_url.to_lowercase().contains(&self.ref_filter)
-                {
-                    self.tree_item(self.reference_groups[0], &log.project_url, 0, false);
-                    self.send(
-                        REFS,
-                        TVM_EXPAND,
-                        TVE_EXPAND as usize,
-                        self.reference_groups[0],
-                    );
+    }
+
+    fn rebuild_reference_rows(&mut self, scroll_to_top: bool) {
+        {
+            let mut surface = self.surface.borrow_mut();
+            let Surface { reference_rows: rows, reference_log, collapsed_reference_groups: collapsed, .. } = &mut *surface;
+            rows.clear();
+            if let Some(log) = reference_log.as_ref() {
+                let groups: &[&'static str] = if self.reference_git {
+                    &REFERENCE_GROUPS
                 }
-            }
-        }
-        self.send(REFS, WM_SETREDRAW, 1, 0);
-        self.render_reference_batch();
-        if self.rendering_references() {
-            unsafe {
-                SetTimer(self.handle, REFERENCE_RENDER_TIMER, 10, None);
-            }
-        }
-        unsafe {
-            InvalidateRect(self.control(REFS), null(), 1);
-        }
-    }
-    pub fn rendering_references(&self) -> bool {
-        self.pending_references != 0
-    }
-    pub fn render_reference_batch(&mut self) {
-        let deadline = Instant::now() + Duration::from_millis(4);
-        self.send(REFS, WM_SETREDRAW, 0, 0);
-        if let Some(history) = &self.ref_history {
-            while self.pending_references > 0 {
-                self.pending_references -= 1;
-                let index = self.pending_references;
-                let reference = &history.references[index];
-                if self.ref_filter.is_empty()
-                    || reference.name.to_lowercase().contains(&self.ref_filter)
-                {
-                    if let Some(group) = REFERENCE_GROUPS
-                        .iter()
-                        .position(|name| name == &reference.group)
-                    {
-                        let group = self.reference_groups[group];
-                        let heading = format!(
-                            "{} {}",
-                            if reference.current {
-                                "✓"
-                            }
-                            else {
-                                "·"
-                            },
-                            reference.name
-                        );
-                        let item = self.tree_item(group, &heading, index + 1, reference.current);
-                        self.send(REFS, TVM_EXPAND, TVE_EXPAND as usize, group);
-                        if self.selected_reference.as_deref() == Some(&reference.target) {
-                            self.send(REFS, TVM_SELECTITEM, TVGN_CARET as usize, item);
+                else {
+                    &["Working copy"]
+                };
+                for group in groups {
+                    rows.push(ReferenceRow::Group(group));
+                    if collapsed.contains(group) {
+                        continue;
+                    }
+                    if !self.reference_git {
+                        if !log.project_url.is_empty() && log.project_url.to_lowercase().contains(&self.ref_filter) {
+                            rows.push(ReferenceRow::ProjectUrl);
+                        }
+                        continue;
+                    }
+                    for (index, reference) in log.references.iter().enumerate() {
+                        if reference.group == *group
+                            && (self.ref_filter.is_empty() || reference.name.to_lowercase().contains(&self.ref_filter))
+                        {
+                            rows.push(ReferenceRow::Reference(index));
                         }
                     }
                 }
-                if Instant::now() >= deadline {
-                    break;
-                }
             }
         }
-        self.send(REFS, WM_SETREDRAW, 1, 0);
-        unsafe {
-            InvalidateRect(self.control(REFS), null(), 0);
-            if !self.rendering_references() {
-                KillTimer(self.handle, REFERENCE_RENDER_TIMER);
-            }
+        let count = self.surface.borrow().reference_rows.len();
+        SYNCING_REFERENCE_LIST.set(true);
+        self.set_row_selection(REFS, count, &[], false, false);
+        if scroll_to_top && count > 0 {
+            self.send(REFS, LVM_ENSUREVISIBLE, 0, 0);
         }
+        SYNCING_REFERENCE_LIST.set(false);
+        self.select_reference_row(scroll_to_top);
     }
-    fn tree_item(&self, parent: isize, text: &str, index: usize, bold: bool) -> isize {
-        unsafe {
-            let mut text = wide(text);
-            let mut item: TVINSERTSTRUCTW = zeroed();
-            item.hParent = parent;
-            item.hInsertAfter = if parent == TVI_ROOT {
-                TVI_LAST
-            }
-            else {
-                TVI_FIRST
-            };
-            item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_STATE;
-            item.Anonymous.item.pszText = text.as_mut_ptr();
-            item.Anonymous.item.lParam = index as isize;
-            item.Anonymous.item.stateMask = TVIS_BOLD;
-            item.Anonymous.item.state = if bold {
-                TVIS_BOLD
-            }
-            else {
-                0
-            };
-            self.send(REFS, TVM_INSERTITEMW, 0, &item as *const _ as isize)
+
+    fn select_reference_row(&self, reveal: bool) {
+        let row = {
+            let surface = self.surface.borrow();
+            let log = surface.reference_log.as_ref();
+            self.selected_reference.as_deref().and_then(|target| {
+                surface.reference_rows.iter().position(|row| match row {
+                    ReferenceRow::Reference(index) => log
+                        .and_then(|log| log.references.get(*index))
+                        .is_some_and(|reference| reference.target == target),
+                    _ => false,
+                })
+            })
+        };
+        if self.selected_rows(REFS).first().copied() == row {
+            return;
         }
+        let count = self.surface.borrow().reference_rows.len();
+        SYNCING_REFERENCE_LIST.set(true);
+        self.set_row_selection(REFS, count, row.as_slice(), false, reveal);
+        SYNCING_REFERENCE_LIST.set(false);
+    }
+
+    pub fn toggle_reference_group(&mut self, row: usize, expand: Option<bool>) {
+        let Some(ReferenceRow::Group(group)) = self.surface.borrow().reference_rows.get(row).copied() else {
+            return;
+        };
+        {
+            let mut surface = self.surface.borrow_mut();
+            let collapsed = &mut surface.collapsed_reference_groups;
+            let is_collapsed = collapsed.contains(&group);
+            if expand.is_some_and(|expand| expand != is_collapsed) {
+                return;
+            }
+            if is_collapsed {
+                collapsed.retain(|name| *name != group);
+            }
+            else {
+                collapsed.push(group);
+            }
+        }
+        self.rebuild_reference_rows(false);
+        let focus = LVITEMW {
+            stateMask: LVIS_FOCUSED,
+            state: LVIS_FOCUSED,
+            ..unsafe { zeroed() }
+        };
+        SYNCING_REFERENCE_LIST.set(true);
+        self.send(REFS, LVM_SETITEMSTATE, row, &focus as *const _ as isize);
+        SYNCING_REFERENCE_LIST.set(false);
     }
 }
 
@@ -1347,7 +1435,7 @@ fn same<T>(left: &Option<Arc<T>>, right: &Option<Arc<T>>) -> bool {
         _ => false,
     }
 }
-fn rtf_text(text: &str) -> String {
+pub(super) fn rtf_text(text: &str) -> String {
     let mut escaped = String::new();
     for unit in text.encode_utf16() {
         match unit {

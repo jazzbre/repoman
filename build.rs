@@ -43,6 +43,7 @@ fn main() {
         let version = git_build_version().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
         println!("cargo:rustc-env=REPOMAN_BUILD_VERSION={version}");
         println!("cargo:rerun-if-changed=src/ui/splash.bmp");
+        println!("cargo:rerun-if-changed=src/ui/repoman.ico");
         println!("cargo:rerun-if-changed=src/ui/windows.rc");
         println!("cargo:rerun-if-changed=src/ui/windows.manifest");
         embed_resource::compile("src/ui/windows.rc", embed_resource::NONE)

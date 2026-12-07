@@ -1,0 +1,496 @@
+use super::*;
+use crate::vcs::branches::{self, BranchAction};
+use crate::vcs::history::Reference;
+
+enum Target {
+    Files {
+        files: Arc<WorkingFiles>,
+        indices: Arc<Vec<usize>>,
+        areas: HashSet<Area>,
+    },
+    Branch {
+        branch: Reference,
+        current: Option<String>,
+    },
+}
+
+pub(super) struct ContextSelection {
+    repository: Repository,
+    keys: Vec<PathBuf>,
+    target: Target,
+}
+
+pub(super) struct ContextRequest {
+    selection: ContextSelection,
+    command: ContextCommand,
+}
+
+impl ContextCommand {
+    fn branch_action(self) -> Option<BranchAction> {
+        Some(match self {
+            Self::Switch => BranchAction::Switch,
+            Self::Track => BranchAction::Track,
+            Self::Create => BranchAction::Create,
+            Self::Merge => BranchAction::Merge,
+            Self::Pull => BranchAction::Pull,
+            Self::Push => BranchAction::Push,
+            Self::Rename => BranchAction::Rename,
+            Self::Delete => BranchAction::Delete,
+            _ => return None,
+        })
+    }
+}
+
+impl ContextSelection {
+    pub(super) fn update_menu(&self, window: &Window, view: &RepositoryView, dialog_open: bool) {
+        let current = match &self.target {
+            Target::Files { files, .. } => window.shows_files(files),
+            Target::Branch { .. } => true,
+        };
+        let browsing = current && !dialog_open && view.operation.allows_browsing();
+        let ready = browsing && view.ready_for_command() && view.error.is_none();
+        window.update_context_menu(|command| browsing && (self.action(command).is_none() || ready));
+    }
+
+    fn action(&self, command: ContextCommand) -> Option<Action> {
+        use ContextCommand::*;
+        if let Some(action) = command.branch_action() {
+            return Some(Action::Branch(action));
+        }
+        let Target::Files { areas, .. } = &self.target else {
+            return None;
+        };
+        Some(match command {
+            Prepare if self.repository.kind == ProviderKind::Git => Action::Stage,
+            Prepare if areas.contains(&Area::Missing) => Action::MarkDeleted,
+            Prepare => Action::Add,
+            Unstage => Action::Unstage,
+            Ignore => Action::Ignore,
+            Restore if self.repository.kind == ProviderKind::Git => Action::Discard,
+            Restore => Action::Revert,
+            _ => return None,
+        })
+    }
+
+    fn entries(&self, ready: bool) -> Vec<(ContextCommand, String, bool)> {
+        use ContextCommand::*;
+        let mut entries = Vec::new();
+        let mut add = |command, label: String| {
+            entries.push((command, label, ready || self.action(command).is_none()));
+        };
+        match &self.target {
+            Target::Branch { branch, current } => {
+                let name = &branch.name;
+                let destination = current
+                    .as_deref()
+                    .and_then(|target| target.strip_prefix("refs/heads/"));
+                let upstream = branch
+                    .upstream
+                    .as_ref()
+                    .map_or("", |tracking| &tracking.name);
+                for (command, label) in [
+                    (Switch, format!("Switch to {name}")),
+                    (Track, format!("Check Out {name} as Local Branch…")),
+                    (Create, format!("New Branch from {name}…")),
+                    (
+                        Merge,
+                        format!("Merge {name} into {}…", destination.unwrap_or("")),
+                    ),
+                    (
+                        Pull,
+                        format!("Pull {upstream} into {name} (fast-forward only)…"),
+                    ),
+                    (Push, format!("Push {name} to {upstream}…")),
+                    (Rename, format!("Rename {name}…")),
+                    (Delete, format!("Delete {name}…")),
+                ] {
+                    if command
+                        .branch_action()
+                        .is_some_and(|action| action.available(branch, current.as_deref()))
+                    {
+                        add(command, label);
+                    }
+                }
+                add(CopyBranch, "Copy Branch Name\tCtrl+C".into());
+            }
+            Target::Files {
+                files,
+                indices,
+                areas,
+            } => {
+                let first = &files.status.changes[indices[0]];
+                let single = indices.len() == 1;
+                let git = self.repository.kind == ProviderKind::Git;
+                let all = |area| areas.len() == 1 && areas.contains(&area);
+                if single {
+                    if !matches!(first.status.as_str(), "Missing" | "Deleted") {
+                        add(Open, "Open".into());
+                        add(Reveal, "Show in File Explorer".into());
+                    }
+                    if !first.directory
+                        && !matches!(first.area, Area::Untracked | Area::Ignored)
+                        && first.status != "Added"
+                    {
+                        add(History, "File History".into());
+                    }
+                }
+                if git
+                    && areas
+                        .iter()
+                        .all(|area| matches!(area, Area::Working | Area::Untracked))
+                {
+                    add(Prepare, "Stage".into());
+                }
+                if git && all(Area::Staged) {
+                    add(Unstage, "Unstage".into());
+                }
+                if !git && all(Area::Untracked) {
+                    add(Prepare, "Add".into());
+                }
+                if !git && all(Area::Missing) {
+                    add(Prepare, "Mark Deleted".into());
+                }
+                if single && all(Area::Untracked) {
+                    add(Ignore, "Ignore This File".into());
+                }
+                if git && all(Area::Working) {
+                    add(Restore, "Discard Unstaged Changes…".into());
+                }
+                if !git
+                    && areas
+                        .iter()
+                        .all(|area| matches!(area, Area::Versioned | Area::Missing))
+                {
+                    add(Restore, "Revert Changes…".into());
+                }
+                add(CopyPath, "Copy Path\tCtrl+C".into());
+                add(CopyFullPath, "Copy Full Path\tCtrl+Shift+C".into());
+            }
+        }
+        entries
+    }
+}
+
+impl Desktop {
+    pub(super) fn open_context(
+        &mut self,
+        control: i32,
+        point: Option<(i32, i32)>,
+        shortcut: Option<ContextCommand>,
+    ) {
+        self.context = None;
+        let Some(repository) = self.active() else {
+            return;
+        };
+        let view = &self.views[&repository.root];
+        if !view.operation.allows_browsing() || !self.window.command_enabled(control)
+        {
+            return;
+        }
+        let ready = view.ready_for_command() && view.error.is_none();
+        let (target, point) = if control == REFS {
+            let Some((branch, point)) = self.window.context_branch(point) else {
+                return;
+            };
+            let Some(log) = &view.browser.log else {
+                return;
+            };
+            let current = log.current_branch().map(|branch| branch.target.clone());
+            (Target::Branch { branch, current }, point)
+        }
+        else {
+            let Some(files) = view
+                .snapshot
+                .as_ref()
+                .filter(|files| self.window.shows_files(files))
+            else {
+                return;
+            };
+            if view.browser.page != Page::Local {
+                return;
+            }
+            let files = files.clone();
+            let Some((selection_changed, point)) = self.window.context_files(control, point) else {
+                return;
+            };
+            if selection_changed {
+                self.sync_selection();
+            }
+            let view = &self.views[&repository.root];
+            if view.selection.is_empty() {
+                return;
+            }
+            (
+                Target::Files {
+                    files,
+                    indices: view.selection.clone(),
+                    areas: view.selected_areas.clone(),
+                },
+                point,
+            )
+        };
+        let selection = ContextSelection {
+            keys: self.settings.effective_keys(&repository.root).to_owned(),
+            repository,
+            target,
+        };
+        if let Some(command) = shortcut {
+            self.context_command(selection, command);
+        }
+        else {
+            let entries = selection.entries(ready);
+            self.context = Some(selection);
+            self.window.show_context_menu(point, &entries);
+        }
+    }
+
+    pub(super) fn sync_current_branch(&mut self, repository: Repository, command: ContextCommand) {
+        let Some(branch) = self.views[&repository.root].browser.log.as_ref()
+            .and_then(|log| log.current_branch()) else {
+            return;
+        };
+        let selection = ContextSelection {
+            keys: self.settings.effective_keys(&repository.root).to_owned(),
+            target: Target::Branch {
+                current: Some(branch.target.clone()),
+                branch: branch.clone(),
+            },
+            repository,
+        };
+        self.context_command(selection, command);
+    }
+
+    pub(super) fn context_command(&mut self, selection: ContextSelection, command: ContextCommand) {
+        use ContextCommand::*;
+        if self.active().as_ref() != Some(&selection.repository) {
+            return;
+        }
+        let view = &self.views[&selection.repository.root];
+        if !view.operation.allows_browsing() || self.dialog.is_some() {
+            return;
+        }
+        if let Target::Files { files, .. } = &selection.target {
+            if !self.window.shows_files(files) {
+                self.notice = "The file list changed. Reopen the file menu.".into();
+                return;
+            }
+        }
+        let ready = view.ready_for_command() && view.error.is_none();
+        if selection
+            .action(command)
+            .is_some_and(|action| self.waiting_for_keys(&selection.repository, action))
+        {
+            self.notice = "Finish selecting SSH keys before starting this operation.".into();
+            return;
+        }
+        if !selection
+            .entries(ready)
+            .iter()
+            .any(|(item, _, enabled)| *item == command && *enabled)
+        {
+            return;
+        }
+        let prompt = match &selection.target {
+            Target::Branch { branch, current } => {
+                let name = &branch.name;
+                let repo = selection.repository.name();
+                let upstream = branch
+                    .upstream
+                    .as_ref()
+                    .map_or("", |tracking| &tracking.name);
+                match command {
+                    Create | Rename | Track => {
+                        let (title, initial) = match command {
+                            Create => ("New branch", ""),
+                            Rename => ("Rename branch", name.as_str()),
+                            _ => (
+                                "Check out remote branch",
+                                name.split_once('/')
+                                    .map_or(name.as_str(), |(_, local)| local),
+                            ),
+                        };
+                        Some(Prompt::BranchName {
+                            title: title.into(),
+                            description: format!("Local branch name for {name} in {repo}"),
+                            initial: initial.into(),
+                        })
+                    }
+                    Delete => Some(Prompt::Confirm(format!(
+                        "Delete local branch {name} in {repo}?"
+                    ))),
+                    Merge => Some(Prompt::Confirm(format!(
+                        "Merge {name} into {} in {repo}?",
+                        current
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim_start_matches("refs/heads/")
+                    ))),
+                    Push => Some(Prompt::Confirm(format!(
+                        "Push {name} to {upstream} in {repo}?"
+                    ))),
+                    Pull => Some(Prompt::Confirm(format!(
+                        "Fast-forward {name} from {upstream} in {repo}?"
+                    ))),
+                    _ => None,
+                }
+            }
+            Target::Files { files, indices, .. } if command == Restore => {
+                let operation = if selection.repository.kind == ProviderKind::Git {
+                    "Discard unstaged changes"
+                }
+                else {
+                    "Revert changes"
+                };
+                Some(Prompt::ReviewFiles {
+                    title: operation.into(),
+                    description: format!(
+                        "{operation} to the listed paths in {}?",
+                        selection.repository.name()
+                    ),
+                    files: files.clone(),
+                    indices: indices.clone(),
+                })
+            }
+            _ => None,
+        };
+        let request = ContextRequest { selection, command };
+        if let Some(prompt) = prompt {
+            self.prompt(DialogTarget::Context(request), prompt);
+        }
+        else {
+            self.run_context(request, String::new());
+        }
+    }
+
+    pub(super) fn run_context(&mut self, request: ContextRequest, value: String) {
+        use ContextCommand::*;
+        let ContextRequest { selection, command } = request;
+        let action = selection.action(command);
+        let ContextSelection {
+            repository,
+            keys,
+            target,
+        } = selection;
+        let view = self.views.get_mut(&repository.root).unwrap();
+        if let Some(action) = action {
+            if !view.ready_for_command() || view.error.is_some() {
+                self.notice = format!(
+                    "{} is busy. Reopen the menu when it is ready.",
+                    repository.name()
+                );
+                return;
+            }
+            view.operation = Operation::Writing(action);
+            let temporary_directory = self.store.as_ref().unwrap().temporary_directory();
+            self.background(move || {
+                let result = match target {
+                    Target::Branch { branch, current } => branches::apply(
+                        &repository,
+                        &keys,
+                        command.branch_action().unwrap(),
+                        &branch,
+                        current.as_deref(),
+                        value.trim(),
+                    ),
+                    Target::Files { files, indices, .. } => {
+                        let changes: Vec<_> = indices
+                            .iter()
+                            .map(|&index| files.status.changes[index].clone())
+                            .collect();
+                        validate_file_action(&repository, &keys, &changes).and_then(|()| {
+                            repository.kind.provider().apply(
+                                &repository,
+                                &keys,
+                                action,
+                                &changes,
+                                "",
+                                &temporary_directory,
+                            )
+                        })
+                    }
+                };
+                Reply::Applied(repository, action, result)
+            });
+        } else if command == History {
+            if let Target::Files { files, indices, .. } = target {
+                let change = &files.status.changes[indices[0]];
+                let path = change.previous_path.as_ref().unwrap_or(&change.path);
+                view.browser.show_history(HistoryScope::File(path.clone()));
+                self.update_browser();
+            }
+        }
+        else {
+            if view.file_task.is_some() {
+                return;
+            }
+            view.file_task = Some(match command {
+                Open => "Opening file",
+                Reveal => "Locating file in Explorer",
+                _ => "Copying to clipboard",
+            });
+            let owner = self.window.clipboard_owner();
+            self.background(move || {
+                let result = match target {
+                    Target::Branch { branch, .. } => platform::copy_text(owner, &branch.name),
+                    Target::Files { files, indices, .. } => {
+                        if matches!(command, Open | Reveal) {
+                            let path = working_path(&repository, &files.status.changes[indices[0]].path);
+                            platform::open_path(&path, command == Reveal)
+                        }
+                        else {
+                            let paths = indices
+                                .iter()
+                                .map(|&index| {
+                                    let path = &files.status.changes[index].path;
+                                    if command == CopyFullPath {
+                                    working_path(&repository, path).to_string_lossy().into_owned()
+                                    }
+                                    else {
+                                        path.clone()
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\r\n");
+                            platform::copy_text(owner, &paths)
+                        }
+                    }
+                };
+                Reply::FileTool(
+                    repository,
+                    result.map(|()| match command {
+                        Open => "Opened file.".into(),
+                        Reveal => "Located file in Explorer.".into(),
+                        _ => "Copied to clipboard.".into(),
+                    }),
+                )
+            });
+        }
+        self.controls();
+    }
+}
+
+fn working_path(repository: &Repository, path: &str) -> PathBuf {
+    let mut full = repository.root.clone();
+    full.extend(Path::new(path).components());
+    full
+}
+
+fn validate_file_action(
+    repository: &Repository,
+    keys: &[PathBuf],
+    changes: &[Change],
+) -> Outcome<()> {
+    let status = repository.kind.provider().status(repository, keys, false)?;
+    let current: HashMap<_, _> = status
+        .changes
+        .iter()
+        .map(|change| ((change.path.as_str(), change.area), change))
+        .collect();
+    if changes
+        .iter()
+        .any(|change| current.get(&(change.path.as_str(), change.area)).copied() != Some(change))
+    {
+        return Err("The selected paths have changed. Review the refreshed file list.".into());
+    }
+    Ok(())
+}

@@ -1,0 +1,217 @@
+use super::*;
+use crate::vcs::history::Reference;
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+use windows_sys::Win32::System::DataExchange::*;
+use windows_sys::Win32::System::Memory::*;
+use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+
+pub(super) unsafe extern "system" fn context_mouse(
+    window: HWND,
+    message: u32,
+    parameter: WPARAM,
+    data: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    match message {
+        WM_RBUTTONDOWN => 0,
+        WM_RBUTTONUP => {
+            let mut point = POINT {
+                x: data as i16 as i32,
+                y: (data >> 16) as i16 as i32,
+            };
+            ClientToScreen(window, &mut point);
+            queue(
+                GetParent(window),
+                Event::Context {
+                    control: id as i32,
+                    point: Some((point.x, point.y)),
+                    shortcut: None,
+                },
+            );
+            0
+        }
+        _ => DefSubclassProc(window, message, parameter, data),
+    }
+}
+
+impl Window {
+    pub fn clipboard_owner(&self) -> usize {
+        self.handle as usize
+    }
+
+    fn client_point(&self, control: i32, (x, y): (i32, i32)) -> POINT {
+        let mut point = POINT { x, y };
+        unsafe {
+            ScreenToClient(self.control(control), &mut point);
+        }
+        point
+    }
+
+    fn row_anchor(&self, control: i32, bounds: RECT) -> (i32, i32) {
+        let mut point = POINT {
+            x: bounds.left + 5,
+            y: bounds.bottom,
+        };
+        unsafe {
+            ClientToScreen(self.control(control), &mut point);
+        }
+        (point.x, point.y)
+    }
+
+    pub fn context_files(
+        &self,
+        control: i32,
+        point: Option<(i32, i32)>,
+    ) -> Option<(bool, (i32, i32))> {
+        unsafe {
+            let row = if let Some(point) = point {
+                let mut hit = LVHITTESTINFO {
+                    pt: self.client_point(control, point),
+                    ..zeroed()
+                };
+                self.send(control, LVM_HITTEST, 0, &mut hit as *mut _ as isize)
+            }
+            else {
+                self.send(control, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize)
+            };
+            let row = usize::try_from(row).ok()?;
+            let group = usize::from(control == STAGED);
+            self.surface.borrow().snapshot.as_ref()?.rows[group]
+                .get(row)?
+                .change?;
+            let select_row = self.send(control, LVM_GETITEMSTATE, row, LVIS_SELECTED as isize) == 0;
+            let selection_changed = select_row || self.selected_list.get() != control;
+            if select_row {
+                let mut state: LVITEMW = zeroed();
+                state.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+                self.send(
+                    control,
+                    LVM_SETITEMSTATE,
+                    usize::MAX,
+                    &state as *const _ as isize,
+                );
+                state.state = state.stateMask;
+                self.send(control, LVM_SETITEMSTATE, row, &state as *const _ as isize);
+            }
+            self.selection_changed(control);
+            SetFocus(self.control(control));
+            let anchor = point.unwrap_or_else(|| {
+                let mut bounds: RECT = zeroed();
+                self.send(
+                    control,
+                    LVM_GETITEMRECT,
+                    row,
+                    &mut bounds as *mut _ as isize,
+                );
+                self.row_anchor(control, bounds)
+            });
+            Some((selection_changed, anchor))
+        }
+    }
+
+    pub fn context_branch(&self, point: Option<(i32, i32)>) -> Option<(Reference, (i32, i32))> {
+        unsafe {
+            let row = if let Some(point) = point {
+                let mut hit = LVHITTESTINFO {
+                    pt: self.client_point(REFS, point),
+                    ..zeroed()
+                };
+                self.send(REFS, LVM_HITTEST, 0, &mut hit as *mut _ as isize)
+            }
+            else {
+                self.send(REFS, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize)
+            };
+            let row = usize::try_from(row).ok()?;
+            let surface = self.surface.borrow();
+            let ReferenceRow::Reference(index) = *surface.reference_rows.get(row)? else {
+                return None;
+            };
+            let branch = surface.reference_log.as_ref()?.references.get(index)?;
+            if branch.symbolic || !matches!(branch.group, "Branches" | "Remotes") {
+                return None;
+            }
+            let anchor = point.unwrap_or_else(|| {
+                let mut bounds: RECT = zeroed();
+                self.send(REFS, LVM_GETITEMRECT, row, &mut bounds as *mut _ as isize);
+                self.row_anchor(REFS, bounds)
+            });
+            Some((branch.clone(), anchor))
+        }
+    }
+}
+
+pub fn copy_text(owner: usize, text: &str) -> Result<(), String> {
+    let text = wide(text);
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, text.len() * 2);
+        if memory.is_null() {
+            return Err("Could not allocate clipboard text.".into());
+        }
+        let pointer = GlobalLock(memory).cast::<u16>();
+        if !pointer.is_null() {
+            std::ptr::copy_nonoverlapping(text.as_ptr(), pointer, text.len());
+            GlobalUnlock(memory);
+            if OpenClipboard(owner as HWND) != 0 {
+                let copied = EmptyClipboard() != 0
+                    && !SetClipboardData(CF_UNICODETEXT as u32, memory).is_null();
+                CloseClipboard();
+                if copied {
+                    return Ok(());
+                }
+            }
+        }
+        GlobalFree(memory);
+        Err("Could not copy to the clipboard. Try again.".into())
+    }
+}
+
+pub fn open_path(path: &Path, reveal: bool) -> Result<(), String> {
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        let initialized = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        if initialized < 0 {
+            return Err(format!(
+                "Could not initialize the Windows shell ({initialized:#x})."
+            ));
+        }
+        let result = if reveal {
+            let mut item = null_mut();
+            let mut result =
+                SHParseDisplayName(path.as_ptr(), null_mut(), &mut item, 0, null_mut());
+            if result >= 0 {
+                result = SHOpenFolderAndSelectItems(item, 0, null(), 0);
+                CoTaskMemFree(item.cast());
+            }
+            if result >= 0 {
+                Ok(())
+            }
+            else {
+                Err(format!(
+                    "Could not locate the file in Explorer ({result:#x})."
+                ))
+            }
+        }
+        else {
+            let result = ShellExecuteW(
+                null_mut(),
+                w!("open"),
+                path.as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            ) as isize;
+            if result > 32 {
+                Ok(())
+            }
+            else {
+                Err(format!(
+                    "Windows could not open the file (shell error {result})."
+                ))
+            }
+        };
+        CoUninitialize();
+        result
+    }
+}

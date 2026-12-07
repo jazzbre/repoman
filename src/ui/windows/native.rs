@@ -1,15 +1,35 @@
+#[path = "dialog.rs"]
+mod dialog;
+#[path = "unlock.rs"]
+mod unlock;
 #[path = "drawing.rs"]
 mod drawing;
+#[path = "fonts.rs"]
+mod fonts;
+pub use fonts::choose_font;
+#[path = "menu.rs"]
+mod menu;
+#[path = "context.rs"]
+mod context;
+pub use context::{copy_text, open_path};
+#[path = "palette.rs"]
+mod palette;
+#[path = "placement.rs"]
+mod placement;
 #[path = "splash.rs"]
 mod splash;
 #[path = "workspace.rs"]
 mod workspace;
 use super::controls::*;
+use super::controls::{SORT_DESCENDING, VIEW_LIST};
+use crate::settings::{FileListOptions, FileSort};
+use crate::ui::working_files::{filename, WorkingFiles};
+use crate::settings::{Appearance, ColorScheme, FontChoice, PaneDividers, SavedWindow, SessionLayout};
 use crate::ui::browser::{Browser, Inspector, Page};
 use crate::ui::diff::SplitDiff;
-use crate::vcs::Area;
-use crate::vcs::Snapshot;
+use crate::vcs::{Action, Area, ProviderKind, RemoteCheckout};
 use drawing::*;
+use palette::*;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -31,7 +51,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-thread_local! { static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) }; }
+thread_local! {
+    static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
+    static SYNCING_REFERENCE_LIST: Cell<bool> = const { Cell::new(false) };
+}
 
 fn queue(window: HWND, event: Event) {
     EVENTS.with_borrow_mut(|events| {
@@ -69,9 +92,9 @@ fn handle_text(handle: HWND) -> String {
 
 pub fn alert(owner: HWND, message: &str) {
     unsafe {
-        MessageBoxW(
+        dialog::message_box(
             owner,
-            wide(message).as_ptr(),
+            message,
             w!("RepoMan"),
             MB_OK | MB_ICONERROR,
         );
@@ -85,23 +108,47 @@ unsafe extern "system" fn main_proc(
     data: LPARAM,
 ) -> isize {
     match message {
+        WM_CONTEXTMENU => {
+            let control = GetDlgCtrlID(parameter as HWND);
+            if matches!(control, CHANGES | STAGED | REFS) {
+                let point = (data != -1).then_some((data as i16 as i32, (data >> 16) as i16 as i32));
+                queue(window, Event::Context { control, point, shortcut: None });
+                return 1;
+            }
+            0
+        }
         WM_CLOSE => {
             queue(window, Event::Close);
             1
         }
         WM_SIZE => {
+            match parameter as u32 {
+                SIZE_MAXIMIZED => {
+                    SetPropW(window, placement::MAXIMIZED_PROPERTY, window);
+                }
+                SIZE_RESTORED => {
+                    RemovePropW(window, placement::MAXIMIZED_PROPERTY);
+                }
+                _ => {}
+            }
             queue(window, Event::Resize);
+            0
+        }
+        WM_NCDESTROY => {
+            RemovePropW(window, placement::MAXIMIZED_PROPERTY);
             0
         }
         WM_WINDOWPOSCHANGED if data != 0 => {
             let position = &*(data as *const WINDOWPOS);
             if position.flags & (SWP_NOMOVE | SWP_NOSIZE) != (SWP_NOMOVE | SWP_NOSIZE) {
                 splash::center_on_owner(window);
+                schedule_layout_snapshot(window);
             }
             0
         }
-        WM_TIMER if parameter == REFERENCE_RENDER_TIMER => {
-            queue(window, Event::RenderReferences);
+        WM_TIMER if parameter == SESSION_LAYOUT_TIMER => {
+            KillTimer(window, SESSION_LAYOUT_TIMER);
+            queue(window, Event::SessionLayoutChanged);
             1
         }
         WM_TIMER if parameter == DIFF_RENDER_TIMER => {
@@ -114,17 +161,8 @@ unsafe extern "system" fn main_proc(
         }
         WM_GETMINMAXINFO => {
             let minimum = &mut *(data as *mut MINMAXINFO);
-            let mut size = RECT {
-                left: 0,
-                top: 0,
-                right: 525,
-                bottom: 305,
-            };
-            if MapDialogRect(window, &mut size) != 0 {
-                minimum.ptMinTrackSize = POINT {
-                    x: size.right,
-                    y: size.bottom,
-                };
+            if let Some(size) = placement::minimum_window_size(window) {
+                minimum.ptMinTrackSize = size;
             }
             1
         }
@@ -143,13 +181,7 @@ unsafe extern "system" fn main_proc(
             }
             1
         }
-        WM_ERASEBKGND => {
-            if let Some(surface) = surface(window) {
-                workspace::background(window, parameter as HDC, &surface.borrow());
-                return 1;
-            }
-            0
-        }
+        WM_ERASEBKGND if surface(window).is_some() => 1,
         WM_PAINT => {
             if let Some(surface) = surface(window) {
                 let mut paint: PAINTSTRUCT = zeroed();
@@ -172,12 +204,13 @@ unsafe extern "system" fn main_proc(
         WM_MEASUREITEM if data != 0 => {
             let item = &mut *(data as *mut MEASUREITEMSTRUCT);
             if item.CtlType == ODT_MENU {
-                item.itemWidth = workspace::units(
-                    window,
-                    [70, 73, 62].get(item.itemData).copied().unwrap_or(68),
-                ) as u32;
-                item.itemHeight = workspace::units(window, 22) as u32;
-                return 1;
+                if let Some(surface) = surface(window) {
+                    if let Some(entry) = surface.borrow().menu_items.get(item.itemData) {
+                        entry.measure(item);
+                        return 1;
+                    }
+                }
+                return 0;
             }
             if item.CtlID == WORKSPACE as u32 {
                 item.itemHeight = workspace::units(window, 18) as u32;
@@ -194,32 +227,25 @@ unsafe extern "system" fn main_proc(
                 let item = &*(data as *const DRAWITEMSTRUCT);
                 let surface = surface.borrow();
                 if item.CtlType == ODT_MENU {
-                    fill(
-                        item.hDC,
-                        item.rcItem,
-                        if item.itemState & (ODS_HOTLIGHT | ODS_SELECTED) != 0 {
-                            PANEL
-                        }
-                        else {
-                            CHROME
-                        },
-                    );
-                    label(
-                        item.hDC,
-                        surface.normal,
-                        INK,
-                        ["Workspace", "Repository", "SSH keys"]
-                            .get(item.itemData)
-                            .copied()
-                            .unwrap_or(""),
-                        item.rcItem,
-                        DT_CENTER,
-                    );
+                    if let Some(entry) = surface.menu_items.get(item.itemData) {
+                        entry.draw(window, surface.fonts.normal, item);
+                    }
                 }
                 else {
                     draw_control(item, &surface);
                 }
                 return 1;
+            }
+            0
+        }
+        WM_MENUCHAR => {
+            if let Some(surface) = surface(window) {
+                if let Some(result) = menu::mnemonic_result(
+                    data as HMENU, parameter as u16, &surface.borrow().menu_items,
+                ) {
+                    SetWindowLongPtrW(window, 0, result);
+                    return 1;
+                }
             }
             0
         }
@@ -229,12 +255,9 @@ unsafe extern "system" fn main_proc(
             if id == STATUS && header.code == NM_CLICK {
                 queue(window, Event::Command(STATUS));
             }
-            if id == REFS && header.code == TVN_SELCHANGEDW {
-                queue(window, Event::Command(REFS));
-            }
             if matches!(
                 id,
-                CHANGES | STAGED | HISTORY_LIST | REVISION_FILES | SPLIT_OLD | SPLIT_NEW
+                CHANGES | STAGED | HISTORY_LIST | REVISION_FILES | SPLIT_OLD | SPLIT_NEW | REFS
             ) {
                 match header.code {
                     NM_CUSTOMDRAW => {
@@ -287,8 +310,39 @@ unsafe extern "system" fn main_proc(
                     {
                         queue(window, Event::Selection(id));
                     }
+                    LVN_ITEMCHANGED if id == REFS && !SYNCING_REFERENCE_LIST.get() => {
+                        let change = &*(data as *const NMLISTVIEW);
+                        if change.uNewState & LVIS_SELECTED != 0 && change.uOldState & LVIS_SELECTED == 0 {
+                            queue(window, Event::Command(REFS));
+                        }
+                    }
+                    NM_CLICK if id == REFS => {
+                        let hit = &*(data as *const NMITEMACTIVATE);
+                        if hit.iItem >= 0 {
+                            queue(window, Event::ToggleReferenceGroup { row: hit.iItem as usize, expand: None });
+                        }
+                    }
                     NM_DBLCLK if id == REVISION_FILES => {
                         queue(window, Event::Command(FILE_OPEN));
+                    }
+                    NM_CLICK | NM_DBLCLK if matches!(id, CHANGES | STAGED) => {
+                        let hit = &*(data as *const NMITEMACTIVATE);
+                        if let Some(surface) = surface(window) {
+                            let surface = surface.borrow();
+                            let group = usize::from(id == STAGED);
+                            let row = hit.iItem as usize;
+                            if let Some(entry) = surface.snapshot.as_ref().and_then(|files| files.rows[group].get(row)) {
+                                let mut bounds: RECT = zeroed();
+                                SendMessageW(header.hwndFrom, LVM_GETITEMRECT, row, &mut bounds as *mut _ as isize);
+                                let caret = bounds.left + workspace::units(window, 7) + workspace::units(window, 14) * entry.depth.min(40) as i32;
+                                let on_caret = (caret - 2..caret + workspace::units(window, 13)).contains(&hit.ptAction.x);
+                                if (header.code == NM_CLICK) == on_caret {
+                                    if let Some(event) = surface.folder_event(group, row, None) {
+                                        queue(window, event);
+                                    }
+                                }
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -300,11 +354,33 @@ unsafe extern "system" fn main_proc(
 }
 
 const DIFF_RENDER_TIMER: usize = 1;
-const REFERENCE_RENDER_TIMER: usize = 2;
+const SESSION_LAYOUT_TIMER: usize = 3;
 
+unsafe fn schedule_layout_snapshot(window: HWND) {
+    SetTimer(window, SESSION_LAYOUT_TIMER, 350, None);
+}
+
+#[derive(PartialEq, Eq)]
 pub struct FormattedDiff {
+    // Chunks contain indexed RTF runs. The active colors and fonts are attached when displayed.
     chunks: Vec<Vec<u8>>,
     split: SplitDiff,
+}
+
+fn font_table(appearance: &Appearance) -> String {
+    let family = |font: &FontChoice| workspace::rtf_text(&font.family).replace(';', r"\u59?");
+    format!(r"{{\fonttbl{{\f0 {};}}{{\f1 {};}}}}", family(&appearance.interface_font), family(&appearance.diff_font))
+}
+
+fn diff_header(appearance: &Appearance) -> String {
+    let colors = palette();
+    format!(
+        r"{{\rtf1\ansi\deff1{}{}\f1\fs{} ",
+        font_table(appearance),
+        rtf_color_table(&[colors.ink, colors.added_ink, colors.removed_ink, colors.accent,
+            colors.added_line, colors.removed_line, colors.muted]),
+        appearance.diff_font.points * 2
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -330,9 +406,8 @@ impl FormattedDiff {
         )
     }
     fn format(text: &str, kind: DocumentKind) -> Self {
-        const HEADER: &str = r"{\rtf1\ansi\deff0{\fonttbl{\f0 Consolas;}}{\colortbl;\red220\green222\blue225;\red161\green218\blue166;\red235\green158\blue156;\red129\green182\blue219;\red52\green88\blue59;\red93\green56\blue57;\red147\green149\blue154;}\f0\fs19 ";
         let mut chunks = Vec::new();
-        let mut rtf = String::from(HEADER);
+        let mut rtf = String::new();
         let mut numbers = None;
         let has_hunks =
             kind == DocumentKind::RevisionPatch && text.lines().any(|line| line.starts_with("@@ "));
@@ -381,7 +456,7 @@ impl FormattedDiff {
                 if rtf.len() >= 16 * 1024 {
                     rtf.push_str("}\0");
                     chunks.push(rtf.into_bytes());
-                    rtf = String::from(HEADER);
+                    rtf = String::new();
                     let _ = write!(rtf, "\\highlight{background}\\cf{color} ");
                 }
                 match character {
@@ -402,10 +477,10 @@ impl FormattedDiff {
             if rtf.len() >= 16 * 1024 {
                 rtf.push_str("}\0");
                 chunks.push(rtf.into_bytes());
-                rtf = String::from(HEADER);
+                rtf = String::new();
             }
         }
-        if rtf.len() != HEADER.len() || chunks.is_empty() {
+        if !rtf.is_empty() || chunks.is_empty() {
             rtf.push_str("}\0");
             chunks.push(rtf.into_bytes());
         }
@@ -423,18 +498,30 @@ impl FormattedDiff {
 
 pub struct Window {
     handle: HWND,
+    unlock_dialogs: Vec<(HWND, Box<unlock::UnlockDialog>)>,
+    file_list_menu: HMENU,
+    context_menu: HMENU,
+    appearance: Appearance,
+    diff_header: String,
+    diff_chunk_buffer: Vec<u8>,
+    icons: [HICON; 2],
     surface: Box<RefCell<Surface>>,
     selected_list: Cell<i32>,
-    ref_history: Option<Arc<crate::vcs::history::History>>,
     ref_filter: String,
-    reference_groups: [isize; 4],
-    pending_references: usize,
+    reference_git: bool,
     selected_reference: Option<String>,
     refs_initialized: bool,
     summary_key: Option<(usize, usize)>,
 
     displayed_diff: Option<Arc<FormattedDiff>>,
     next_diff_chunk: usize,
+    restore_diff_position: Option<TextPosition>,
+}
+
+struct TextPosition {
+    selection: [i32; 2],
+    scroll: POINT,
+    first_line: isize,
 }
 
 impl Window {
@@ -464,6 +551,13 @@ impl Window {
                     std::io::Error::last_os_error()
                 ));
             }
+            let icons = [(ICON_SMALL, LIM_SMALL), (ICON_BIG, LIM_LARGE)].map(|(slot, metric)| {
+                let mut icon = null_mut();
+                if LoadIconMetric(GetModuleHandleW(null()), 1 as *const u16, metric, &mut icon) == 0 {
+                    SendMessageW(handle, WM_SETICON, slot as usize, icon as isize);
+                }
+                icon
+            });
             splash::show(handle);
             let surface = Box::new(RefCell::new(Surface::new(handle)));
             SetWindowLongPtrW(
@@ -473,17 +567,23 @@ impl Window {
             );
             let window = Self {
                 handle,
+                unlock_dialogs: Vec::new(),
+                file_list_menu: LoadMenuW(GetModuleHandleW(null()), 11 as *const u16),
+                context_menu: CreatePopupMenu(),
+                appearance: Appearance::default(),
+                diff_header: diff_header(&Appearance::default()),
+                diff_chunk_buffer: Vec::new(),
+                icons,
                 surface,
                 selected_list: Cell::new(CHANGES),
-                ref_history: None,
                 ref_filter: String::new(),
-                reference_groups: [0; 4],
-                pending_references: 0,
+                reference_git: true,
                 selected_reference: None,
                 refs_initialized: false,
                 summary_key: None,
                 displayed_diff: None,
                 next_diff_chunk: 0,
+                restore_diff_position: None,
             };
             window.configure();
             let mut monitor: MONITORINFO = zeroed();
@@ -518,7 +618,10 @@ impl Window {
             ShowWindow(self.handle, SW_SHOW);
         }
     }
-    pub fn waker(&self) -> impl FnOnce() + Send + 'static {
+    pub fn dialog_owner(&self) -> usize {
+        self.handle as usize
+    }
+    pub fn waker(&self) -> impl Fn() + Send + Sync + 'static {
         let address = self.handle as usize;
         move || unsafe {
             PostMessageW(address as HWND, WM_APP, 0, 0);
@@ -575,6 +678,12 @@ impl Window {
     }
     pub fn command_enabled(&self, id: i32) -> bool {
         unsafe {
+            if ContextCommand::from_id(id).is_some() {
+                return GetMenuState(self.context_menu, id as u32, MF_BYCOMMAND) & (MF_DISABLED | MF_GRAYED) == 0;
+            }
+            if (VIEW_LIST..=SORT_DESCENDING).contains(&id) {
+                return self.command_enabled(FILE_LIST_MENU);
+            }
             if id == FILE_OPEN {
                 return IsWindowEnabled(self.control(REVISION_FILES)) != 0;
             }
@@ -590,11 +699,12 @@ impl Window {
         self.send(STATUS, SB_SETTEXTW, 0, wide(text).as_ptr() as isize);
     }
 
-    fn browse_folder(owner: HWND) -> Option<PathBuf> {
+    fn browse_folder(owner: HWND, title: &str) -> Option<PathBuf> {
         unsafe {
+            let title = wide(title);
             let mut options: BROWSEINFOW = zeroed();
             options.hwndOwner = owner;
-            options.lpszTitle = w!("Choose a local Git repository or SVN working copy");
+            options.lpszTitle = title.as_ptr();
             options.ulFlags = BIF_RETURNONLYFSDIRS | (BIF_NEWDIALOGSTYLE | BIF_EDITBOX);
             let item = SHBrowseForFolderW(&options);
             if item.is_null() {
@@ -649,17 +759,69 @@ impl Window {
         .ok()
     }
 
-    pub fn show_snapshot(&mut self, snapshot: Option<Arc<Snapshot>>, selection: &[usize]) {
+    pub fn shows_files(&self, files: &Arc<WorkingFiles>) -> bool {
+        self.surface.borrow().snapshot.as_ref().is_some_and(|shown| Arc::ptr_eq(files, shown))
+    }
+
+    pub fn show_snapshot(&mut self, snapshot: Option<Arc<WorkingFiles>>, selection: &[usize]) {
+        self.display_snapshot(snapshot, selection, true);
+    }
+
+    pub fn refresh_snapshot(&mut self, snapshot: Arc<WorkingFiles>, selection: &[usize], previous_rows: Option<&[Option<usize>]>) {
+        let lists = [CHANGES, STAGED];
+        let old_rows = lists.map(|id| self.top_row(id));
+        let surface = self.surface.borrow();
+        let Some(previous) = &surface.snapshot else {
+            drop(surface);
+            self.show_snapshot(Some(snapshot), selection);
+            return;
+        };
+        let top_rows: [usize; 2] = std::array::from_fn(|group| {
+            let top = old_rows[group];
+            let mapped = previous.rows[group].get(top).and_then(|row| row.change).and_then(|index| {
+                let index = match previous_rows {
+                    Some(mapping) => mapping.get(index).copied().flatten()?,
+                    None => index,
+                };
+                let change = snapshot.status.changes.get(index)?;
+                (usize::from(change.area == Area::Staged) == group).then_some(snapshot.positions[index]).flatten()
+            });
+            mapped.unwrap_or(top)
+        });
+        drop(surface);
+        self.display_snapshot(Some(snapshot), selection, false);
+        for (id, top) in lists.into_iter().zip(top_rows) {
+            self.restore_top_row(id, top);
+        }
+    }
+
+    fn display_snapshot(&mut self, snapshot: Option<Arc<WorkingFiles>>, selection: &[usize], reveal_selection: bool) {
+        let focused_group = usize::from(self.selected_list.get() == STAGED);
+        let focused = self.send(self.selected_list.get(), LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize) as usize;
+        let preserve_folder = selection.is_empty() && {
+            let surface = self.surface.borrow();
+            let previous = surface.snapshot.as_ref().and_then(|files| files.folder_at(focused_group, focused));
+            previous.is_some() && previous == snapshot.as_ref().and_then(|files| files.folder_at(focused_group, focused))
+        };
         let mut selected_rows = [Vec::new(), Vec::new()];
         let mut counts = [0; 2];
+        let mut select_all = [false; 2];
         if let Some(snapshot) = &snapshot {
-            counts = [snapshot.groups[0].len(), snapshot.groups[1].len()];
+            counts = [snapshot.rows[0].len(), snapshot.rows[1].len()];
             for &index in selection {
-                let group = usize::from(snapshot.changes[index].area == Area::Staged);
-                if let Ok(row) = snapshot.groups[group].binary_search(&index) {
+                let group = usize::from(snapshot.status.changes[index].area == Area::Staged);
+                if let Some(row) = snapshot.positions[index] {
                     selected_rows[group].push(row);
                 }
             }
+            for group in 0..2 {
+                let selected = selected_rows[group].len();
+                select_all[group] = selected > 0 && (selected == counts[group]
+                    || (selected >= 256 && selected == snapshot.visible_changes[group]));
+            }
+        }
+        if preserve_folder {
+            selected_rows[focused_group].push(focused);
         }
         self.surface.borrow_mut().snapshot = snapshot;
         self.selected_list.set(if selected_rows[1].is_empty() {
@@ -669,17 +831,34 @@ impl Window {
             STAGED
         });
         for (group, id) in [CHANGES, STAGED].into_iter().enumerate() {
-            self.set_rows(id, counts[group], &selected_rows[group]);
+            self.set_row_selection(id, counts[group], &selected_rows[group], select_all[group], reveal_selection);
+        }
+    }
+
+    pub fn top_row(&self, id: i32) -> usize {
+        self.send(id, LVM_GETTOPINDEX, 0, 0).max(0) as usize
+    }
+
+    pub fn restore_top_row(&self, id: i32, top: usize) {
+        let count = self.send(id, LVM_GETITEMCOUNT, 0, 0) as usize;
+        let current = self.top_row(id);
+        let top = top.min(count.saturating_sub(1));
+        if count == 0 || current == top {
+            return;
+        }
+        let mut bounds: RECT = unsafe { zeroed() };
+        if self.send(id, LVM_GETITEMRECT, current, &mut bounds as *mut _ as isize) != 0 {
+            let distance = (top as isize - current as isize) * (bounds.bottom - bounds.top) as isize;
+            self.send(id, LVM_SCROLL, 0, distance);
         }
     }
 
     fn set_rows(&self, id: i32, count: usize, selection: &[usize]) {
-        let visible =
-            unsafe { GetWindowLongW(self.control(id), GWL_STYLE) as u32 & WS_VISIBLE != 0 };
-        if visible {
-            self.send(id, WM_SETREDRAW, 0, 0);
-        }
-        self.send(id, LVM_SETITEMCOUNT, count, 0);
+        self.set_row_selection(id, count, selection, false, true);
+    }
+
+    fn set_row_selection(&self, id: i32, count: usize, selection: &[usize], select_all: bool, reveal_selection: bool) {
+        self.send(id, LVM_SETITEMCOUNT, count, LVSICF_NOSCROLL as isize);
         let mut state: LVITEMW = unsafe { zeroed() };
         state.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
         self.send(
@@ -690,7 +869,7 @@ impl Window {
         );
         state.stateMask = LVIS_SELECTED;
         state.state = LVIS_SELECTED;
-        if count > 1 && selection.len() == count && matches!(id, CHANGES | STAGED) {
+        if select_all {
             self.send(
                 id,
                 LVM_SETITEMSTATE,
@@ -707,14 +886,11 @@ impl Window {
             state.state = LVIS_FOCUSED;
             state.stateMask = LVIS_FOCUSED;
             self.send(id, LVM_SETITEMSTATE, first, &state as *const _ as isize);
-            self.send(id, LVM_ENSUREVISIBLE, first, 0);
-        }
-        if visible {
-            self.send(id, WM_SETREDRAW, 1, 0);
-            unsafe {
-                InvalidateRect(self.control(id), null(), 0);
+            if reveal_selection {
+                self.send(id, LVM_ENSUREVISIBLE, first, 0);
             }
         }
+        unsafe { InvalidateRect(self.control(id), null(), 0); }
     }
 
     pub fn selection_changed(&self, id: i32) {
@@ -783,11 +959,12 @@ impl Window {
         };
         self.selected_rows(id)
             .into_iter()
-            .filter_map(|row| snapshot.groups[(id == STAGED) as usize].get(row).copied())
+            .filter_map(|row| snapshot.rows[(id == STAGED) as usize].get(row)?.change)
             .collect()
     }
 
     pub fn preview(&mut self, text: &str) {
+        self.restore_diff_position = None;
         if self.rendering_diff() {
             unsafe {
                 KillTimer(self.handle, DIFF_RENDER_TIMER);
@@ -803,10 +980,20 @@ impl Window {
         for id in [SPLIT_OLD, SPLIT_NEW] {
             self.set_rows(id, usize::from(!text.is_empty()), &[]);
         }
-        self.set_text(DIFF, text);
+        self.set_rich_text(DIFF, format!("{}\\cf1 {}}}", self.diff_header, workspace::rtf_text(text)));
     }
 
     pub fn show_diff(&mut self, document: Arc<FormattedDiff>) {
+        self.display_diff(document, false);
+    }
+
+    pub fn refresh_diff(&mut self, previous: &Arc<FormattedDiff>, document: Arc<FormattedDiff>) {
+        if self.displayed_diff.as_ref().is_some_and(|shown| Arc::ptr_eq(previous, shown)) {
+            self.display_diff(document, true);
+        }
+    }
+
+    fn display_diff(&mut self, document: Arc<FormattedDiff>, keep_position: bool) {
         if self
             .displayed_diff
             .as_ref()
@@ -815,19 +1002,12 @@ impl Window {
             return;
         }
         let split = self.surface.borrow().split();
+        self.restore_diff_position = (keep_position && !split).then(|| self.text_position(DIFF));
         self.surface.borrow_mut().diff = Some(document.clone());
-        for (side, id) in [SPLIT_OLD, SPLIT_NEW].into_iter().enumerate() {
-            self.send(
-                id,
-                LVM_SETCOLUMNWIDTH,
-                0,
-                workspace::units(
-                    self.handle,
-                    (document.split.widths[side].min(30000) as i32) * 8 + 80,
-                ) as isize,
-            );
+        self.size_diff_columns(&document);
+        for id in [SPLIT_OLD, SPLIT_NEW] {
             self.set_rows(id, document.split.rows.len(), &[]);
-            if !document.split.rows.is_empty() {
+            if !keep_position && !document.split.rows.is_empty() {
                 self.send(id, LVM_ENSUREVISIBLE, 0, 0);
             }
         }
@@ -839,6 +1019,18 @@ impl Window {
             }
             return;
         }
+        self.render_unified_diff();
+    }
+
+    fn size_diff_columns(&self, document: &FormattedDiff) {
+        let character_width = self.surface.borrow().fonts.code_character_width;
+        for (side, id) in [SPLIT_OLD, SPLIT_NEW].into_iter().enumerate() {
+            let width = (document.split.widths[side].min(30000) as i32 + 7) * character_width;
+            self.send(id, LVM_SETCOLUMNWIDTH, 0, (width + workspace::units(self.handle, 16)) as isize);
+        }
+    }
+
+    fn render_unified_diff(&mut self) {
         self.next_diff_chunk = 0;
         // A whole-document RTF import drops its final paragraph break. Append every chunk the same way.
         self.set_text(DIFF, "");
@@ -856,12 +1048,31 @@ impl Window {
             .is_some_and(|document| self.next_diff_chunk < document.chunks.len())
     }
 
+    fn text_position(&self, control: i32) -> TextPosition {
+        let mut position = TextPosition {
+            selection: [0; 2],
+            scroll: POINT { x: 0, y: 0 },
+            first_line: self.send(control, EM_GETFIRSTVISIBLELINE, 0, 0),
+        };
+        self.send(control, WM_USER + 52, 0, position.selection.as_mut_ptr() as isize);
+        self.send(control, WM_USER + 221, 0, &mut position.scroll as *mut _ as isize);
+        position
+    }
+
+    fn restore_text_position(&self, control: i32, position: &TextPosition) {
+        const EM_EXSETSEL: u32 = WM_USER + 55;
+        const EM_SETSCROLLPOS: u32 = WM_USER + 222;
+        self.send(control, EM_EXSETSEL, 0, position.selection.as_ptr() as isize);
+        self.send(control, EM_SETSCROLLPOS, 0, &position.scroll as *const _ as isize);
+        let line_offset = position.first_line - self.send(control, EM_GETFIRSTVISIBLELINE, 0, 0);
+        if line_offset != 0 {
+            self.send(control, EM_LINESCROLL, 0, line_offset);
+        }
+    }
+
     pub fn render_diff_batch(&mut self) {
-        const EM_EXGETSEL: u32 = WM_USER + 52;
         const EM_EXSETSEL: u32 = WM_USER + 55;
         const EM_SETTEXTEX: u32 = WM_USER + 97;
-        const EM_GETSCROLLPOS: u32 = WM_USER + 221;
-        const EM_SETSCROLLPOS: u32 = WM_USER + 222;
         const ST_SELECTION: u32 = 2;
         let Some(document) = &self.displayed_diff else {
             return;
@@ -870,13 +1081,9 @@ impl Window {
             return;
         }
         let deadline = Instant::now() + Duration::from_millis(4);
-        let mut selection = [0i32; 2];
-        let mut scroll: POINT = unsafe { zeroed() };
-        let mut first_visible_line = 0;
-        if self.next_diff_chunk != 0 {
-            self.send(DIFF, EM_EXGETSEL, 0, selection.as_mut_ptr() as isize);
-            self.send(DIFF, EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
-            first_visible_line = self.send(DIFF, EM_GETFIRSTVISIBLELINE, 0, 0);
+        let mut position = self.text_position(DIFF);
+        if self.next_diff_chunk != 0 && (position.first_line != 0 || position.selection != [0, 0]) {
+            self.restore_diff_position = None;
         }
         self.send(DIFF, WM_SETREDRAW, 0, 0);
         self.send(DIFF, EM_SETREADONLY, 0, 0);
@@ -884,11 +1091,14 @@ impl Window {
             let end = [i32::MAX; 2];
             self.send(DIFF, EM_EXSETSEL, 0, end.as_ptr() as isize);
             let options = [ST_SELECTION, 0];
+            self.diff_chunk_buffer.clear();
+            self.diff_chunk_buffer.extend_from_slice(self.diff_header.as_bytes());
+            self.diff_chunk_buffer.extend_from_slice(chunk);
             self.send(
                 DIFF,
                 EM_SETTEXTEX,
                 options.as_ptr() as usize,
-                chunk.as_ptr() as isize,
+                self.diff_chunk_buffer.as_ptr() as isize,
             );
             self.next_diff_chunk += 1;
             if Instant::now() >= deadline {
@@ -896,12 +1106,10 @@ impl Window {
             }
         }
         self.send(DIFF, EM_SETREADONLY, 1, 0);
-        self.send(DIFF, EM_EXSETSEL, 0, selection.as_ptr() as isize);
-        self.send(DIFF, EM_SETSCROLLPOS, 0, &scroll as *const _ as isize);
-        let line_offset = first_visible_line - self.send(DIFF, EM_GETFIRSTVISIBLELINE, 0, 0);
-        if line_offset != 0 {
-            self.send(DIFF, EM_LINESCROLL, 0, line_offset);
+        if self.next_diff_chunk == document.chunks.len() {
+            position = self.restore_diff_position.take().unwrap_or(position);
         }
+        self.restore_text_position(DIFF, &position);
         self.send(DIFF, WM_SETREDRAW, 1, 0);
         unsafe {
             InvalidateRect(self.control(DIFF), null(), 0);
@@ -922,9 +1130,39 @@ impl Window {
                     return None;
                 }
                 splash::dismiss_on_owner_click(self.handle, &message);
+                if self.route_unlock_message(&message) {
+                    continue;
+                }
                 if message.message == WM_KEYDOWN {
                     let control = GetKeyState(VK_CONTROL as i32) < 0;
                     match message.wParam as u16 {
+                        0x43 if control && [self.control(CHANGES), self.control(STAGED), self.control(REFS)].contains(&GetFocus()) => {
+                            let id = GetDlgCtrlID(GetFocus());
+                            let shortcut = if id == REFS {
+                                ContextCommand::CopyBranch
+                            }
+                            else if GetKeyState(VK_SHIFT as i32) < 0 {
+                                ContextCommand::CopyFullPath
+                            }
+                            else {
+                                ContextCommand::CopyPath
+                            };
+                            return Some(Event::Context { control: id, point: None, shortcut: Some(shortcut) });
+                        }
+                        key @ (VK_RETURN | VK_LEFT | VK_RIGHT) if !control
+                            && [self.control(CHANGES), self.control(STAGED)].contains(&GetFocus()) => {
+                            let group = usize::from(GetFocus() == self.control(STAGED));
+                            let row = SendMessageW(GetFocus(), LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize) as usize;
+                            if let Some(event) = self.surface.borrow().folder_event(group, row, (key != VK_RETURN).then_some(key == VK_RIGHT)) {
+                                return Some(event);
+                            }
+                        }
+                        key @ (VK_RETURN | VK_LEFT | VK_RIGHT) if !control && GetFocus() == self.control(REFS) => {
+                            let row = SendMessageW(GetFocus(), LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize);
+                            if row >= 0 && matches!(self.surface.borrow().reference_rows.get(row as usize), Some(ReferenceRow::Group(_))) {
+                                return Some(Event::ToggleReferenceGroup { row: row as usize, expand: (key != VK_RETURN).then_some(key == VK_RIGHT) });
+                            }
+                        }
                         VK_RETURN if GetFocus() == self.control(REVISION_FILES) => {
                             return Some(Event::Command(FILE_OPEN))
                         }
@@ -953,15 +1191,59 @@ impl Drop for Window {
     fn drop(&mut self) {
         unsafe {
             DestroyWindow(self.handle);
+            DestroyMenu(self.file_list_menu);
+            DestroyMenu(self.context_menu);
+            for icon in self.icons {
+                if !icon.is_null() {
+                    DestroyIcon(icon);
+                }
+            }
         }
     }
 }
 
 struct Editor<'a> {
+    owner: usize,
+    remembered_keys: &'a [PathBuf],
     title: &'a str,
     description: Option<&'a str>,
     initial: &'a str,
-    result: Option<String>,
+    suggested_folder: String,
+    result: Option<PromptAnswer>,
+}
+
+const CHECKOUT_PROVIDER: i32 = 308;
+const CHECKOUT_PARENT: i32 = 309;
+const CHECKOUT_FOLDER: i32 = 310;
+const CHECKOUT_PROVIDERS: [ProviderKind; 2] = [ProviderKind::Git, ProviderKind::Svn];
+
+unsafe fn checkout_provider(window: HWND) -> ProviderKind {
+    let selected = SendDlgItemMessageW(window, CHECKOUT_PROVIDER, CB_GETCURSEL, 0, 0);
+    CHECKOUT_PROVIDERS.get(selected as usize).copied().unwrap_or(ProviderKind::Git)
+}
+
+unsafe fn read_checkout(window: HWND) -> Result<RemoteCheckout, &'static str> {
+    let url = handle_text(GetDlgItem(window, 301));
+    let parent = handle_text(GetDlgItem(window, CHECKOUT_PARENT));
+    let parent = PathBuf::from(parent.trim().trim_matches('"'));
+    let name = handle_text(GetDlgItem(window, CHECKOUT_FOLDER));
+    let name = name.trim();
+    if url.trim().is_empty() {
+        return Err("Enter the repository URL.");
+    }
+    if !parent.is_absolute() {
+        return Err("Choose an absolute path for the parent folder.");
+    }
+    if name.is_empty() || name.ends_with('.') || name.chars().any(|character| {
+        character.is_control() || r#"<>:"/\|?*"#.contains(character)
+    }) {
+        return Err("Enter a new folder name without a path or a trailing period.");
+    }
+    Ok(RemoteCheckout {
+        kind: checkout_provider(window),
+        url: url.trim().to_owned(),
+        destination: parent.join(name),
+    })
 }
 
 unsafe extern "system" fn editor_proc(
@@ -972,14 +1254,37 @@ unsafe extern "system" fn editor_proc(
 ) -> isize {
     match message {
         WM_INITDIALOG => {
-            workspace::dark_title(window);
-            SetWindowLongPtrW(window, GWLP_USERDATA, data);
+            dialog::apply(window);
             let fields = &*(data as *const Editor);
+            if fields.owner != 0 {
+                // Assign ownership after creation so the main window stays enabled.
+                let owner = fields.owner as HWND;
+                SetWindowLongPtrW(window, GWLP_HWNDPARENT, owner as isize);
+                let mut parent: RECT = zeroed();
+                let mut bounds: RECT = zeroed();
+                GetWindowRect(owner, &mut parent);
+                GetWindowRect(window, &mut bounds);
+                SetWindowPos(window, HWND_TOP, (parent.left + parent.right - bounds.right + bounds.left) / 2,
+                    (parent.top + parent.bottom - bounds.bottom + bounds.top) / 2, 0, 0, SWP_NOSIZE);
+            }
             SetWindowTextW(window, wide(fields.title).as_ptr());
+            if !GetDlgItem(window, CHECKOUT_PROVIDER).is_null() {
+                for provider in CHECKOUT_PROVIDERS {
+                    SendDlgItemMessageW(window, CHECKOUT_PROVIDER, CB_ADDSTRING, 0, wide(provider.name()).as_ptr() as isize);
+                }
+                SendDlgItemMessageW(window, CHECKOUT_PROVIDER, CB_SETCURSEL, 0, 0);
+            }
+            for key in fields.remembered_keys {
+                SendDlgItemMessageW(window, 306, CB_ADDSTRING, 0, wide(&key.to_string_lossy()).as_ptr() as isize);
+            }
+            if !fields.remembered_keys.is_empty() {
+                SendDlgItemMessageW(window, 306, CB_SETCURSEL, 0, 0);
+            }
             SetDlgItemTextW(window, 301, wide(fields.initial).as_ptr());
             if let Some(description) = fields.description {
                 SetDlgItemTextW(window, 303, wide(description).as_ptr());
             }
+            SetWindowLongPtrW(window, GWLP_USERDATA, data);
             1
         }
         WM_CLOSE => {
@@ -990,6 +1295,24 @@ unsafe extern "system" fn editor_proc(
             match (parameter & 0xffff) as i32 {
                 IDOK => {
                     let fields = &mut *(GetWindowLongPtrW(window, GWLP_USERDATA) as *mut Editor);
+                    if !GetDlgItem(window, CHECKOUT_PROVIDER).is_null() {
+                        match read_checkout(window) {
+                            Ok(source) => {
+                                fields.result = Some(PromptAnswer::RemoteCheckout(source));
+                                EndDialog(window, IDOK as isize);
+                            }
+                            Err(message) => alert(window, message),
+                        }
+                        return 1;
+                    }
+                    if !fields.remembered_keys.is_empty() {
+                        let index = SendDlgItemMessageW(window, 306, CB_GETCURSEL, 0, 0) as usize;
+                        if let Some(key) = fields.remembered_keys.get(index) {
+                            fields.result = Some(PromptAnswer::Text(key.to_string_lossy().into_owned()));
+                            EndDialog(window, IDOK as isize);
+                        }
+                        return 1;
+                    }
                     let value = handle_text(GetDlgItem(window, 301));
                     if fields.description.is_none() && value.trim().is_empty() {
                         alert(
@@ -1003,15 +1326,39 @@ unsafe extern "system" fn editor_proc(
                         );
                         return 1;
                     }
-                    fields.result = Some(value);
+                    fields.result = Some(PromptAnswer::Text(value));
                     EndDialog(window, IDOK as isize);
                 }
                 IDCANCEL => {
                     EndDialog(window, IDCANCEL as isize);
                 }
+                CHECKOUT_PROVIDER if parameter >> 16 == CBN_SELCHANGE as usize => {
+                    SetDlgItemTextW(window, IDOK, wide(checkout_provider(window).checkout_label()).as_ptr());
+                }
+                301 if parameter >> 16 == EN_CHANGE as usize && !GetDlgItem(window, CHECKOUT_FOLDER).is_null() => {
+                    let editor = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut Editor;
+                    if let Some(fields) = editor.as_mut() {
+                        let url = handle_text(GetDlgItem(window, 301));
+                        let path = url.trim().split(['?', '#']).next().unwrap_or("").trim_end_matches(['/', '\\']);
+                        let name = path.rsplit(['/', '\\', ':']).next().unwrap_or("");
+                        let name = name.strip_suffix(".git").unwrap_or(name);
+                        let current = handle_text(GetDlgItem(window, CHECKOUT_FOLDER));
+                        let update_name = current.is_empty() || current == fields.suggested_folder;
+                        fields.suggested_folder = name.to_owned();
+                        if update_name {
+                            SetDlgItemTextW(window, CHECKOUT_FOLDER, wide(name).as_ptr());
+                        }
+                    }
+                }
                 304 => {
-                    if let Some(path) = Window::browse_folder(window) {
-                        SetDlgItemTextW(window, 301, wide(&path.to_string_lossy()).as_ptr());
+                    let (field, title) = if GetDlgItem(window, CHECKOUT_PARENT).is_null() {
+                        (301, "Choose a local Git repository or SVN working copy")
+                    }
+                    else {
+                        (CHECKOUT_PARENT, "Choose the parent folder for the new working copy")
+                    };
+                    if let Some(path) = Window::browse_folder(window, title) {
+                        SetDlgItemTextW(window, field, wide(&path.to_string_lossy()).as_ptr());
                     }
                 }
                 302 => {
@@ -1044,30 +1391,33 @@ unsafe extern "system" fn editor_proc(
     }
 }
 
-pub fn ask(prompt: Prompt) -> Result<Option<String>, String> {
+pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Option<PromptAnswer>, String> {
+    set_drawing_appearance(&appearance);
     let result = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
     if result < 0 {
         return Err(format!(
             "Windows shell initialization failed ({result:#x})."
         ));
     }
+    let font = fonts::dialog_font(&appearance.interface_font);
+    dialog::DIALOG_FONT.set(font);
     let answer = match prompt {
         Prompt::Confirm(text) => {
             let yes = unsafe {
-                MessageBoxW(
+                dialog::message_box(
                     null_mut(),
-                    wide(&text).as_ptr(),
+                    &text,
                     w!("RepoMan"),
                     MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
                 ) == IDYES
             };
-            Ok(yes.then(String::new))
+            Ok(yes.then(|| PromptAnswer::Text(String::new())))
         }
         Prompt::Details(text) => {
             unsafe {
-                MessageBoxW(
+                dialog::message_box(
                     null_mut(),
-                    wide(&text).as_ptr(),
+                    &text,
                     w!("RepoMan activity"),
                     MB_OK | MB_ICONINFORMATION,
                 );
@@ -1075,7 +1425,21 @@ pub fn ask(prompt: Prompt) -> Result<Option<String>, String> {
             Ok(None)
         }
         prompt => {
+            let mut remembered_keys = Vec::new();
             let (template, title, description, initial) = match prompt {
+                Prompt::RemoteCheckout { workspace } =>
+                    (127, format!("Add from URL — {workspace}"), None, String::new()),
+                Prompt::ForgetPassphrase(keys) => {
+                    remembered_keys = keys;
+                    (126, "Forget SSH passphrase".into(), None, String::new())
+                }
+                Prompt::BranchName { title, description, initial } =>
+                    (123, title, Some(description), initial),
+                Prompt::ReviewFiles { title, description, files, indices } => {
+                    let paths = indices.iter().map(|&index| files.status.changes[index].path.as_str())
+                        .collect::<Vec<_>>().join("\r\n");
+                    (124, title, Some(description), paths)
+                }
                 Prompt::Folder => (
                     122,
                     String::from("Add local repository"),
@@ -1100,9 +1464,12 @@ pub fn ask(prompt: Prompt) -> Result<Option<String>, String> {
                 _ => unreachable!(),
             };
             let mut fields = Editor {
+                owner,
+                remembered_keys: &remembered_keys,
                 title: &title,
                 description: description.as_deref(),
                 initial: &initial,
+                suggested_folder: String::new(),
                 result: None,
             };
             let result = unsafe {
@@ -1123,6 +1490,8 @@ pub fn ask(prompt: Prompt) -> Result<Option<String>, String> {
         }
     };
     unsafe {
+        dialog::DIALOG_FONT.set(null_mut());
+        DeleteObject(font);
         CoUninitialize();
     }
     answer

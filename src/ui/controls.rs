@@ -1,3 +1,5 @@
+use crate::vcs::{branches::BranchAction, Action, RemoteCheckout};
+
 pub const WORKSPACE: i32 = 101;
 pub const REPOSITORIES: i32 = 102;
 pub const ADD_REPO: i32 = 103;
@@ -26,6 +28,13 @@ pub const WORKSPACE_KEYS: i32 = 209;
 pub const REPOSITORY_KEYS: i32 = 210;
 pub const SELECT_ALL_CHANGES: i32 = 211;
 pub const RETRY_SETTINGS: i32 = 212;
+pub const DARK_SCHEME: i32 = 213;
+pub const LIGHT_SCHEME: i32 = 214;
+pub const REPO_SCHEME: i32 = 215;
+pub const INTERFACE_FONT: i32 = 216;
+pub const DIFF_FONT: i32 = 217;
+pub const FORGET_PASSPHRASE: i32 = 218;
+pub const ADD_FROM_URL: i32 = 219;
 
 pub const STAGED: i32 = 118;
 pub const LOCAL_PAGE: i32 = 119;
@@ -58,7 +67,63 @@ pub const SIDEBAR_DIVIDER: i32 = 148;
 pub const FILES_DIVIDER: i32 = 149;
 pub const INSPECTOR_DIVIDER: i32 = 150;
 pub const STAGING_DIVIDER: i32 = 151;
+pub const FILE_LIST_MENU: i32 = 152;
+pub const PULL: i32 = 153;
+pub const PUSH: i32 = 154;
+pub const UPDATE: i32 = 155;
+pub const VIEW_LIST: i32 = 220;
+pub const VIEW_TREE: i32 = 221;
+pub const HIDE_UNTRACKED: i32 = 222;
+pub const SHOW_IGNORED: i32 = 223;
+pub const SORT_PATH: i32 = 224;
+pub const SORT_FILENAME: i32 = 225;
+pub const SORT_STATUS: i32 = 226;
+pub const SORT_EXTENSION: i32 = 227;
+pub const SORT_DESCENDING: i32 = 228;
+
+pub const REMOTE_BUTTONS: [(i32, Action); 4] = [
+    (FETCH, Action::Fetch),
+    (PULL, Action::Branch(BranchAction::Pull)),
+    (PUSH, Action::Branch(BranchAction::Push)),
+    (UPDATE, Action::Update),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum ContextCommand {
+    Open = 240, Reveal, History, Prepare, Unstage, Ignore, Restore, CopyPath, CopyFullPath,
+    Switch, Track, Create, Merge, Pull, Push, Rename, Delete, CopyBranch,
+}
+
+impl ContextCommand {
+    pub fn menu_group(self) -> u8 {
+        use ContextCommand::*;
+        match self {
+            Open | Reveal | Switch | Track => 0,
+            History | Pull | Push => 1,
+            Prepare | Unstage | Restore | Create | Merge => 2,
+            Ignore | Rename | Delete => 3,
+            CopyPath | CopyFullPath | CopyBranch => 4,
+        }
+    }
+
+    pub fn from_id(id: i32) -> Option<Self> {
+        use ContextCommand::*;
+        [Open, Reveal, History, Prepare, Unstage, Ignore, Restore, CopyPath, CopyFullPath,
+            Switch, Track, Create, Merge, Pull, Push, Rename, Delete, CopyBranch]
+            .into_iter().find(|command| *command as i32 == id)
+    }
+}
 pub enum Prompt {
+    RemoteCheckout { workspace: String },
+    ForgetPassphrase(Vec<std::path::PathBuf>),
+    BranchName { title: String, description: String, initial: String },
+    ReviewFiles {
+        title: String,
+        description: String,
+        files: std::sync::Arc<super::working_files::WorkingFiles>,
+        indices: std::sync::Arc<Vec<usize>>,
+    },
     Input {
         title: String,
         description: Option<String>,
@@ -69,13 +134,21 @@ pub enum Prompt {
     Details(String),
 }
 
+pub enum PromptAnswer {
+    Text(String),
+    RemoteCheckout(RemoteCheckout),
+}
+
 pub enum Event {
+    Context { control: i32, point: Option<(i32, i32)>, shortcut: Option<ContextCommand> },
     Command(i32),
     Selection(i32),
+    ToggleFolder(std::sync::Arc<super::working_files::WorkingFiles>, usize, String),
     FoldersDropped(Vec<std::path::PathBuf>),
     Resize,
+    SessionLayoutChanged,
     Close,
     Wake,
     RenderDiff,
-    RenderReferences,
+    ToggleReferenceGroup { row: usize, expand: Option<bool> },
 }

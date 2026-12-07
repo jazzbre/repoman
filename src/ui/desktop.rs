@@ -1,28 +1,39 @@
 use super::browser::{Browser, Inspector, Page, Read, ReadResult};
 use super::controls::*;
+use super::working_files::{CollapsedFolders, WorkingFiles};
 use super::platform::{self, FormattedDiff, Window};
-use crate::settings::{Settings, SettingsStore, Workspace};
-use crate::vcs::history::HISTORY_PAGE;
+use crate::settings::{Appearance, ColorScheme, FileListOptions, FileSort, FontChoice, LoadedSettings, SessionLayout, Settings, SettingsStore, Workspace};
+use crate::vcs::history::{HistoryScope, HISTORY_PAGE};
+use crate::vcs::branches::BranchAction;
 use crate::vcs::ProviderKind;
 use crate::vcs::{
-    Action, Area, Change, CommitSource, Outcome, ProviderFeatures, Repository, Snapshot,
+    Action, Area, Change, CommitSource, Outcome, ProviderFeatures, RemoteCheckout, Repository, Snapshot,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
+#[path = "context.rs"]
+mod context;
+use context::{ContextSelection, ContextRequest};
 
 enum Reply {
-    Loaded(Outcome<(SettingsStore, Settings)>),
-    Saved(u64, Outcome<()>),
-    Answered(Outcome<Option<String>>),
-    DetailsClosed(Outcome<Option<String>>),
+    Unlock(crate::ssh::Unlock),
+    RememberedKeys(Outcome<Vec<PathBuf>>),
+    Forgotten(Outcome<()>),
+    Loaded(Outcome<LoadedSettings>),
+    Saved(u64, bool, Outcome<()>),
+    Answered(Outcome<Option<PromptAnswer>>),
+    FontChosen(Outcome<Option<FontChoice>>),
+    DetailsClosed(Outcome<()>),
     KeysChecked(Vec<PathBuf>, Outcome<()>),
     Opened(Vec<Repository>, Vec<String>),
-    Scanned(PathBuf, Outcome<Refresh>),
-    Preview(PathBuf, u64, Change, Arc<FormattedDiff>),
+    CheckoutFinished(Arc<WorkspaceCheckout>, Outcome<Repository>),
+    Scanned(Repository, FileListOptions, Outcome<Refresh>),
+    Preview(PathBuf, WorkingPreview),
     History(Repository, u64, Read, Outcome<ReadResult>),
     Applied(Repository, Action, Outcome<String>),
+    FileTool(Repository, Outcome<String>),
 }
 
 enum LibraryState {
@@ -64,11 +75,15 @@ impl KeyScope {
 }
 
 enum DialogTarget {
+    ForgetPassphrase,
+    Context(ContextRequest),
+    Font(i32),
     NewWorkspace,
     RenameWorkspace(String),
     RemoveWorkspace(String),
     RemoveRepository(String, PathBuf),
     OpenRepository(String),
+    AddFromUrl { workspace: String, keys: Vec<PathBuf> },
     Keys(KeyScope),
     Close,
 }
@@ -81,36 +96,46 @@ fn repository_name(root: &Path) -> String {
 }
 
 struct Refresh {
-    snapshot: Arc<Snapshot>,
-    previous_rows: Vec<Option<usize>>,
+    snapshot: Arc<WorkingFiles>,
+    previous_rows: Option<Vec<Option<usize>>>,
     staged_count: usize,
     has_conflicts: bool,
 }
 
 impl Refresh {
-    fn prepare(snapshot: Snapshot, previous: Option<&Snapshot>) -> Self {
+    fn prepare(
+        snapshot: Arc<Snapshot>,
+        previous: Option<&WorkingFiles>,
+        options: FileListOptions,
+        collapsed: Arc<CollapsedFolders>,
+    ) -> Self {
         let previous_rows = previous
+            .filter(|previous| !Arc::ptr_eq(&previous.status, &snapshot))
             .map(|previous| {
                 let rows: HashMap<_, _> = snapshot
                     .changes
                     .iter()
                     .enumerate()
-                    .map(|(index, change)| ((change.path.as_str(), change.area), index))
+                    .map(|(index, change)| ((change.path.as_str(), change.area == Area::Staged), index))
                     .collect();
-                previous
+                previous.status
                     .changes
                     .iter()
-                    .map(|change| rows.get(&(change.path.as_str(), change.area)).copied())
+                    .map(|change| {
+                        let staged = change.area == Area::Staged;
+                        rows.get(&(change.path.as_str(), staged))
+                            .or_else(|| rows.get(&(change.path.as_str(), !staged)))
+                            .copied()
+                    })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let staged_count = snapshot.groups[1].len();
         let has_conflicts = snapshot
             .changes
             .iter()
             .any(|change| change.area == Area::Blocked);
         Self {
-            snapshot: Arc::new(snapshot),
+            snapshot: Arc::new(WorkingFiles::build(snapshot, options, collapsed)),
             previous_rows,
             staged_count,
             has_conflicts,
@@ -122,19 +147,37 @@ impl Refresh {
 enum Operation {
     Ready,
     Scanning,
+    Listing,
     Writing(Action),
 }
 
+struct WorkingPreview {
+    change: Change,
+    generation: u64,
+    document: Arc<FormattedDiff>,
+    error: Option<String>,
+}
+
+impl Operation {
+    fn allows_browsing(self) -> bool {
+        !matches!(self, Self::Writing(_))
+    }
+}
+
 struct RepositoryView {
-    snapshot: Option<Arc<Snapshot>>,
+    snapshot: Option<Arc<WorkingFiles>>,
+    collapsed: Arc<CollapsedFolders>,
     staged_count: usize,
     has_conflicts: bool,
     operation: Operation,
-    selection: Vec<usize>,
+    fetching: bool,
+    refresh_after_read: bool,
+    file_task: Option<&'static str>,
+    selection: Arc<Vec<usize>>,
     selected_areas: HashSet<Area>,
     generation: u64,
     reading_diff: Option<String>,
-    cached_diff: Option<(Change, Arc<FormattedDiff>)>,
+    cached_diff: Option<WorkingPreview>,
     draft: String,
     description: String,
     browser: Browser,
@@ -147,10 +190,14 @@ impl Default for RepositoryView {
     fn default() -> Self {
         Self {
             snapshot: None,
+            collapsed: Arc::default(),
             staged_count: 0,
             has_conflicts: false,
             operation: Operation::Ready,
-            selection: Vec::new(),
+            fetching: false,
+            refresh_after_read: false,
+            file_task: None,
+            selection: Arc::default(),
             selected_areas: HashSet::new(),
             generation: 0,
             reading_diff: None,
@@ -166,31 +213,51 @@ impl Default for RepositoryView {
 }
 
 impl RepositoryView {
+    fn ready_for_command(&self) -> bool {
+        !self.fetching && matches!(self.operation, Operation::Ready)
+    }
+
+    fn has_pending_write(&self) -> bool {
+        self.fetching || matches!(self.operation, Operation::Writing(_))
+    }
+
     fn selected(&self) -> impl Iterator<Item = &Change> {
         self.selection
             .iter()
-            .filter_map(|index| self.snapshot.as_ref()?.changes.get(*index))
+            .filter_map(|index| self.snapshot.as_ref()?.status.changes.get(*index))
     }
 
-    fn update(&mut self, refresh: Refresh) {
-        let select_first = self.snapshot.is_none() || !self.selection.is_empty();
-        self.selection.retain_mut(|index| {
-            if let Some(new_index) = refresh.previous_rows[*index] {
-                *index = new_index;
-                return true;
-            }
-            false
-        });
-        self.selection.sort_unstable();
-        if self.selection.is_empty() && !refresh.snapshot.changes.is_empty() && select_first {
-            self.selection.push(0);
+    fn update(&mut self, refresh: &Refresh) {
+        let selection = Arc::make_mut(&mut self.selection);
+        let had_selection = !selection.is_empty();
+        if let Some(mapping) = &refresh.previous_rows {
+            selection.retain_mut(|index| {
+                if let Some(mapped) = mapping[*index] {
+                    *index = mapped;
+                    return true;
+                }
+                false
+            });
+        }
+        let select_first = self.snapshot.is_none() || (had_selection && selection.is_empty());
+        selection.retain(|&index| refresh.snapshot.positions[index].is_some());
+        if select_first {
+            selection.extend(refresh.snapshot.rows.iter().flatten().find_map(|row| row.change));
+        }
+        if let Some(&first) = selection.first() {
+            let changes = &refresh.snapshot.status.changes;
+            let staged = changes[first].area == Area::Staged;
+            selection.retain(|&index| (changes[index].area == Area::Staged) == staged);
+            selection.sort_unstable_by_key(|&index| refresh.snapshot.positions[index]);
+            selection.dedup();
         }
         self.staged_count = refresh.staged_count;
         self.has_conflicts = refresh.has_conflicts;
-        self.snapshot = Some(refresh.snapshot);
+        if self.snapshot.is_none() || refresh.previous_rows.is_some() {
+            self.generation += 1;
+        }
+        self.snapshot = Some(refresh.snapshot.clone());
         self.update_selected_areas();
-        self.cached_diff = None;
-        self.generation += 1;
         self.error = None;
     }
 
@@ -200,13 +267,13 @@ impl RepositoryView {
             self.selected_areas.extend(
                 self.selection
                     .iter()
-                    .map(|index| snapshot.changes[*index].area),
+                    .map(|index| snapshot.status.changes[*index].area),
             );
         }
     }
 
     fn allowed(&self, action: Action, features: ProviderFeatures) -> bool {
-        if !matches!(self.operation, Operation::Ready) || self.error.is_some() {
+        if !self.ready_for_command() || self.error.is_some() {
             return false;
         }
         if self.snapshot.is_none() {
@@ -226,7 +293,13 @@ impl RepositoryView {
             (CommitSource::Index, Action::Commit) => {
                 !self.draft.trim().is_empty() && self.staged_count != 0 && !self.has_conflicts
             }
-            (_, Action::Fetch) => features.fetch,
+            (_, Action::Fetch | Action::Update) => features.remote_actions.contains(&action),
+            (_, Action::Branch(branch_action)) => {
+                features.remote_actions.contains(&action)
+                    && self.browser.log_error.is_none()
+                    && self.browser.log.as_ref().and_then(|log| log.current_branch())
+                        .is_some_and(|branch| branch_action.available(branch, Some(&branch.target)))
+            }
             (CommitSource::Selection, Action::Add) => all_selected(Area::Untracked),
             (CommitSource::Selection, Action::MarkDeleted) => all_selected(Area::Missing),
             (CommitSource::Selection, Action::Commit) => {
@@ -258,6 +331,11 @@ struct RepositoryOpenRequest {
     folders: Arc<[PathBuf]>,
 }
 
+struct WorkspaceCheckout {
+    workspace: String,
+    source: RemoteCheckout,
+}
+
 struct Desktop {
     window: Window,
     store: Option<Arc<SettingsStore>>,
@@ -265,22 +343,34 @@ struct Desktop {
     library_state: LibraryState,
     settings: Arc<Settings>,
     settings_revision: u64,
+    library_dirty: bool,
+    session_layout: SessionLayout,
     views: BTreeMap<PathBuf, RepositoryView>,
     sender: Sender<Reply>,
     receiver: Receiver<Reply>,
     repository_open_requests: VecDeque<RepositoryOpenRequest>,
+    checkouts: Vec<Arc<WorkspaceCheckout>>,
     dialog: Option<DialogTarget>,
+    context: Option<ContextSelection>,
     details_open: bool,
     checking_keys: Option<KeyScope>,
     notice: String,
     status_text: String,
     status_details: String,
     closing: bool,
+    close_confirmed: bool,
     exit: bool,
 }
 
 pub(super) fn run(window: Window, library_directory: PathBuf) {
     let (sender, receiver) = mpsc::channel();
+    let unlock_sender = sender.clone();
+    let wake = window.waker();
+    crate::ssh::on_unlock(move |request| {
+        if unlock_sender.send(Reply::Unlock(request)).is_ok() {
+            wake();
+        }
+    });
     let mut desktop = Desktop {
         window,
         store: None,
@@ -288,31 +378,52 @@ pub(super) fn run(window: Window, library_directory: PathBuf) {
         library_state: LibraryState::Loading,
         settings: Arc::new(Settings::default()),
         settings_revision: 0,
+        library_dirty: false,
+        session_layout: SessionLayout::default(),
         views: BTreeMap::new(),
         sender,
         receiver,
         repository_open_requests: VecDeque::new(),
+        checkouts: Vec::new(),
         dialog: None,
+        context: None,
         details_open: false,
         checking_keys: None,
         notice: String::new(),
         status_text: String::new(),
         status_details: String::new(),
         closing: false,
+        close_confirmed: false,
         exit: false,
     };
     desktop.load();
     desktop.window.show();
+    desktop.session_layout = desktop.window.session_layout();
     while !desktop.exit {
         let Some(event) = desktop.window.next_event() else {
             break;
         };
         match event {
+            Event::Context { control, point, shortcut } => desktop.open_context(control, point, shortcut),
             Event::Close | Event::Command(EXIT) => desktop.request_close(),
             Event::Resize => desktop.window.layout(),
-            Event::RenderReferences => desktop.window.render_reference_batch(),
+            Event::SessionLayoutChanged => desktop.save_layout_if_changed(),
+            Event::ToggleReferenceGroup { row, expand } => desktop.window.toggle_reference_group(row, expand),
             Event::RenderDiff => desktop.window.render_diff_batch(),
             Event::Selection(id) => desktop.selection_changed(id),
+            Event::ToggleFolder(files, group, folder) => {
+                if let Some(repository) = desktop.active() {
+                    let view = desktop.views.get_mut(&repository.root).unwrap();
+                    if view.browser.page == Page::Local && view.operation.allows_browsing()
+                        && view.snapshot.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, &files)) {
+                        let collapsed = &mut Arc::make_mut(&mut view.collapsed)[group];
+                        if !collapsed.remove(&folder) {
+                            collapsed.insert(folder);
+                        }
+                        desktop.rebuild_files(repository);
+                    }
+                }
+            }
             Event::FoldersDropped(folders) => {
                 if desktop.can_accept_repository_drops() {
                     let workspace = desktop.settings.workspace().name.clone();
@@ -345,13 +456,16 @@ impl Desktop {
         matches!(self.library_state, LibraryState::Saving)
             || self.checking_keys.is_some()
             || !self.repository_open_requests.is_empty()
+            || !self.checkouts.is_empty()
             || self
                 .views
                 .values()
-                .any(|view| matches!(view.operation, Operation::Writing(_)))
+                .any(|view| view.has_pending_write() || view.file_task.is_some())
     }
 
     fn request_close(&mut self) {
+        self.window.cancel_unlocks();
+        self.save_layout_if_changed();
         if self.dialog.is_some() {
             self.notice = "Finish or cancel the open dialog to close RepoMan.".into();
             return;
@@ -366,7 +480,7 @@ impl Desktop {
             .views
             .values()
             .any(|view| !view.draft.is_empty() || !view.description.is_empty());
-        if unsaved || drafts {
+        if (unsaved || drafts) && !self.close_confirmed {
             let question = match (unsaved, drafts) {
                 (true, true) => {
                     "Close RepoMan and discard unsaved workspace settings and message drafts?"
@@ -391,8 +505,23 @@ impl Desktop {
         self.background(move || Reply::Loaded(SettingsStore::open(directory)));
     }
 
-    fn save(&mut self, settings: Settings) {
+    fn save_settings(&mut self, settings: Settings, library_changed: bool) {
+        self.library_dirty |= library_changed;
         self.settings = Arc::new(settings);
+        self.schedule_save();
+    }
+
+    fn save_layout_if_changed(&mut self) {
+        if self.store.is_some() {
+            let layout = self.window.session_layout();
+            if self.session_layout != layout {
+                self.session_layout = layout;
+                self.schedule_save();
+            }
+        }
+    }
+
+    fn schedule_save(&mut self) {
         self.settings_revision += 1;
         if !matches!(self.library_state, LibraryState::Saving) {
             self.start_save();
@@ -406,16 +535,29 @@ impl Desktop {
         self.library_state = LibraryState::Saving;
         let revision = self.settings_revision;
         let settings = self.settings.clone();
-        self.background(move || Reply::Saved(revision, store.save(&settings)));
+        let save_library = std::mem::take(&mut self.library_dirty);
+        let layout = self.window.session_layout();
+        self.session_layout = layout;
+        self.background(move || {
+            let result = store.save(&settings, layout, save_library);
+            Reply::Saved(revision, save_library, result)
+        });
     }
 
     fn prompt(&mut self, target: DialogTarget, prompt: Prompt) {
         if self.dialog.is_some() {
             return;
         }
+        let owner = if matches!(target, DialogTarget::Keys(_) | DialogTarget::ForgetPassphrase | DialogTarget::AddFromUrl { .. }) {
+            self.window.dialog_owner()
+        }
+        else {
+            0
+        };
         self.dialog = Some(target);
         self.controls();
-        self.background(move || Reply::Answered(platform::ask(prompt)));
+        let appearance = self.settings.appearance.clone();
+        self.background(move || Reply::Answered(platform::ask(prompt, appearance, owner)));
     }
 
     fn background(&self, work: impl FnOnce() -> Reply + Send + 'static) {
@@ -468,6 +610,19 @@ impl Desktop {
         });
     }
 
+    fn start_checkout(&mut self, workspace: String, keys: Vec<PathBuf>, source: RemoteCheckout) {
+        if self.checkouts.iter().any(|job| job.source.destination == source.destination) {
+            self.notice = format!("Already downloading into {}.", source.destination.display());
+            return;
+        }
+        let job = Arc::new(WorkspaceCheckout { workspace, source });
+        self.checkouts.push(job.clone());
+        self.background(move || {
+            let result = job.source.run(&keys);
+            Reply::CheckoutFinished(job, result)
+        });
+    }
+
     fn add_repositories_to_workspace(&mut self, name: &str, repositories: Vec<Repository>) {
         let Some(last_repository) = repositories.last() else {
             return;
@@ -488,10 +643,11 @@ impl Desktop {
                 workspace.repositories.push(repository);
             }
         }
-        if !selection_changed && previous_count == workspace.repositories.len() {
+        let membership_changed = previous_count != workspace.repositories.len();
+        if !selection_changed && !membership_changed {
             return;
         }
-        self.save(settings);
+        self.save_settings(settings, membership_changed);
         if self.settings.workspace().name == name {
             self.navigation();
             if selection_changed {
@@ -520,27 +676,20 @@ impl Desktop {
     }
 
     fn activate(&mut self) {
+        self.context = None;
         if let Some(repository) = self.active() {
             let view = self.views.entry(repository.root.clone()).or_default();
             self.window.set_text(MESSAGE, &view.draft);
             self.window.set_text(DESCRIPTION, &view.description);
             self.window.set_text(TITLE, &repository.name());
-            self.window.set_text(LOCATION, repository.kind.name());
-            self.window
-                .visible(FETCH, repository.kind.provider().features().fetch);
-            self.window.visible(
-                UNSTAGE,
-                repository.kind.provider().features().commit_source == CommitSource::Index,
-            );
-            self.window
-                .show_snapshot(view.snapshot.clone(), &view.selection);
+            self.window.show_snapshot(view.snapshot.clone(), &view.selection);
             self.update_browser();
             self.update_preview();
             self.scan(repository);
         }
         else {
             self.window
-                .display_browser(&Browser::default(), true, "Repositories");
+                .display_browser(&Browser::default(), None, "Repositories");
             self.window.set_text(DESCRIPTION, "");
             self.window.set_text(LOCAL_PAGE, "Local Changes");
             self.window.set_text(TITLE, &self.settings.workspace().name);
@@ -551,7 +700,6 @@ impl Desktop {
             self.window.set_text(CHANGES_LABEL, "Changes");
             self.window.set_text(PREPARE, "Stage");
             self.window.set_text(COMMIT, "Commit");
-            self.window.visible(FETCH, false);
             self.window.visible(UNSTAGE, false);
             self.window.show_snapshot(None, &[]);
             self.window.preview("");
@@ -563,7 +711,11 @@ impl Desktop {
         let loaded = self.store.is_some();
         let can_edit = loaded && self.dialog.is_none() && self.checking_keys.is_none();
         let idle_opener = self.repository_open_requests.is_empty();
-        let stable_workspaces = idle_opener && self.checking_keys.is_none();
+        let stable_workspaces = idle_opener && self.checking_keys.is_none()
+            && !self.checkouts.iter().any(|job| job.workspace == self.settings.workspace().name);
+        for id in [DARK_SCHEME, LIGHT_SCHEME, REPO_SCHEME, INTERFACE_FONT, DIFF_FONT] {
+            self.window.menu_enabled(id, loaded && self.dialog.is_none() && !self.details_open);
+        }
         self.window.accept_repository_drops(self.can_accept_repository_drops());
         self.window.enable(WORKSPACE, loaded);
         self.window.enable(REPOSITORIES, loaded);
@@ -572,6 +724,7 @@ impl Desktop {
         self.window
             .menu_enabled(OPEN_REPOSITORY, can_edit && idle_opener);
         self.window.menu_enabled(NEW_WORKSPACE, can_edit);
+        self.window.menu_enabled(ADD_FROM_URL, can_edit && !self.closing);
         self.window
             .menu_enabled(RENAME_WORKSPACE, can_edit && stable_workspaces);
         self.window.menu_enabled(
@@ -579,6 +732,7 @@ impl Desktop {
             can_edit && stable_workspaces && self.settings.workspaces.len() > 1,
         );
         self.window.menu_enabled(GLOBAL_KEYS, can_edit);
+        self.window.menu_enabled(FORGET_PASSPHRASE, can_edit);
         self.window.menu_enabled(WORKSPACE_KEYS, can_edit);
         self.window.menu_enabled(
             RETRY_SETTINGS,
@@ -591,9 +745,10 @@ impl Desktop {
         let browsing = active
             .as_ref()
             .and_then(|repository| self.views.get(&repository.root))
-            .is_some_and(|view| !matches!(view.operation, Operation::Writing(_)));
+            .is_some_and(|view| view.operation.allows_browsing());
         for id in [
             MESSAGE,
+            FILE_LIST_MENU,
             CHANGES,
             DIFF,
             DESCRIPTION,
@@ -620,7 +775,10 @@ impl Desktop {
             self.window.enable(id, browsing);
         }
         let Some(repository) = active else {
-            for id in [REFRESH, FETCH, PREPARE, UNSTAGE, COMMIT] {
+            for id in [REFRESH, PREPARE, UNSTAGE, COMMIT]
+                .into_iter()
+                .chain(REMOTE_BUTTONS.map(|(id, _)| id))
+            {
                 self.window.enable(id, false);
             }
             for id in [
@@ -634,7 +792,10 @@ impl Desktop {
             return;
         };
         let view = &self.views[&repository.root];
-        let ready = matches!(view.operation, Operation::Ready);
+        let ready = view.ready_for_command();
+        if let Some(context) = &self.context {
+            context.update_menu(&self.window, view, self.dialog.is_some());
+        }
         self.window.enable(REFRESH, ready);
         self.window.menu_enabled(MENU_REFRESH, ready);
         self.window.menu_enabled(
@@ -642,9 +803,9 @@ impl Desktop {
             browsing && view.browser.page == Page::Local,
         );
         self.window
-            .menu_enabled(REMOVE_REPOSITORY, can_edit && browsing);
+            .menu_enabled(REMOVE_REPOSITORY, can_edit && !view.has_pending_write());
         self.window
-            .menu_enabled(REPOSITORY_KEYS, can_edit && browsing);
+            .menu_enabled(REPOSITORY_KEYS, can_edit && !view.has_pending_write());
         let prepare = view.prepare_action(repository.kind.provider().features());
         self.window.set_text(
             PREPARE,
@@ -657,40 +818,34 @@ impl Desktop {
         for (id, action) in [
             (PREPARE, prepare),
             (UNSTAGE, Action::Unstage),
-            (FETCH, Action::Fetch),
             (COMMIT, Action::Commit),
-        ] {
+        ].into_iter().chain(REMOTE_BUTTONS) {
             self.window.enable(
                 id,
                 view.allowed(action, repository.kind.provider().features())
-                    && !self.waiting_for_keys(&repository, action),
+                    && !self.waiting_for_keys(&repository, action)
+                    && (!matches!(action, Action::Branch(_)) || self.dialog.is_none()),
             );
         }
-        let count = view
-            .snapshot
-            .as_ref()
-            .map_or(0, |snapshot| snapshot.changes.len());
-        self.window
-            .set_text(LOCAL_PAGE, &format!("Local Changes ({count})"));
         let group = if repository.kind == ProviderKind::Git {
             "Unstaged"
         }
         else {
             "Working copy"
         };
-        self.window.set_text(
-            CHANGES_LABEL,
-            &format!("{group} ({})", count - view.staged_count),
-        );
-        self.window
-            .set_text(STAGED_LABEL, &format!("Staged ({})", view.staged_count));
-        if let Some(snapshot) = &view.snapshot {
-            let reference = snapshot
-                .reference
-                .split("...")
-                .next()
-                .unwrap_or(&snapshot.reference);
-            self.window.set_text(LOCATION, reference);
+        if let Some(files) = &view.snapshot {
+            let [working, staged] = files.file_counts;
+            self.window.set_text(LOCAL_PAGE, &format!("Local Changes ({})", working + staged));
+            self.window.set_text(CHANGES_LABEL, &format!("{group} ({working})"));
+            self.window.set_text(STAGED_LABEL, &format!("Staged ({staged})"));
+            let reference = &files.status.reference;
+            self.window.set_text(LOCATION, reference.split("...").next().unwrap_or(reference));
+        }
+        else {
+            self.window.set_text(LOCAL_PAGE, "Local Changes");
+            self.window.set_text(CHANGES_LABEL, group);
+            self.window.set_text(STAGED_LABEL, "Staged");
+            self.window.set_text(LOCATION, repository.kind.name());
         }
         let commit = if repository.kind.provider().features().commit_source == CommitSource::Index {
             format!("Commit staged ({})", view.staged_count)
@@ -702,7 +857,7 @@ impl Desktop {
     }
 
     fn waiting_for_keys(&self, repository: &Repository, action: Action) -> bool {
-        let network = action == Action::Fetch
+        let network = repository.kind.provider().features().remote_actions.contains(&action)
             || (action == Action::Commit
                 && repository.kind.provider().features().commit_source == CommitSource::Selection);
         let pending = self.checking_keys.as_ref().or(match &self.dialog {
@@ -714,19 +869,19 @@ impl Desktop {
 
     fn update_status(&mut self) {
         let mut lines = Vec::new();
+        for root in self.window.unlocking_repositories() {
+            lines.push(format!("Waiting for SSH key passphrase for {}…", repository_name(root)));
+        }
         if self.closing {
             lines.push("Finishing pending work before closing…".into());
         }
         for (root, view) in &self.views {
+            if view.fetching {
+                lines.push(format!("Fetching {}…", repository_name(root)));
+            }
             if let Operation::Writing(action) = view.operation {
-                let separator = if action == Action::Fetch {
-                    " "
-                }
-                else {
-                    " in "
-                };
                 lines.push(format!(
-                    "{}{separator}{}…",
+                    "{} in {}…",
                     action.progress(),
                     repository_name(root)
                 ));
@@ -739,12 +894,25 @@ impl Desktop {
             };
             lines.push(format!("Opening {folders} in {}…", request.workspace));
         }
+        for job in &self.checkouts {
+            lines.push(format!("{} {} into {}…", job.source.kind.checkout_progress(),
+                repository_name(&job.source.destination), job.workspace));
+        }
         if let Some(scope) = &self.checking_keys {
             lines.push(format!("Checking {}…", scope.label()));
         }
         for (root, view) in &self.views {
+            if let Some(task) = view.file_task {
+                lines.push(format!("{task} for {}…", repository_name(root)));
+            }
             if matches!(view.operation, Operation::Scanning) {
                 lines.push(format!("Refreshing {}…", repository_name(root)));
+            }
+            if matches!(view.operation, Operation::Listing) {
+                lines.push(format!("Updating file list for {}…", repository_name(root)));
+            }
+            if view.browser.loading_log {
+                lines.push(format!("Loading history for {}…", repository_name(root)));
             }
             if let Some(read) = &view.browser.busy {
                 lines.push(format!("{} for {}…", read.label(), repository_name(root)));
@@ -756,9 +924,6 @@ impl Desktop {
                     path
                 ));
             }
-        }
-        if self.window.rendering_references() {
-            lines.push("Displaying repository references…".into());
         }
         if self.window.rendering_diff() {
             if let Some(repository) = self.active() {
@@ -774,8 +939,12 @@ impl Desktop {
         }
         if let Some(dialog) = &self.dialog {
             let description = match dialog {
+                DialogTarget::Context(_) => "Reviewing a repository action",
+                DialogTarget::Font(_) => "Choosing a font",
                 DialogTarget::OpenRepository(_) => "Choosing a repository folder",
+                DialogTarget::AddFromUrl { .. } => "Choosing a repository to download",
                 DialogTarget::Keys(_) => "Editing SSH keys",
+                DialogTarget::ForgetPassphrase => "Managing remembered SSH passphrases",
                 DialogTarget::NewWorkspace | DialogTarget::RenameWorkspace(_) => {
                     "Editing a workspace name"
                 }
@@ -791,11 +960,17 @@ impl Desktop {
                 let reference = view
                     .snapshot
                     .as_ref()
-                    .map_or("", |snapshot| snapshot.reference.as_str());
+                    .map_or("", |snapshot| snapshot.status.reference.as_str());
                 let message = view
                     .error
                     .as_ref()
+                    .or(view.browser.log_error.as_ref())
                     .or(view.browser.error.as_ref())
+                    .or_else(|| {
+                        let cached = view.cached_diff.as_ref()?;
+                        (view.browser.page == Page::Local && view.selected().next() == Some(&cached.change))
+                            .then_some(cached.error.as_ref()).flatten()
+                    })
                     .unwrap_or(&view.notice);
                 lines.push(format!(
                     "Ready · {} · {} {reference}",
@@ -826,19 +1001,48 @@ impl Desktop {
     }
 
     fn scan(&mut self, repository: Repository) {
+        if let Some(view) = self.views.get_mut(&repository.root) {
+            if matches!(view.operation, Operation::Listing) {
+                view.refresh_after_read = true;
+                return;
+            }
+        }
+        self.load_files(repository, None);
+    }
+
+    fn rebuild_files(&mut self, repository: Repository) {
+        let view = &self.views[&repository.root];
+        let cached = view.snapshot.as_ref().filter(|_| view.error.is_none())
+            .map(|files| files.status.clone());
+        self.load_files(repository, cached);
+    }
+
+    fn load_files(&mut self, repository: Repository, cached: Option<Arc<Snapshot>>) {
+        let options = self.settings.file_list;
+        let cached = cached.filter(|status| !options.show_ignored || status.includes_ignored);
         let view = self.views.entry(repository.root.clone()).or_default();
         if !matches!(view.operation, Operation::Ready) {
             return;
         }
-        view.operation = Operation::Scanning;
+        view.operation = if cached.is_some() {
+            Operation::Listing
+        }
+        else {
+            Operation::Scanning
+        };
         let previous = view.snapshot.clone();
+        let collapsed = view.collapsed.clone();
         let keys = self.settings.effective_keys(&repository.root).to_owned();
         self.background(move || {
-            let result = repository.kind.provider().status(&repository, &keys);
-            Reply::Scanned(
-                repository.root,
-                result.map(|snapshot| Refresh::prepare(snapshot, previous.as_deref())),
-            )
+            let result = match cached {
+                Some(status) => Ok(status),
+                None => repository.kind.provider()
+                    .status(&repository, &keys, options.show_ignored)
+                    .map(Arc::new),
+            };
+            Reply::Scanned(repository, options, result.map(|status| {
+                Refresh::prepare(status, previous.as_deref(), options, collapsed)
+            }))
         });
         self.controls();
     }
@@ -854,23 +1058,28 @@ impl Desktop {
             view.history_keys = keys.to_owned();
             browser.reload_history();
         }
-        let pending = if browser.busy.is_none() && !matches!(view.operation, Operation::Writing(_))
-        {
-            browser.wanted(repository.kind).map(|read| {
+        let log = browser.wanted_log(repository.kind).filter(|_| !browser.loading_log);
+        let detail = browser.wanted_detail().filter(|_| browser.busy.is_none());
+        let generation = browser.generation;
+        let pending = [log, detail].map(|request| {
+            request.filter(|_| view.operation.allows_browsing()).map(|read| {
                 let reader = browser.reader(read.clone(), repository.clone(), keys.to_owned());
-                browser.busy = Some(read.clone());
-                (browser.generation, read, reader)
+                if matches!(read, Read::Log { .. }) {
+                    browser.loading_log = true;
+                }
+                else {
+                    browser.busy = Some(read.clone());
+                }
+                (read, reader)
             })
-        }
-        else {
-            None
-        };
+        });
         self.window.display_browser(
             browser,
-            repository.kind == ProviderKind::Git,
+            Some(repository.kind),
             &repository.name(),
         );
-        if let Some((generation, read, reader)) = pending {
+        for (read, reader) in pending.into_iter().flatten() {
+            let repository = repository.clone();
             self.background(move || Reply::History(repository, generation, read, reader()));
         }
     }
@@ -880,7 +1089,7 @@ impl Desktop {
             return;
         };
         let view = self.views.get_mut(&repository.root).unwrap();
-        if matches!(view.operation, Operation::Writing(_)) {
+        if !view.operation.allows_browsing() {
             return;
         }
         match (view.browser.page, id) {
@@ -919,17 +1128,12 @@ impl Desktop {
                     let Some(reference) = self.window.reference_selection() else {
                         return;
                     };
-                    Some(reference)
+                    HistoryScope::Reference(reference)
                 }
                 else {
-                    None
+                    HistoryScope::All
                 };
-                if reference != browser.reference {
-                    browser.reference = reference;
-                    browser.limit = HISTORY_PAGE;
-                    browser.refresh();
-                }
-                browser.page = Page::History;
+                browser.show_history(reference);
             }
             TAB_COMMIT => browser.select_tab(Inspector::Commit),
             TAB_CHANGES => browser.select_tab(Inspector::Changes),
@@ -966,15 +1170,16 @@ impl Desktop {
         let Some(repository) = self.active() else {
             return;
         };
-        if self.views[&repository.root].browser.page != Page::Local {
+        let view = &self.views[&repository.root];
+        if view.browser.page != Page::Local || view.snapshot.as_ref().is_some_and(|files| !self.window.shows_files(files)) {
             return;
         }
         let selected = self.window.selected();
         let view = self.views.get_mut(&repository.root).unwrap();
-        if matches!(view.operation, Operation::Writing(_)) || view.selection == selected {
+        if !view.operation.allows_browsing() || *view.selection == selected {
             return;
         }
-        view.selection = selected;
+        view.selection = Arc::new(selected);
         view.update_selected_areas();
         self.controls();
         self.update_preview();
@@ -988,9 +1193,14 @@ impl Desktop {
         if view.browser.page != Page::Local {
             return;
         }
-        if let Some(error) = &view.error {
+        if view.snapshot.is_none() {
             self.window.set_text(DIFF_LABEL, "Repository status");
-            self.window.preview(error);
+            if let Some(error) = &view.error {
+                self.window.preview(error);
+            }
+            else {
+                self.window.preview(&format!("Loading changes for {}…", repository.name()));
+            }
             return;
         }
         let Some(change) = view.selected().next().cloned() else {
@@ -1002,32 +1212,38 @@ impl Desktop {
             DIFF_LABEL,
             &format!("{}   ·   {}", change.area.label(), change.path),
         );
-        if let Some((cached_change, text)) = &view.cached_diff {
-            if cached_change == &change {
-                self.window.show_diff(text.clone());
+        let cached = view.cached_diff.as_ref().filter(|cached| cached.change == change);
+        if let Some(cached) = cached {
+            self.window.show_diff(cached.document.clone());
+            if cached.generation == view.generation || !view.operation.allows_browsing() {
                 return;
             }
         }
-        if matches!(view.operation, Operation::Writing(_)) {
+        else if !view.operation.allows_browsing() {
             self.window
                 .preview("The diff will refresh when the operation finishes.");
             return;
         }
-        self.window.preview("Loading diff…");
+        else {
+            self.window.preview("Loading diff…");
+        }
         if view.reading_diff.is_some() {
             return;
         }
         view.reading_diff = Some(change.path.clone());
         let generation = view.generation;
+        let previous = cached.map(|cached| cached.document.clone());
         let keys = self.settings.effective_keys(&repository.root).to_owned();
         self.background(move || {
             let result = repository.kind.provider().diff(&repository, &keys, &change);
-            Reply::Preview(
-                repository.root,
-                generation,
-                change,
-                Arc::new(FormattedDiff::new(&result.unwrap_or_else(|error| error))),
-            )
+            let (document, error) = match result {
+                Ok(text) => {
+                    let document = FormattedDiff::new(&text);
+                    (previous.filter(|old| **old == document).unwrap_or_else(|| Arc::new(document)), None)
+                }
+                Err(error) => (previous.unwrap_or_else(|| Arc::new(FormattedDiff::new(&error))), Some(error)),
+            };
+            Reply::Preview(repository.root, WorkingPreview { change, generation, document, error })
         });
     }
 
@@ -1035,8 +1251,52 @@ impl Desktop {
         if !matches!(id, STATUS | MESSAGE | DESCRIPTION | REF_FILTER) {
             self.notice.clear();
             self.closing = false;
+            self.close_confirmed = false;
         }
         match id {
+            id if ContextCommand::from_id(id).is_some() => {
+                if let Some(selection) = self.context.take() {
+                    self.context_command(selection, ContextCommand::from_id(id).unwrap());
+                }
+            }
+            FILE_LIST_MENU => self.window.show_file_list_menu(self.settings.file_list),
+            VIEW_LIST..=SORT_DESCENDING => {
+                let mut settings = (*self.settings).clone();
+                let options = &mut settings.file_list;
+                match id {
+                    VIEW_LIST => options.tree = false,
+                    VIEW_TREE => options.tree = true,
+                    HIDE_UNTRACKED => options.hide_untracked = !options.hide_untracked,
+                    SHOW_IGNORED => options.show_ignored = !options.show_ignored,
+                    SORT_PATH => options.sort = FileSort::Path,
+                    SORT_FILENAME => options.sort = FileSort::Filename,
+                    SORT_STATUS => options.sort = FileSort::Status,
+                    SORT_EXTENSION => options.sort = FileSort::Extension,
+                    SORT_DESCENDING => options.descending = !options.descending,
+                    _ => return,
+                }
+                if *options != self.settings.file_list {
+                    self.save_settings(settings, true);
+                    if let Some(repository) = self.active() {
+                        self.rebuild_files(repository);
+                    }
+                }
+            }
+            DARK_SCHEME | LIGHT_SCHEME | REPO_SCHEME => {
+                let mut appearance = self.settings.appearance.clone();
+                appearance.scheme = match id {
+                    LIGHT_SCHEME => ColorScheme::Light,
+                    REPO_SCHEME => ColorScheme::Repo,
+                    _ => ColorScheme::Dark,
+                };
+                self.change_appearance(appearance);
+            }
+            INTERFACE_FONT | DIFF_FONT => {
+                self.dialog = Some(DialogTarget::Font(id));
+                self.controls();
+                let appearance = self.settings.appearance.clone();
+                self.background(move || Reply::FontChosen(platform::choose_font(id, appearance)));
+            }
             WORKSPACE | REPOSITORIES => {
                 let Some(index) = self.window.index(id) else {
                     return;
@@ -1058,16 +1318,31 @@ impl Desktop {
                     }
                     workspace.active_repository = Some(repository.root.clone());
                 }
-                self.save(settings);
-                self.navigation();
+                self.save_settings(settings, false);
+                if id == WORKSPACE {
+                    self.navigation();
+                }
                 self.activate();
             }
             ADD_REPO | OPEN_REPOSITORY => self.prompt(
                 DialogTarget::OpenRepository(self.settings.workspace().name.clone()),
                 Prompt::Folder,
             ),
+            ADD_FROM_URL => {
+                let workspace = self.settings.workspace().name.clone();
+                let keys = self.settings.workspace_keys().to_owned();
+                self.prompt(
+                    DialogTarget::AddFromUrl { workspace: workspace.clone(), keys },
+                    Prompt::RemoteCheckout { workspace },
+                );
+            }
             NEW_WORKSPACE | RENAME_WORKSPACE | REMOVE_WORKSPACE | REMOVE_REPOSITORY => {
                 self.edit_library(id)
+            }
+            FORGET_PASSPHRASE => {
+                self.dialog = Some(DialogTarget::ForgetPassphrase);
+                self.controls();
+                self.background(|| Reply::RememberedKeys(crate::ssh::remembered_keys()));
             }
             GLOBAL_KEYS | WORKSPACE_KEYS | REPOSITORY_KEYS => {
                 let scope = match id {
@@ -1094,9 +1369,11 @@ impl Desktop {
             },
             STATUS if !self.details_open => {
                 self.details_open = true;
+                self.controls();
+                let appearance = self.settings.appearance.clone();
                 let details = self.status_details.clone();
                 self.background(move || {
-                    Reply::DetailsClosed(platform::ask(Prompt::Details(details)))
+                    Reply::DetailsClosed(platform::ask(Prompt::Details(details), appearance, 0).map(|_| ()))
                 });
             }
             REFRESH | MENU_REFRESH => {
@@ -1122,8 +1399,30 @@ impl Desktop {
                     self.controls();
                 }
             }
-            PREPARE | UNSTAGE | COMMIT | FETCH => self.apply(id),
+            PULL | PUSH => {
+                if let Some(repository) = self.active() {
+                    let command = if id == PULL {
+                        ContextCommand::Pull
+                    }
+                    else {
+                        ContextCommand::Push
+                    };
+                    self.sync_current_branch(repository, command);
+                }
+            }
+            PREPARE | UNSTAGE | COMMIT | FETCH | UPDATE => self.apply(id),
             _ => {}
+        }
+    }
+
+    fn change_appearance(&mut self, appearance: Appearance) {
+        if self.settings.appearance != appearance {
+            self.window.set_appearance(&appearance);
+            let mut settings = (*self.settings).clone();
+            settings.appearance = appearance;
+            self.save_settings(settings, true);
+            self.update_browser();
+            self.controls();
         }
     }
 
@@ -1236,6 +1535,16 @@ impl Desktop {
     fn answered(&mut self, target: DialogTarget, value: String) {
         let mut settings = (*self.settings).clone();
         match target {
+            DialogTarget::ForgetPassphrase => {
+                self.dialog = Some(DialogTarget::ForgetPassphrase);
+                self.background(move || Reply::Forgotten(crate::ssh::forget(Path::new(&value))));
+                return;
+            }
+            DialogTarget::Context(request) => {
+                self.run_context(request, value);
+                return;
+            }
+            DialogTarget::Font(_) | DialogTarget::AddFromUrl { .. } => return,
             DialogTarget::OpenRepository(workspace) => {
                 let folder = PathBuf::from(value.trim().trim_matches('"'));
                 self.open_repository_folders(workspace, vec![folder]);
@@ -1256,6 +1565,8 @@ impl Desktop {
                 return;
             }
             DialogTarget::Close => {
+                self.close_confirmed = true;
+                self.save_layout_if_changed();
                 self.closing = self.has_pending_writes();
                 self.exit = !self.closing;
                 return;
@@ -1309,7 +1620,7 @@ impl Desktop {
                 if self
                     .views
                     .get(&root)
-                    .is_some_and(|view| matches!(view.operation, Operation::Writing(_)))
+                    .is_some_and(RepositoryView::has_pending_write)
                 {
                     self.notice = format!(
                         "Finish the operation in {} before removing it.",
@@ -1335,13 +1646,15 @@ impl Desktop {
                 }
             }
         }
-        self.save(settings);
+        self.save_settings(settings, true);
         self.navigation();
         self.activate();
     }
 
     fn apply(&mut self, id: i32) {
-        self.sync_selection();
+        if !matches!(id, FETCH | UPDATE) {
+            self.sync_selection();
+        }
         let Some(repository) = self.active() else {
             return;
         };
@@ -1350,6 +1663,7 @@ impl Desktop {
             PREPARE => self.views[&repository.root].prepare_action(features),
             UNSTAGE => Action::Unstage,
             FETCH => Action::Fetch,
+            UPDATE => Action::Update,
             COMMIT => Action::Commit,
             _ => return,
         };
@@ -1357,21 +1671,26 @@ impl Desktop {
             return;
         }
         let view = self.views.get_mut(&repository.root).unwrap();
-        view.draft = self.window.text(MESSAGE);
+        if action == Action::Commit {
+            view.draft = self.window.text(MESSAGE);
+        }
         if !view.allowed(action, features) {
             return;
         }
         let snapshot = view.snapshot.clone().unwrap();
-        let selection = if action == Action::Fetch
+        let selection = if matches!(action, Action::Fetch | Action::Update)
             || (action == Action::Commit && features.commit_source == CommitSource::Index)
         {
-            Vec::new()
+            Arc::default()
         }
         else {
             view.selection.clone()
         };
         let temporary_directory = self.store.as_ref().unwrap().temporary_directory();
-        let message = if view.description.trim().is_empty() {
+        let message = if action != Action::Commit {
+            String::new()
+        }
+        else if view.description.trim().is_empty() {
             view.draft.clone()
         }
         else {
@@ -1381,12 +1700,17 @@ impl Desktop {
                 view.description.trim_end()
             )
         };
-        view.operation = Operation::Writing(action);
+        if action == Action::Fetch {
+            view.fetching = true;
+        }
+        else {
+            view.operation = Operation::Writing(action);
+        }
         let keys = self.settings.effective_keys(&repository.root).to_owned();
         self.background(move || {
             let changes: Vec<_> = selection
                 .iter()
-                .map(|index| snapshot.changes[*index].clone())
+                .map(|index| snapshot.status.changes[*index].clone())
                 .collect();
             let result = repository.kind.provider().apply(
                 &repository,
@@ -1404,14 +1728,60 @@ impl Desktop {
     fn accept(&mut self, reply: Reply) {
         let active = self.settings.workspace().active_repository.clone();
         match reply {
+            Reply::Unlock(request) => {
+                if !self.closing {
+                    if let Err(error) = self.window.show_unlock(request) {
+                        self.notice = error;
+                    }
+                }
+            }
+            Reply::RememberedKeys(result) => {
+                self.dialog = None;
+                match result {
+                    Ok(keys) if keys.is_empty() => self.notice = "No remembered SSH passphrases.".into(),
+                    Ok(keys) => self.prompt(DialogTarget::ForgetPassphrase, Prompt::ForgetPassphrase(keys)),
+                    Err(error) => self.notice = error,
+                }
+                self.controls();
+            }
+            Reply::Forgotten(result) => {
+                self.dialog = None;
+                self.notice = result.err().unwrap_or_else(|| "Forgot the SSH key passphrase.".into());
+                self.controls();
+            }
+            Reply::FileTool(repository, result) => {
+                let view = self.views.get_mut(&repository.root).unwrap();
+                view.file_task = None;
+                match result {
+                    Ok(message) => view.notice = message,
+                    Err(error) => {
+                        view.notice = format!("{}: {error}", repository.name());
+                        if active.as_ref() != Some(&repository.root) {
+                            self.notice = view.notice.clone();
+                        }
+                    }
+                }
+            }
             Reply::Loaded(result) => {
                 match result {
-                    Ok((store, settings)) => {
-                        self.store = Some(Arc::new(store));
-                        self.settings = Arc::new(settings);
+                    Ok(loaded) => {
+                        self.store = Some(Arc::new(loaded.store));
+                        self.settings = Arc::new(loaded.settings);
+                        self.window.set_appearance(&self.settings.appearance);
+                        if let Some(layout) = loaded.layout {
+                            self.window.restore_session_layout(layout, self.session_layout);
+                        }
+                        self.session_layout = self.window.session_layout();
                         self.library_state = LibraryState::Available;
                         self.navigation();
                         self.activate();
+                        if let Some(warning) = loaded.session_warning {
+                            self.notice = warning;
+                        }
+                        else if loaded.migrate_library || loaded.layout != Some(self.session_layout) {
+                            self.library_dirty = loaded.migrate_library;
+                            self.schedule_save();
+                        }
                     }
                     Err(error) => {
                         self.library_state = LibraryState::LoadFailed(error);
@@ -1421,7 +1791,10 @@ impl Desktop {
                 }
                 self.controls();
             }
-            Reply::Saved(revision, result) => {
+            Reply::Saved(revision, saved_library, result) => {
+                if result.is_err() {
+                    self.library_dirty |= saved_library;
+                }
                 if revision != self.settings_revision {
                     self.start_save();
                 }
@@ -1430,6 +1803,7 @@ impl Desktop {
                         Ok(()) => LibraryState::Available,
                         Err(error) => {
                             self.closing = false;
+                            self.close_confirmed = false;
                             LibraryState::SaveFailed(error)
                         }
                     };
@@ -1438,18 +1812,42 @@ impl Desktop {
             }
             Reply::DetailsClosed(result) => {
                 self.details_open = false;
+                self.controls();
                 if let Err(error) = result {
                     self.notice = error;
                 }
+            }
+            Reply::FontChosen(result) => {
+                let Some(DialogTarget::Font(control)) = self.dialog.take() else {
+                    return;
+                };
+                match result {
+                    Ok(Some(font)) => {
+                        let mut appearance = self.settings.appearance.clone();
+                        if control == INTERFACE_FONT {
+                            appearance.interface_font = font;
+                        }
+                        else {
+                            appearance.diff_font = font;
+                        }
+                        self.change_appearance(appearance);
+                    }
+                    Err(error) => self.notice = error,
+                    Ok(None) => {}
+                }
+                self.controls();
             }
             Reply::Answered(result) => {
                 let Some(target) = self.dialog.take() else {
                     return;
                 };
-                match result {
-                    Ok(Some(value)) => self.answered(target, value),
-                    Err(error) => self.notice = error,
-                    Ok(None) => {}
+                match (target, result) {
+                    (DialogTarget::AddFromUrl { workspace, keys }, Ok(Some(PromptAnswer::RemoteCheckout(source)))) => {
+                        self.start_checkout(workspace, keys, source);
+                    }
+                    (target, Ok(Some(PromptAnswer::Text(value)))) => self.answered(target, value),
+                    (_, Err(error)) => self.notice = error,
+                    _ => {}
                 }
                 self.controls();
             }
@@ -1480,7 +1878,7 @@ impl Desktop {
                                 }
                             }
                         }
-                        self.save(settings);
+                        self.save_settings(settings, true);
                         self.update_browser();
                     }
                     Err(error) => {
@@ -1499,44 +1897,102 @@ impl Desktop {
                 self.detect_next_repositories();
                 self.controls();
             }
-            Reply::Scanned(root, result) => {
-                let view = self.views.get_mut(&root).unwrap();
-                view.operation = Operation::Ready;
+            Reply::CheckoutFinished(job, result) => {
+                self.checkouts.retain(|pending| !Arc::ptr_eq(pending, &job));
                 match result {
-                    Ok(snapshot) => view.update(snapshot),
+                    Ok(repository) => {
+                        self.notice = format!("Added {} to {}.", repository.name(), job.workspace);
+                        self.add_repositories_to_workspace(&job.workspace, vec![repository]);
+                    }
                     Err(error) => {
-                        view.error = Some(error);
-                        view.snapshot = None;
-                        view.staged_count = 0;
-                        view.selection.clear();
-                        view.selected_areas.clear();
-                        view.generation += 1;
+                        self.notice = format!("{} failed for {} in {}. {error}", job.source.kind.checkout_label(),
+                            repository_name(&job.source.destination), job.workspace);
                     }
                 }
-                if active.as_ref() == Some(&root) {
-                    self.window
-                        .show_snapshot(view.snapshot.clone(), &view.selection);
+                self.controls();
+            }
+            Reply::Scanned(repository, options, result) => {
+                let is_active = active.as_ref() == Some(&repository.root);
+                let view = self.views.get_mut(&repository.root).unwrap();
+                view.operation = Operation::Ready;
+                if std::mem::take(&mut view.refresh_after_read) {
+                    self.scan(repository);
+                    return;
+                }
+                let folders_changed = result.as_ref().is_ok_and(|refresh| {
+                    !Arc::ptr_eq(&refresh.snapshot.collapsed, &view.collapsed)
+                });
+                if is_active && (options != self.settings.file_list || folders_changed) {
+                    let cached = result.ok().map(|refresh| refresh.snapshot.status.clone());
+                    self.load_files(repository, cached);
+                    return;
+                }
+                match result {
+                    Ok(refresh) => {
+                        view.update(&refresh);
+                        if is_active {
+                            self.window.refresh_snapshot(refresh.snapshot, &view.selection, refresh.previous_rows.as_deref());
+                        }
+                    }
+                    Err(error) => {
+                        let message = format!("Could not refresh {}. {error}", repository.name());
+                        if !is_active {
+                            self.notice = message.clone();
+                        }
+                        view.error = Some(message);
+                    }
+                }
+                if is_active {
                     self.controls();
                     self.update_preview();
                 }
             }
             Reply::History(repository, generation, read, result) => {
                 let browser = &mut self.views.get_mut(&repository.root).unwrap().browser;
-                browser.busy = None;
-                if generation == browser.generation
-                    && browser.wanted(repository.kind).as_ref() == Some(&read)
-                {
-                    browser.accept(result);
+                let wanted = if matches!(read, Read::Log { .. }) {
+                    browser.loading_log = false;
+                    browser.wanted_log(repository.kind)
                 }
-                if active.as_ref() == Some(&repository.root) {
+                else {
+                    browser.busy = None;
+                    browser.wanted_detail()
+                };
+                let mut top_revision = None;
+                let is_active = active.as_ref() == Some(&repository.root);
+                if generation == browser.generation && wanted.as_ref() == Some(&read) {
+                    if !is_active {
+                        if let Err(error) = &result {
+                            self.notice = format!("{} failed for {}. {error}", read.label(), repository.name());
+                        }
+                    }
+                    if is_active && browser.page == Page::History {
+                        if let Ok(ReadResult::Log(_, previous_rows)) = &result {
+                            let top = self.window.top_row(HISTORY_LIST);
+                            top_revision = previous_rows.get(top).copied().flatten();
+                        }
+                    }
+                    browser.accept(&read, result);
+                }
+                if is_active {
                     self.update_browser();
+                    if let Some(top) = top_revision {
+                        self.window.restore_top_row(HISTORY_LIST, top);
+                    }
+                    if matches!(read, Read::Log { .. }) {
+                        self.controls();
+                    }
                 }
             }
-            Reply::Preview(root, generation, change, result) => {
+            Reply::Preview(root, preview) => {
                 let view = self.views.get_mut(&root).unwrap();
                 view.reading_diff = None;
-                if view.generation == generation {
-                    view.cached_diff = Some((change, result));
+                if view.generation == preview.generation && view.selected().next() == Some(&preview.change) {
+                    if active.as_ref() == Some(&root) && view.browser.page == Page::Local {
+                        if let Some(previous) = view.cached_diff.as_ref().filter(|old| old.change == preview.change) {
+                            self.window.refresh_diff(&previous.document, preview.document.clone());
+                        }
+                    }
+                    view.cached_diff = Some(preview);
                 }
                 if active.as_ref() == Some(&root) {
                     self.update_preview();
@@ -1544,7 +2000,13 @@ impl Desktop {
             }
             Reply::Applied(repository, action, result) => {
                 let view = self.views.get_mut(&repository.root).unwrap();
-                view.operation = Operation::Ready;
+                if action == Action::Fetch {
+                    view.fetching = false;
+                    view.refresh_after_read = matches!(view.operation, Operation::Scanning | Operation::Listing);
+                }
+                else {
+                    view.operation = Operation::Ready;
+                }
                 match result {
                     Ok(message) => {
                         view.notice = message;
@@ -1568,7 +2030,13 @@ impl Desktop {
                         }
                     }
                 }
-                if matches!(action, Action::Commit | Action::Fetch) {
+                if matches!(action, Action::Branch(
+                    BranchAction::Switch | BranchAction::Track | BranchAction::Create
+                    | BranchAction::Rename | BranchAction::Delete | BranchAction::Merge
+                )) && matches!(view.browser.scope, HistoryScope::Reference(_)) {
+                    view.browser.scope = HistoryScope::All;
+                }
+                if matches!(action, Action::Commit | Action::Fetch | Action::Update | Action::Branch(_)) {
                     view.browser.reload_history();
                 }
                 let refresh_browser = active.as_ref() == Some(&repository.root);
