@@ -231,7 +231,15 @@ unsafe extern "system" fn main_proc(
                     NM_CUSTOMDRAW => {
                         let draw = &*(data as *const NMLVCUSTOMDRAW);
                         let result = match draw.nmcd.dwDrawStage {
-                            CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
+                            CDDS_PREPAINT => {
+                                let list = header.hwndFrom;
+                                if IsWindowEnabled(list) == 0 {
+                                    // Windows uses the system face color between rows in disabled lists.
+                                    let background = SendMessageW(list, LVM_GETBKCOLOR, 0, 0);
+                                    fill(draw.nmcd.hdc, draw.nmcd.rc, background as u32);
+                                }
+                                CDRF_NOTIFYITEMDRAW
+                            }
                             CDDS_ITEMPREPAINT => {
                                 if let Some(surface) = surface(window) {
                                     draw_row(window, id, draw, &surface.borrow());
