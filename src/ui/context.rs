@@ -189,23 +189,32 @@ impl Desktop {
         }
         let ready = view.ready_for_command() && view.error.is_none();
         if matches!(control, DIFF | SPLIT_OLD | SPLIT_NEW) {
+            if shortcut.is_some() {
+                return;
+            }
+            let (has_selection, plain) = self.window.diff_copy_state(control);
+            let mut entries = vec![
+                (ContextCommand::CopyLines, "Copy\tCtrl+C".to_owned(), has_selection),
+                (ContextCommand::CopyLinesAsDiff, "Copy as Diff\tCtrl+Shift+C".to_owned(), has_selection && !plain),
+                (ContextCommand::SelectAllLines, "Select All\tCtrl+A".to_owned(), true),
+            ];
             let [primary, discard] = view.patch_actions(repository.kind);
-            if shortcut.is_some() || (primary, discard) == (None, None) || self.dialog.is_some() {
-                return;
+            let patch = ((primary, discard) != (None, None) && self.dialog.is_none())
+                .then(|| self.window.patch_context(control, point))
+                .flatten();
+            if let Some((selected_lines, _)) = patch {
+                let scope = if selected_lines { "Selected Lines" } else { "Block" };
+                if let Some(action) = primary {
+                    let verb = if action == Action::Unstage { "Unstage" } else { "Stage" };
+                    entries.push((ContextCommand::PrimaryLines, format!("{verb} {scope}"), true));
+                }
+                if discard.is_some() {
+                    entries.push((ContextCommand::DiscardLines, format!("Discard {scope}…"), true));
+                }
             }
-            let Some((selected_lines, point)) = self.window.patch_context(control, point) else {
-                return;
-            };
-            let scope = if selected_lines { "Selected Lines" } else { "Block" };
-            let mut entries = Vec::new();
-            if let Some(action) = primary {
-                let verb = if action == Action::Unstage { "Unstage" } else { "Stage" };
-                entries.push((ContextCommand::PrimaryLines, format!("{verb} {scope}"), true));
-            }
-            if discard.is_some() {
-                entries.push((ContextCommand::DiscardLines, format!("Discard {scope}…"), true));
-            }
-            self.window.show_context_menu(point, &entries);
+            let anchor = patch.map(|(_, anchor)| anchor).or(point).unwrap_or_else(|| self.window.control_origin(control));
+            self.window.set_diff_menu_control(control);
+            self.window.show_context_menu(anchor, &entries);
             return;
         }
         let (target, point) = if control == REFS {

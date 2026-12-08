@@ -448,6 +448,7 @@ pub(super) fn run(window: Window, library_directory: PathBuf) {
             Event::ToggleReferenceGroup { row, expand } => desktop.window.toggle_reference_group(row, expand),
             Event::RenderDiff => desktop.window.render_diff_batch(),
             Event::DiffPointer => desktop.window.update_patch_buttons(),
+            Event::CopyDiff { control, as_diff } => desktop.copy_diff(control, as_diff),
             Event::ReturnedToApp => desktop.refresh_on_return(),
             Event::Selection(id) => desktop.selection_changed(id),
             Event::ToggleFolder(files, group, folder) => {
@@ -1074,6 +1075,25 @@ impl Desktop {
         self.load_files(repository, None);
     }
 
+    fn copy_diff(&mut self, control: i32, as_diff: bool) {
+        let Some(repository) = self.active() else {
+            return;
+        };
+        let Some(text) = self.window.diff_copy_text(control, as_diff) else {
+            return;
+        };
+        let view = self.views.get_mut(&repository.root).unwrap();
+        if view.file_task.is_some() {
+            return;
+        }
+        view.file_task = Some("Copying to clipboard");
+        let owner = self.window.clipboard_owner();
+        self.background(move || {
+            Reply::FileTool(repository, platform::copy_text(owner, &text).map(|()| "Copied to clipboard.".into()))
+        });
+        self.controls();
+    }
+
     fn refresh_on_return(&mut self) {
         const RECENT_SCAN: Duration = Duration::from_secs(2);
         let Some(repository) = self.active() else {
@@ -1342,6 +1362,13 @@ impl Desktop {
                 ContextCommand::from_id(id),
                 Some(ContextCommand::PrimaryLines | ContextCommand::DiscardLines)
             ) => self.apply_lines(id == ContextCommand::DiscardLines as i32),
+            id if matches!(
+                ContextCommand::from_id(id),
+                Some(ContextCommand::CopyLines | ContextCommand::CopyLinesAsDiff)
+            ) => self.copy_diff(self.window.diff_menu_control(), id == ContextCommand::CopyLinesAsDiff as i32),
+            id if ContextCommand::from_id(id) == Some(ContextCommand::SelectAllLines) => {
+                self.window.select_all_diff(self.window.diff_menu_control());
+            }
             id if ContextCommand::from_id(id).is_some() => {
                 if let Some(selection) = self.context.take() {
                     self.context_command(selection, ContextCommand::from_id(id).unwrap());

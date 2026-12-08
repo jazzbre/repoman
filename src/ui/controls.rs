@@ -97,6 +97,7 @@ pub enum ContextCommand {
     Switch, Track, Create, Merge, Pull, Push, Rename, Delete, CopyBranch,
     // These ids are also the windows.rc ids of the floating diff buttons.
     PrimaryLines, DiscardLines,
+    CopyLines, CopyLinesAsDiff, SelectAllLines,
 }
 
 impl ContextCommand {
@@ -108,13 +109,15 @@ impl ContextCommand {
             Prepare | Unstage | Restore | Create | Merge | PrimaryLines => 2,
             Ignore | Rename | Delete | DiscardLines => 3,
             CopyPath | CopyFullPath | CopyBranch => 4,
+            CopyLines | CopyLinesAsDiff | SelectAllLines => 5,
         }
     }
 
     pub fn from_id(id: i32) -> Option<Self> {
         use ContextCommand::*;
         [Open, Reveal, History, Prepare, Unstage, Ignore, Restore, CopyPath, CopyFullPath,
-            Switch, Track, Create, Merge, Pull, Push, Rename, Delete, CopyBranch, PrimaryLines, DiscardLines]
+            Switch, Track, Create, Merge, Pull, Push, Rename, Delete, CopyBranch, PrimaryLines, DiscardLines,
+            CopyLines, CopyLinesAsDiff, SelectAllLines]
             .into_iter().find(|command| *command as i32 == id)
     }
 }
@@ -155,6 +158,7 @@ pub enum Event {
     Wake,
     RenderDiff,
     DiffPointer,
+    CopyDiff { control: i32, as_diff: bool },
     ReturnedToApp,
     ToggleReferenceGroup { row: usize, expand: Option<bool> },
 }

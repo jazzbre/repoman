@@ -142,6 +142,7 @@ impl Window {
     pub fn show_context_menu(&self, point: (i32, i32), entries: &[(ContextCommand, String, bool)]) {
         unsafe {
             let menu = self.context_menu;
+            EndMenu();
             while GetMenuItemCount(menu) > 0 {
                 DeleteMenu(menu, 0, MF_BYPOSITION);
             }
@@ -166,27 +167,24 @@ impl Window {
                     wide(&label.replace('&', "&&")).as_ptr(),
                 );
             }
-            {
+            // Menu calls can send WM_MEASUREITEM back to main_proc, which borrows the surface.
+            let (chrome, font, mut menu_items) = {
                 let mut surface = self.surface.borrow_mut();
-                SetMenuInfo(
-                    menu,
-                    &MENUINFO {
-                        cbSize: size_of::<MENUINFO>() as u32,
-                        fMask: MIM_STYLE | MIM_BACKGROUND,
-                        dwStyle: MNS_MODELESS,
-                        hbrBack: surface.chrome,
-                        ..zeroed()
-                    },
-                );
-                surface.menu_items.retain(|entry| entry.menu != menu);
-                append_menu_items(
-                    self.handle,
-                    surface.fonts.normal,
-                    menu,
-                    false,
-                    &mut surface.menu_items,
-                );
-            }
+                (surface.chrome, surface.fonts.normal, std::mem::take(&mut surface.menu_items))
+            };
+            SetMenuInfo(
+                menu,
+                &MENUINFO {
+                    cbSize: size_of::<MENUINFO>() as u32,
+                    fMask: MIM_STYLE | MIM_BACKGROUND,
+                    dwStyle: MNS_MODELESS,
+                    hbrBack: chrome,
+                    ..zeroed()
+                },
+            );
+            menu_items.retain(|entry| entry.menu != menu);
+            append_menu_items(self.handle, font, menu, false, &mut menu_items);
+            self.surface.borrow_mut().menu_items = menu_items;
             TrackPopupMenuEx(
                 menu,
                 TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON,

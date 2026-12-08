@@ -21,6 +21,7 @@ mod splash;
 #[path = "patch.rs"]
 mod patch;
 mod filter_box;
+mod diff_copy;
 #[path = "workspace.rs"]
 mod workspace;
 use super::controls::*;
@@ -397,7 +398,14 @@ pub struct FormattedDiff {
     chunks: Vec<Vec<u8>>,
     split: SplitDiff,
     hunks: Option<Hunks>,
+    text: String,
+    first_displayed_line: usize,
+    numbered: bool,
+    plain: bool,
 }
+
+const NUMBER_GUTTER: usize = 13;
+const HUNK_GUTTER: usize = 14;
 
 fn font_table(appearance: &Appearance) -> String {
     let family = |font: &FontChoice| workspace::rtf_text(&font.family).replace(';', r"\u59?");
@@ -456,7 +464,7 @@ impl FormattedDiff {
             if has_hunks {
                 if let Some(header) = line.strip_prefix("@@ ") {
                     numbers = Some(crate::ui::diff::hunk_start(header));
-                    rtf.push_str(r"\highlight0\cf7               ");
+                    let _ = write!(rtf, "\\highlight0\\cf7 {:1$}", "", HUNK_GUTTER);
                 }
                 else if let Some((old, new)) = &mut numbers {
                     rtf.push_str(r"\highlight0\cf7 ");
@@ -476,7 +484,9 @@ impl FormattedDiff {
                             *old += 1;
                             *new += 1;
                         }
-                        _ => rtf.push_str("             "),
+                        _ => {
+                        let _ = write!(rtf, "{:1$}", "", NUMBER_GUTTER);
+                    }
                     }
                 }
                 else {
@@ -525,7 +535,26 @@ impl FormattedDiff {
                 SplitDiff::parse(text)
             },
             hunks: (kind == DocumentKind::WorkingPatch).then(|| Hunks::parse(text)).flatten(),
+            text: text.to_owned(),
+            first_displayed_line: if has_hunks {
+                text.lines().position(|line| line.starts_with("@@ ")).unwrap_or(0)
+            }
+            else {
+                0
+            },
+            numbered: has_hunks,
+            plain: kind == DocumentKind::File
+                || !text.lines().any(|line| line.starts_with("@@") || line.starts_with("+++ ")),
         }
+    }
+
+    fn content_column(&self, line_index: usize) -> usize {
+        let gutter = match self.text.lines().nth(line_index) {
+            Some(line) if self.numbered && line.starts_with("@@ ") => HUNK_GUTTER,
+            _ if self.numbered => NUMBER_GUTTER,
+            _ => 0,
+        };
+        gutter + usize::from(!self.plain && crate::ui::diff::is_marked_line(&self.text, line_index))
     }
 
     pub fn partial_patch(&self, lines: std::ops::Range<usize>, reverse: bool) -> Option<String> {
@@ -553,6 +582,7 @@ pub struct Window {
     displayed_diff: Option<Arc<FormattedDiff>>,
     patch_actions: Cell<[Option<Action>; 2]>,
     patch_target: Cell<Option<(usize, usize)>>,
+    diff_menu_control: Cell<i32>,
     next_diff_chunk: usize,
     restore_diff_position: Option<TextPosition>,
 }
@@ -623,6 +653,7 @@ impl Window {
                 displayed_diff: None,
                 patch_actions: Cell::new([None; 2]),
                 patch_target: Cell::new(None),
+                diff_menu_control: Cell::new(DIFF),
                 next_diff_chunk: 0,
                 restore_diff_position: None,
             };
@@ -1197,7 +1228,18 @@ impl Window {
                 }
                 if message.message == WM_KEYDOWN {
                     let control = GetKeyState(VK_CONTROL as i32) < 0;
+                    let diff_focus = [DIFF, SPLIT_OLD, SPLIT_NEW].into_iter().find(|id| self.control(*id) == GetFocus());
                     match message.wParam as u16 {
+                        0x43 if control && diff_focus.is_some() => {
+                            return Some(Event::CopyDiff {
+                                control: diff_focus.unwrap(),
+                                as_diff: GetKeyState(VK_SHIFT as i32) < 0,
+                            });
+                        }
+                        0x41 if control && matches!(diff_focus, Some(SPLIT_OLD | SPLIT_NEW)) => {
+                            self.select_all_diff(diff_focus.unwrap());
+                            continue;
+                        }
                         0x43 if control && [self.control(CHANGES), self.control(STAGED), self.control(REFS)].contains(&GetFocus()) => {
                             let id = GetDlgCtrlID(GetFocus());
                             let shortcut = if id == REFS {

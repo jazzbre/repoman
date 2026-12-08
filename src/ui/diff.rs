@@ -1,6 +1,51 @@
 use std::fmt::Write;
 use std::ops::Range;
 
+pub fn copy_lines(text: &str, lines: Range<usize>, strip_markers: bool) -> String {
+    let mut in_hunk = false;
+    let mut copied = Vec::new();
+    for (index, line) in text.lines().enumerate().take(lines.end) {
+        let content = if strip_markers {
+            code_content(line, &mut in_hunk)
+        }
+        else {
+            Some(line)
+        };
+        if index >= lines.start {
+            copied.extend(content);
+        }
+    }
+    copied.join("\r\n")
+}
+
+pub fn is_marked_line(text: &str, line_index: usize) -> bool {
+    let mut in_hunk = false;
+    text.lines()
+        .take(line_index + 1)
+        .map(|line| !line.is_empty() && code_content(line, &mut in_hunk).is_some())
+        .last()
+        .unwrap_or(false)
+}
+
+fn code_content<'a>(line: &'a str, in_hunk: &mut bool) -> Option<&'a str> {
+    if line.starts_with("@@") {
+        *in_hunk = true;
+        return None;
+    }
+    if line.starts_with("diff ") || line.starts_with("Index: ") {
+        *in_hunk = false;
+        return None;
+    }
+    if !*in_hunk && (line.starts_with("+++ ") || line.starts_with("--- ")) {
+        return None;
+    }
+    match line.as_bytes().first() {
+        Some(b'+' | b'-' | b' ') => Some(&line[1..]),
+        None if *in_hunk => Some(line),
+        _ => None,
+    }
+}
+
 pub fn hunk_start(header: &str) -> (usize, usize) {
     let mut ranges = header.split_whitespace();
     let mut next = || {

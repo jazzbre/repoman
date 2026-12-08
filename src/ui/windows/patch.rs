@@ -108,7 +108,7 @@ impl Window {
         }
     }
 
-    fn diff_selection(&self, control: i32) -> Option<Range<usize>> {
+    pub(super) fn diff_selection(&self, control: i32) -> Option<Range<usize>> {
         if control == DIFF {
             let mut selection = [0i32; 2];
             self.send(DIFF, EM_EXGETSEL, 0, selection.as_mut_ptr() as isize);
