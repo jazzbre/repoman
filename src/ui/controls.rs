@@ -116,6 +116,7 @@ pub enum ContextCommand {
     UseMine, UseTheirs, MarkResolved, KeepFile, DeleteFile, MergeTool,
     // TakeOurs, TakeTheirs and TakeBoth are also the windows.rc ids of the floating conflict buttons.
     TakeOurs, TakeTheirs, TakeBoth, TakeBothTheirsFirst,
+    SavePatch, CopyPatch, ApplyPatch,
 }
 
 impl ContextCommand {
@@ -131,6 +132,7 @@ impl ContextCommand {
             UseMine | UseTheirs | MergeTool => 6,
             MarkResolved | KeepFile | DeleteFile => 7,
             TakeOurs | TakeTheirs | TakeBoth | TakeBothTheirsFirst => 8,
+            SavePatch | CopyPatch | ApplyPatch => 9,
         }
     }
 
@@ -139,7 +141,7 @@ impl ContextCommand {
         [Open, Reveal, History, Prepare, Unstage, Ignore, Restore, CopyPath, CopyFullPath,
             Switch, Track, Create, Merge, Pull, Push, Rename, Delete, CopyBranch, PrimaryLines, DiscardLines,
             CopyLines, CopyLinesAsDiff, SelectAllLines, UseMine, UseTheirs, MarkResolved, KeepFile, DeleteFile, MergeTool,
-            TakeOurs, TakeTheirs, TakeBoth, TakeBothTheirsFirst]
+            TakeOurs, TakeTheirs, TakeBoth, TakeBothTheirsFirst, SavePatch, CopyPatch, ApplyPatch]
             .into_iter().find(|command| *command as i32 == id)
     }
 }
@@ -159,6 +161,8 @@ pub enum Prompt {
         initial: String,
     },
     Folder,
+    SavePatch { name: String },
+    OpenPatch,
     Confirm(String),
     Details(String),
     Pull(PullForm),
@@ -186,6 +190,7 @@ pub enum Event {
     Selection(i32),
     ToggleFolder(std::sync::Arc<super::working_files::WorkingFiles>, usize, String),
     FoldersDropped(Vec<std::path::PathBuf>),
+    PatchDropped(std::path::PathBuf),
     Resize,
     SessionLayoutChanged,
     Close,

@@ -41,6 +41,7 @@ enum Reply {
     Trusted(Repository, String, Outcome<()>),
     FileTool(Repository, Outcome<String>),
     SwitchBlocked(ContextRequest, String, String),
+    PatchRead(Repository, PathBuf, Outcome<(Vec<u8>, Vec<String>)>),
 }
 
 enum LibraryState {
@@ -84,7 +85,7 @@ impl KeyScope {
 struct PatchRequest {
     repository: Repository,
     action: Action,
-    patch: String,
+    patch: Vec<u8>,
 }
 
 enum DialogTarget {
@@ -92,6 +93,7 @@ enum DialogTarget {
     Context(ContextRequest),
     StashAndRetry(ContextRequest, String),
     Patch(PatchRequest),
+    ChoosePatch(Repository),
     TrustFolder(Repository, Arc<UntrustedFolder>),
     Pull { repository: Repository, keys: Vec<PathBuf>, current: String },
     Sequence(Repository, i32),
@@ -499,6 +501,13 @@ pub(super) fn run(window: Window, library_directory: PathBuf) {
                             collapsed.insert(folder);
                         }
                         desktop.rebuild_files(repository);
+                    }
+                }
+            }
+            Event::PatchDropped(path) => {
+                if let Some(repository) = desktop.active() {
+                    if desktop.dialog.is_none() && desktop.views[&repository.root].browser.page == Page::Local {
+                        desktop.read_patch(repository, path);
                     }
                 }
             }
@@ -1074,6 +1083,7 @@ impl Desktop {
                 DialogTarget::StashAndRetry(..) => "Choosing whether to stash local changes",
                 DialogTarget::Font(_) => "Choosing a font",
                 DialogTarget::OpenRepository(_) => "Choosing a repository folder",
+                DialogTarget::ChoosePatch(_) => "Choosing a patch file",
                 DialogTarget::AddFromUrl { .. } => "Choosing a repository to download",
                 DialogTarget::Pull { .. } => "Choosing what to pull",
                 DialogTarget::Keys(_) => "Editing SSH keys",
@@ -1909,6 +1919,10 @@ impl Desktop {
                 self.run_patch(request);
                 return;
             }
+            DialogTarget::ChoosePatch(repository) => {
+                self.read_patch(repository, PathBuf::from(value.trim()));
+                return;
+            }
             DialogTarget::Sequence(repository, id) => {
                 if self.active().as_ref() == Some(&repository) {
                     self.apply(id);
@@ -2125,7 +2139,7 @@ impl Desktop {
         let Some(patch) = document.partial_patch(lines, action != Action::Stage) else {
             return;
         };
-        let request = PatchRequest { repository, action, patch };
+        let request = PatchRequest { repository, action, patch: patch.into_bytes() };
         if discard {
             self.prompt(
                 DialogTarget::Patch(request),
@@ -2139,9 +2153,13 @@ impl Desktop {
 
     fn run_patch(&mut self, request: PatchRequest) {
         let PatchRequest { repository, action, patch } = request;
-        let Some(view) = self.views.get_mut(&repository.root).filter(|view| view.ready_for_command()) else {
+        let Some(view) = self.views.get_mut(&repository.root) else {
             return;
         };
+        if !view.ready_for_command() || view.error.is_some() {
+            self.notice = format!("{} is busy. Try again when it is ready.", repository.name());
+            return;
+        }
         view.operation = Operation::Writing(action);
         let keys = self.settings.effective_keys(&repository.root).to_owned();
         let temporary_directory = self.store.as_ref().unwrap().temporary_directory();
@@ -2150,6 +2168,56 @@ impl Desktop {
             Reply::Applied(repository, action, result)
         });
         self.controls();
+    }
+
+    fn read_patch(&mut self, repository: Repository, path: PathBuf) {
+        let Some(view) = self.views.get_mut(&repository.root) else {
+            return;
+        };
+        if view.file_task.is_some() {
+            return;
+        }
+        view.file_task = Some("Reading patch");
+        self.background(move || {
+            let result = std::fs::read(&path)
+                .map_err(|error| format!("Could not read {}. {error}", path.display()))
+                .and_then(|patch| {
+                    let paths = crate::vcs::patch_paths(&patch);
+                    if paths.is_empty() {
+                        return Err(format!("{} does not contain a patch.", path.display()));
+                    }
+                    Ok((patch, paths))
+                });
+            Reply::PatchRead(repository, path, result)
+        });
+        self.controls();
+    }
+
+    fn confirm_patch(&mut self, repository: Repository, path: PathBuf, result: Outcome<(Vec<u8>, Vec<String>)>) {
+        const LISTED_PATHS: usize = 15;
+        let Some(view) = self.views.get_mut(&repository.root) else {
+            return;
+        };
+        view.file_task = None;
+        let (patch, paths) = match result {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                view.notice = error;
+                return;
+            }
+        };
+        let file_name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+        let count = if paths.len() == 1 { String::new() } else { format!(" {} files", paths.len()) };
+        let mut question = format!("Apply {file_name} to {}?\n\nIt changes{count}:\n", repository.name());
+        for path in paths.iter().take(LISTED_PATHS) {
+            question.push_str(path);
+            question.push('\n');
+        }
+        if paths.len() > LISTED_PATHS {
+            question.push_str(&format!("…and {} more\n", paths.len() - LISTED_PATHS));
+        }
+        let request = PatchRequest { repository, action: Action::ApplyPatch, patch };
+        self.prompt(DialogTarget::Patch(request), Prompt::Confirm(question));
     }
 
     fn accept(&mut self, reply: Reply) {
@@ -2177,6 +2245,10 @@ impl Desktop {
                 self.controls();
             }
             Reply::SwitchBlocked(request, value, error) => self.switch_blocked(request, value, error),
+            Reply::PatchRead(repository, path, result) => {
+                self.confirm_patch(repository, path, result);
+                self.controls();
+            }
             Reply::FileTool(repository, result) => {
                 let view = self.views.get_mut(&repository.root).unwrap();
                 let rescan = matches!(view.file_task, Some(MERGE_TOOL_TASK | RESOLVE_BLOCK_TASK));

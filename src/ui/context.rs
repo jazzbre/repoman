@@ -1,7 +1,7 @@
 use super::*;
 use crate::vcs::branches::{self, BranchAction, BranchOptions};
 use crate::vcs::history::Reference;
-use crate::vcs::Resolution;
+use crate::vcs::{can_save_as_patch, Change, PatchSource, Resolution};
 
 #[derive(Clone)]
 enum Target {
@@ -14,6 +14,10 @@ enum Target {
         branch: Reference,
         current: Option<String>,
     },
+    Revision {
+        id: String,
+    },
+    FileList,
 }
 
 #[derive(Clone)]
@@ -50,7 +54,7 @@ impl ContextSelection {
     pub(super) fn update_menu(&self, window: &Window, view: &RepositoryView, dialog_open: bool) {
         let current = match &self.target {
             Target::Files { files, .. } => window.shows_files(files),
-            Target::Branch { .. } => true,
+            Target::Branch { .. } | Target::Revision { .. } | Target::FileList => true,
         };
         let browsing = current && !dialog_open && view.operation.allows_browsing();
         let ready = browsing && view.ready_for_command() && view.error.is_none();
@@ -61,6 +65,9 @@ impl ContextSelection {
         use ContextCommand::*;
         if let Some(action) = command.branch_action() {
             return Some(Action::Branch(action));
+        }
+        if command == ApplyPatch {
+            return Some(Action::ApplyPatch);
         }
         let Target::Files { areas, .. } = &self.target else {
             return None;
@@ -120,6 +127,11 @@ impl ContextSelection {
                 }
                 add(CopyBranch, "Copy Branch Name\tCtrl+C".into());
             }
+            Target::Revision { .. } => {
+                add(SavePatch, "Save as Patch…".into());
+                add(CopyPatch, "Copy as Patch".into());
+            }
+            Target::FileList => add(ApplyPatch, "Apply Patch…".into()),
             Target::Files {
                 files,
                 indices,
@@ -189,6 +201,11 @@ impl ContextSelection {
                 }
                 add(CopyPath, "Copy Path\tCtrl+C".into());
                 add(CopyFullPath, "Copy Full Path\tCtrl+Shift+C".into());
+                if areas.iter().all(|&area| can_save_as_patch(self.repository.kind, area)) {
+                    add(SavePatch, "Save as Patch…".into());
+                    add(CopyPatch, "Copy as Patch".into());
+                }
+                add(ApplyPatch, "Apply Patch…".into());
             }
         }
         entries
@@ -259,6 +276,22 @@ impl Desktop {
             let current = log.current_branch().map(|branch| branch.target.clone());
             (Target::Branch { branch, current }, point)
         }
+        else if control == HISTORY_LIST {
+            if view.browser.page != Page::History {
+                return;
+            }
+            let Some(log) = view.browser.log.clone() else {
+                return;
+            };
+            let Some((row, point)) = self.window.context_revision(point) else {
+                return;
+            };
+            let Some(revision) = log.revisions.get(row) else {
+                return;
+            };
+            self.selection_changed(HISTORY_LIST);
+            (Target::Revision { id: revision.id.clone() }, point)
+        }
         else {
             let Some(files) = view
                 .snapshot
@@ -271,24 +304,26 @@ impl Desktop {
                 return;
             }
             let files = files.clone();
-            let Some((selection_changed, point)) = self.window.context_files(control, point) else {
-                return;
-            };
-            if selection_changed {
-                self.sync_selection();
+            match self.window.context_files(control, point) {
+                Some((selection_changed, point)) => {
+                    if selection_changed {
+                        self.sync_selection();
+                    }
+                    let view = &self.views[&repository.root];
+                    if view.selection.is_empty() {
+                        return;
+                    }
+                    (
+                        Target::Files {
+                            files,
+                            indices: view.selection.clone(),
+                            areas: view.selected_areas.clone(),
+                        },
+                        point,
+                    )
+                }
+                None => (Target::FileList, point.unwrap_or_else(|| self.window.control_origin(control))),
             }
-            let view = &self.views[&repository.root];
-            if view.selection.is_empty() {
-                return;
-            }
-            (
-                Target::Files {
-                    files,
-                    indices: view.selection.clone(),
-                    areas: view.selected_areas.clone(),
-                },
-                point,
-            )
         };
         let selection = ContextSelection {
             keys: self.settings.effective_keys(&repository.root).to_owned(),
@@ -357,7 +392,12 @@ impl Desktop {
             }
             return;
         }
+        if command == ApplyPatch {
+            self.prompt(DialogTarget::ChoosePatch(selection.repository), Prompt::OpenPatch);
+            return;
+        }
         let prompt = match &selection.target {
+            _ if command == SavePatch => Some(Prompt::SavePatch { name: selection.patch_name() }),
             Target::Branch { branch, current } => {
                 let name = &branch.name;
                 let repo = selection.repository.name();
@@ -474,6 +514,7 @@ impl Desktop {
                         value.trim(),
                         options,
                     ),
+                    Target::Revision { .. } | Target::FileList => Err("Unsupported repository operation.".into()),
                     Target::Files { files, indices, .. } => {
                         let changes: Vec<_> = indices
                             .iter()
@@ -514,12 +555,35 @@ impl Desktop {
                 Open => "Opening file",
                 Reveal => "Locating file in Explorer",
                 MergeTool => MERGE_TOOL_TASK,
+                SavePatch => "Saving patch",
                 _ => "Copying to clipboard",
             });
             let owner = self.window.clipboard_owner();
+            let patch_file = PathBuf::from(value.trim());
             self.background(move || {
                 let result = match target {
+                    _ if matches!(command, SavePatch | CopyPatch) => {
+                        let changes: Vec<Change> = match &target {
+                            Target::Files { files, indices, .. } => {
+                                indices.iter().map(|&index| files.status.changes[index].clone()).collect()
+                            }
+                            _ => Vec::new(),
+                        };
+                        let source = match &target {
+                            Target::Revision { id } => PatchSource::Revision(id),
+                            _ => PatchSource::Changes(&changes),
+                        };
+                        repository.kind.provider().create_patch(&repository, &keys, source).and_then(|patch| {
+                            if command == SavePatch {
+                                std::fs::write(&patch_file, patch).map_err(|error| error.to_string())
+                            }
+                            else {
+                                platform::copy_text(owner, &String::from_utf8_lossy(&patch))
+                            }
+                        })
+                    }
                     Target::Branch { branch, .. } => platform::copy_text(owner, &branch.name),
+                    Target::Revision { .. } | Target::FileList => Ok(()),
                     Target::Files { files, indices, .. } => {
                         if command == MergeTool {
                             crate::vcs::open_merge_tool(&repository, &keys, &files.status.changes[indices[0]].path)
@@ -550,6 +614,8 @@ impl Desktop {
                     repository,
                     result.map(|()| match command {
                         MergeTool => "Merge tool closed.".into(),
+                        SavePatch => format!("Saved the patch to {}.", patch_file.display()),
+                        CopyPatch => "Copied the patch to the clipboard.".into(),
                         Open => "Opened file.".into(),
                         Reveal => "Located file in Explorer.".into(),
                         _ => "Copied to clipboard.".into(),
@@ -558,6 +624,21 @@ impl Desktop {
             });
         }
         self.controls();
+    }
+}
+
+impl ContextSelection {
+    fn patch_name(&self) -> String {
+        let repository = self.repository.name();
+        let subject = match &self.target {
+            Target::Revision { id } => id.chars().take(10).collect(),
+            Target::Files { files, indices, .. } if indices.len() == 1 => {
+                let path = Path::new(&files.status.changes[indices[0]].path);
+                path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+            }
+            _ => "changes".to_owned(),
+        };
+        format!("{repository}-{subject}.patch")
     }
 }
 

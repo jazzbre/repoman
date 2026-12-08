@@ -251,20 +251,78 @@ impl Provider for Git {
         repository: &Repository,
         keys: &[PathBuf],
         action: Action,
-        patch: &str,
+        patch: &[u8],
         _temporary_directory: &Path,
     ) -> Outcome<String> {
+        let run_apply = |arguments: &[&str]| {
+            client(&repository.root, keys)
+                .args(&["apply"])
+                .args(arguments)
+                .args(&["--whitespace=nowarn", "-"])
+                .with_input(patch)
+        };
         let (arguments, message): (&[&str], &str) = match action {
-            Action::Stage => (&["apply", "--cached"], "Staged the selected changes."),
-            Action::Unstage => (&["apply", "--cached", "--reverse"], "Unstaged the selected changes."),
-            Action::Discard => (&["apply", "--reverse"], "Discarded the selected changes."),
+            Action::Stage => (&["--cached"], "Staged the selected changes."),
+            Action::Unstage => (&["--cached", "--reverse"], "Unstaged the selected changes."),
+            Action::Discard => (&["--reverse"], "Discarded the selected changes."),
+            Action::ApplyPatch => {
+                let Err(direct_error) = run_apply(&[]) else {
+                    return Ok("Applied the patch.".into());
+                };
+                return match run_apply(&["--3way"]) {
+                    Ok(_) => Ok("Applied the patch with a 3-way merge. The merged files are staged.".into()),
+                    Err(error) if error.contains("with conflicts") => {
+                        Ok("Applied the patch with conflicts. Resolve them in the file list.".into())
+                    }
+                    Err(error) if error.contains("does not match index") => Err(format!(
+                        "The patch does not apply cleanly, and unstaged changes in the same files block a 3-way merge. Stage or stash them first.\n{direct_error}"
+                    )),
+                    Err(_) => Err(direct_error),
+                };
+            }
             _ => return Err("Unsupported Git operation.".into()),
         };
-        client(&repository.root, keys)
-            .args(arguments)
-            .args(&["--whitespace=nowarn", "-"])
-            .with_input(patch.as_bytes())?;
+        run_apply(arguments)?;
         Ok(message.into())
+    }
+
+    fn create_patch(&self, repository: &Repository, keys: &[PathBuf], source: PatchSource) -> Outcome<Vec<u8>> {
+        const DIFF: [&str; 5] = ["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv"];
+        let changes = match source {
+            PatchSource::Revision(revision) => {
+                let patch = client(&repository.root, keys)
+                    .args(&["format-patch", "-1", "--stdout", "--binary", "--no-color", revision])
+                    .output()?;
+                if patch.is_empty() {
+                    return Err("Merge commits cannot be saved as a patch.".into());
+                }
+                return Ok(patch);
+            }
+            PatchSource::Changes(changes) => changes,
+        };
+        let mut patch = Vec::new();
+        for (area, cached) in [(Area::Staged, &["--cached"][..]), (Area::Working, &[][..])] {
+            let paths: Vec<&str> = changes
+                .iter()
+                .filter(|change| change.area == area)
+                .flat_map(|change| std::iter::once(change.path.as_str()).chain(change.previous_path.as_deref()))
+                .collect();
+            if !paths.is_empty() {
+                patch.extend(client(&repository.root, keys).args(&DIFF).args(cached).args(&["--"]).args(&paths).output()?);
+            }
+        }
+        for change in changes.iter().filter(|change| change.area == Area::Untracked) {
+            patch.extend(
+                client(&repository.root, keys)
+                    .args(&DIFF)
+                    .args(&["--no-index", "--", "/dev/null", &change.path])
+                    .diff_output()?,
+            );
+        }
+        if patch.is_empty() {
+            return Err("There are no changes to put in a patch.".into());
+        }
+        Ok(patch)
     }
 }
 

@@ -111,6 +111,36 @@ impl Window {
         }
     }
 
+    pub fn context_revision(&self, point: Option<(i32, i32)>) -> Option<(usize, (i32, i32))> {
+        unsafe {
+            let row = if let Some(point) = point {
+                let mut hit = LVHITTESTINFO {
+                    pt: self.client_point(HISTORY_LIST, point),
+                    ..zeroed()
+                };
+                self.send(HISTORY_LIST, LVM_HITTEST, 0, &mut hit as *mut _ as isize)
+            }
+            else {
+                self.send(HISTORY_LIST, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize)
+            };
+            let row = usize::try_from(row).ok()?;
+            if self.send(HISTORY_LIST, LVM_GETITEMSTATE, row, LVIS_SELECTED as isize) == 0 {
+                let mut state: LVITEMW = zeroed();
+                state.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+                self.send(HISTORY_LIST, LVM_SETITEMSTATE, usize::MAX, &state as *const _ as isize);
+                state.state = state.stateMask;
+                self.send(HISTORY_LIST, LVM_SETITEMSTATE, row, &state as *const _ as isize);
+            }
+            SetFocus(self.control(HISTORY_LIST));
+            let anchor = point.unwrap_or_else(|| {
+                let mut bounds: RECT = zeroed();
+                self.send(HISTORY_LIST, LVM_GETITEMRECT, row, &mut bounds as *mut _ as isize);
+                self.row_anchor(HISTORY_LIST, bounds)
+            });
+            Some((row, anchor))
+        }
+    }
+
     pub fn context_branch(&self, point: Option<(i32, i32)>) -> Option<(Reference, (i32, i32))> {
         unsafe {
             let row = if let Some(point) = point {

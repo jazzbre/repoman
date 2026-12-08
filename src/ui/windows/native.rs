@@ -119,7 +119,7 @@ unsafe extern "system" fn main_proc(
     match message {
         WM_CONTEXTMENU => {
             let control = GetDlgCtrlID(parameter as HWND);
-            if matches!(control, CHANGES | STAGED | REFS | DIFF | SPLIT_OLD | SPLIT_NEW) {
+            if matches!(control, CHANGES | STAGED | REFS | HISTORY_LIST | DIFF | SPLIT_OLD | SPLIT_NEW) {
                 let point = (data != -1).then_some((data as i16 as i32, (data >> 16) as i16 as i32));
                 queue(window, Event::Context { control, point, shortcut: None });
                 return 1;
@@ -1694,6 +1694,37 @@ unsafe extern "system" fn editor_proc(
     }
 }
 
+unsafe fn choose_patch_file(save_name: Option<&str>) -> Option<String> {
+    let mut path = vec![0u16; 32768];
+    if let Some(name) = save_name {
+        let name: String = name.chars().map(|character| if r#"\/:*?"<>|"#.contains(character) { '_' } else { character }).collect();
+        let name = wide(&name);
+        path[..name.len()].copy_from_slice(&name);
+    }
+    let mut options: OPENFILENAMEW = zeroed();
+    options.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+    options.lpstrFile = path.as_mut_ptr();
+    options.nMaxFile = path.len() as u32;
+    options.lpstrFilter = w!("Patch files (*.patch, *.diff)\0*.patch;*.diff\0All files (*.*)\0*.*\0");
+    options.lpstrDefExt = w!("patch");
+    options.Flags = OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_PATHMUSTEXIST;
+    let chosen = if save_name.is_some() {
+        options.lpstrTitle = w!("Save as patch");
+        options.Flags |= OFN_OVERWRITEPROMPT;
+        GetSaveFileNameW(&mut options)
+    }
+    else {
+        options.lpstrTitle = w!("Apply patch");
+        options.Flags |= OFN_FILEMUSTEXIST;
+        GetOpenFileNameW(&mut options)
+    };
+    if chosen == 0 {
+        return None;
+    }
+    let end = path.iter().position(|&unit| unit == 0).unwrap_or(path.len());
+    Some(String::from_utf16_lossy(&path[..end]))
+}
+
 pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Option<PromptAnswer>, String> {
     set_drawing_appearance(&appearance);
     let result = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
@@ -1716,6 +1747,8 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
             };
             Ok(yes.then(|| PromptAnswer::Text(String::new())))
         }
+        Prompt::SavePatch { name } => Ok(unsafe { choose_patch_file(Some(&name)) }.map(PromptAnswer::Text)),
+        Prompt::OpenPatch => Ok(unsafe { choose_patch_file(None) }.map(PromptAnswer::Text)),
         Prompt::Details(text) => {
             unsafe {
                 dialog::message_box(

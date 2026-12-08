@@ -142,8 +142,16 @@ impl Client {
     }
 
     pub fn output(&mut self) -> Outcome<Vec<u8>> {
+        self.output_accepting(&[0])
+    }
+
+    pub fn diff_output(&mut self) -> Outcome<Vec<u8>> {
+        self.output_accepting(&[0, 1])
+    }
+
+    fn output_accepting(&mut self, exit_codes: &[i32]) -> Outcome<Vec<u8>> {
         let output = self.command.output().map_err(|error| self.launch_error(error))?;
-        if !output.status.success() {
+        if !output.status.code().is_some_and(|code| exit_codes.contains(&code)) {
             return Err(self.failure(&output));
         }
         Ok(output.stdout)

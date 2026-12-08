@@ -209,20 +209,30 @@ impl Provider for Subversion {
         repository: &Repository,
         keys: &[PathBuf],
         action: Action,
-        patch: &str,
+        patch: &[u8],
         temporary_directory: &Path,
     ) -> Outcome<String> {
-        if action != Action::Revert {
-            return Err("Unsupported SVN operation.".into());
-        }
+        let (arguments, blocked_message, message): (&[&str], &str, &str) = match action {
+            Action::Revert => (
+                &["patch", "--reverse-diff"],
+                "The file changed since the diff was shown. Refresh and try again.",
+                "Discarded the selected changes.",
+            ),
+            Action::ApplyPatch => (
+                &["patch"],
+                "The patch does not apply cleanly. Nothing was changed.",
+                "Applied the patch.",
+            ),
+            _ => return Err("Unsupported SVN operation.".into()),
+        };
         fs::create_dir_all(temporary_directory).map_err(|error| error.to_string())?;
         let mut file = tempfile::NamedTempFile::new_in(temporary_directory).map_err(|error| error.to_string())?;
-        file.write_all(patch.as_bytes()).map_err(|error| error.to_string())?;
+        file.write_all(patch).map_err(|error| error.to_string())?;
         let patch_path = file.into_temp_path();
         let patch_path = patch_path.to_string_lossy();
         let run_patch = |extra: &[&str]| {
             client(&repository.root, keys)
-                .args(&["patch", "--reverse-diff"])
+                .args(arguments)
                 .args(extra)
                 .args(&["--", patch_path.as_ref(), "."])
                 .output()
@@ -230,12 +240,35 @@ impl Provider for Subversion {
         // svn patch reports rejected or fuzzy hunks but still succeeds and leaves .rej files behind.
         let report = String::from_utf8_lossy(&run_patch(&["--dry-run"])?).into_owned();
         if report.lines().any(|line| {
-            line.contains("rejected") || line.contains("fuzz") || line.starts_with('C') || line.starts_with("Skipped")
+            line.contains("rejected")
+                || line.starts_with('C')
+                || line.starts_with("Skipped")
+                || (action == Action::Revert && line.contains("fuzz"))
         }) {
-            return Err(format!("The file changed since the diff was shown. Refresh and try again.\n{}", report.trim()));
+            return Err(format!("{blocked_message}\n{}", report.trim()));
         }
         run_patch(&[])?;
-        Ok("Discarded the selected changes.".into())
+        Ok(message.into())
+    }
+
+    fn create_patch(&self, repository: &Repository, keys: &[PathBuf], source: PatchSource) -> Outcome<Vec<u8>> {
+        let patch = match source {
+            PatchSource::Revision(revision) => client(&repository.root, keys)
+                .args(&["diff", "--git", "-c", revision])
+                .output()?,
+            PatchSource::Changes(changes) => {
+                let targets: Vec<String> = changes.iter().map(|change| target(&change.path)).collect();
+                let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+                client(&repository.root, keys)
+                    .args(&["diff", "--git", "--"])
+                    .args(&targets)
+                    .output()?
+            }
+        };
+        if patch.is_empty() {
+            return Err("There are no changes to put in a patch.".into());
+        }
+        Ok(patch)
     }
 }
 

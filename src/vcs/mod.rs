@@ -270,6 +270,7 @@ pub enum Action {
     Resolve(Resolution),
     Sequence(SequenceStep),
     Branch(branches::BranchAction),
+    ApplyPatch,
 }
 
 impl Action {
@@ -290,6 +291,7 @@ impl Action {
             Self::Sequence(SequenceStep::Skip) => "Skipping commit",
             Self::Sequence(SequenceStep::Abort) => "Aborting",
             Self::Branch(action) => action.progress(),
+            Self::ApplyPatch => "Applying patch",
         }
     }
 }
@@ -315,9 +317,51 @@ pub trait Provider: Sync + history::RevisionReader {
         repository: &Repository,
         keys: &[PathBuf],
         action: Action,
-        patch: &str,
+        patch: &[u8],
         temporary_directory: &Path,
     ) -> Outcome<String>;
+    fn create_patch(&self, repository: &Repository, keys: &[PathBuf], source: PatchSource) -> Outcome<Vec<u8>>;
+}
+
+#[derive(Clone, Copy)]
+pub enum PatchSource<'a> {
+    Changes(&'a [Change]),
+    Revision(&'a str),
+}
+
+pub fn can_save_as_patch(kind: ProviderKind, area: Area) -> bool {
+    match kind {
+        ProviderKind::Git => matches!(area, Area::Staged | Area::Working | Area::Untracked),
+        ProviderKind::Svn => area == Area::Versioned,
+    }
+}
+
+pub fn patch_paths(patch: &[u8]) -> Vec<String> {
+    fn clean(header: &str) -> &str {
+        let path = header.split('\t').next().unwrap_or(header).trim_end();
+        path.strip_prefix("a/").or_else(|| path.strip_prefix("b/")).unwrap_or(path)
+    }
+    let text = String::from_utf8_lossy(patch);
+    let mut paths: Vec<String> = Vec::new();
+    let mut previous_line = "";
+    for line in text.lines() {
+        let path = if let Some(header) = line.strip_prefix("diff --git ") {
+            header.rsplit_once(" b/").map(|(_, path)| path)
+        }
+        else if let (Some(new), Some(old)) = (line.strip_prefix("+++ "), previous_line.strip_prefix("--- ")) {
+            Some(if clean(new) == "/dev/null" { clean(old) } else { clean(new) })
+        }
+        else {
+            None
+        };
+        if let Some(path) = path.filter(|path| !path.is_empty() && *path != "/dev/null") {
+            if !paths.iter().any(|known| known == path) {
+                paths.push(path.to_owned());
+            }
+        }
+        previous_line = line;
+    }
+    paths
 }
 
 fn checked_root(output: Vec<u8>) -> Outcome<PathBuf> {

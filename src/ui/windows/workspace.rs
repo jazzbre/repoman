@@ -261,8 +261,31 @@ unsafe extern "system" fn repository_tab_strip(
     if message != WM_DROPFILES {
         return DefSubclassProc(window, message, parameter, message_data);
     }
+    let paths = dropped_paths(parameter as HDROP);
+    if !paths.is_empty() {
+        queue(GetParent(window), Event::FoldersDropped(paths));
+    }
+    0
+}
 
-    let drop_handle = parameter as HDROP;
+unsafe extern "system" fn file_list_drop(
+    window: HWND,
+    message: u32,
+    parameter: WPARAM,
+    message_data: LPARAM,
+    _: usize,
+    _: usize,
+) -> isize {
+    if message != WM_DROPFILES {
+        return DefSubclassProc(window, message, parameter, message_data);
+    }
+    if let Some(path) = dropped_paths(parameter as HDROP).into_iter().next() {
+        queue(GetParent(window), Event::PatchDropped(path));
+    }
+    0
+}
+
+unsafe fn dropped_paths(drop_handle: HDROP) -> Vec<PathBuf> {
     let path_count = DragQueryFileW(drop_handle, u32::MAX, null_mut(), 0);
     let mut paths = Vec::new();
     let mut path_buffer = Vec::new();
@@ -282,10 +305,7 @@ unsafe extern "system" fn repository_tab_strip(
         }
     }
     DragFinish(drop_handle);
-    if !paths.is_empty() {
-        queue(GetParent(window), Event::FoldersDropped(paths));
-    }
-    0
+    paths
 }
 
 unsafe extern "system" fn workspace_selector(
@@ -640,8 +660,12 @@ impl Window {
     }
 
     pub(super) unsafe fn configure(&self) {
-        for id in [CHANGES, STAGED, REFS] {
+        for id in [CHANGES, STAGED, REFS, HISTORY_LIST] {
             SetWindowSubclass(self.control(id), Some(context::context_mouse), id as usize, 0);
+        }
+        for id in [CHANGES, STAGED] {
+            SetWindowSubclass(self.control(id), Some(file_list_drop), 2, 0);
+            DragAcceptFiles(self.control(id), 1);
         }
         for id in [
             SIDEBAR_DIVIDER,
