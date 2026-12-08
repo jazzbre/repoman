@@ -35,7 +35,7 @@ use crate::ui::browser::{Browser, Inspector, Page};
 use crate::ui::conflicts::{ConflictBlock, LineRole};
 use crate::ui::diff::{Hunks, SplitDiff};
 use crate::vcs::history::HistoryOptions;
-use crate::vcs::{branches::BranchOptions, Action, Area, ProviderKind, RemoteCheckout};
+use crate::vcs::{branches::{BranchOptions, MergeKind, MERGE_KINDS}, Action, Area, ProviderKind, RemoteCheckout};
 use drawing::*;
 use palette::*;
 use std::cell::{Cell, RefCell};
@@ -1402,6 +1402,7 @@ struct Editor<'a> {
     initial: &'a str,
     suggested_folder: String,
     pull: Option<&'a PullForm>,
+    merge: Option<&'a MergeForm>,
     branch_options: Option<BranchOptions>,
     result: Option<PromptAnswer>,
 }
@@ -1417,6 +1418,10 @@ unsafe fn is_checked(window: HWND, id: i32) -> bool {
     IsDlgButtonChecked(window, id) == BST_CHECKED
 }
 
+const MERGE_SOURCE: i32 = 318;
+const MERGE_INTO: i32 = 319;
+const MERGE_KIND: i32 = 320;
+const MERGE_PREVIEW: i32 = 321;
 const PULL_REMOTE: i32 = 311;
 const PULL_BRANCH: i32 = 312;
 const PULL_INTO: i32 = 313;
@@ -1532,6 +1537,17 @@ unsafe extern "system" fn editor_proc(
             if let Some(form) = fields.pull {
                 fill_pull_form(window, form);
             }
+            if let Some(form) = fields.merge {
+                SetDlgItemTextW(window, MERGE_SOURCE, wide(&form.source).as_ptr());
+                SetDlgItemTextW(window, MERGE_INTO, wide(&form.into).as_ptr());
+                SetDlgItemTextW(window, MERGE_PREVIEW, wide(&form.preview).as_ptr());
+                for (position, (kind, label, _)) in MERGE_KINDS.iter().enumerate() {
+                    SendDlgItemMessageW(window, MERGE_KIND, CB_ADDSTRING, 0, wide(label).as_ptr() as isize);
+                    if *kind == form.kind {
+                        SendDlgItemMessageW(window, MERGE_KIND, CB_SETCURSEL, position, 0);
+                    }
+                }
+            }
             if let Some(options) = fields.branch_options {
                 set_checked(window, BRANCH_CHECKOUT, options.checkout);
                 set_checked(window, BRANCH_AUTOSTASH, options.autostash);
@@ -1564,6 +1580,13 @@ unsafe extern "system" fn editor_proc(
             match (parameter & 0xffff) as i32 {
                 IDOK => {
                     let fields = &mut *(GetWindowLongPtrW(window, GWLP_USERDATA) as *mut Editor);
+                    if fields.merge.is_some() {
+                        let position = SendDlgItemMessageW(window, MERGE_KIND, CB_GETCURSEL, 0, 0);
+                        let kind = MERGE_KINDS.get(position as usize).map_or(MergeKind::Default, |(kind, ..)| *kind);
+                        fields.result = Some(PromptAnswer::Merge(kind));
+                        EndDialog(window, IDOK as isize);
+                        return 1;
+                    }
                     if fields.pull.is_some() {
                         match read_pull_form(window) {
                             Some(request) => {
@@ -1583,6 +1606,7 @@ unsafe extern "system" fn editor_proc(
                         let options = BranchOptions {
                             checkout: is_checked(window, BRANCH_CHECKOUT),
                             autostash: is_checked(window, BRANCH_AUTOSTASH),
+                            merge: fields.branch_options.map_or(MergeKind::Default, |options| options.merge),
                         };
                         fields.result = Some(PromptAnswer::Branch(name, options));
                         EndDialog(window, IDOK as isize);
@@ -1763,11 +1787,16 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
         prompt => {
             let mut remembered_keys = Vec::new();
             let mut pull_form = None;
+            let mut merge_form = None;
             let mut branch_options = None;
             let (template, title, description, initial) = match prompt {
                 Prompt::Pull(form) => {
                     pull_form = Some(form);
                     (128, String::from("Pull"), None, String::new())
+                }
+                Prompt::Merge(form) => {
+                    merge_form = Some(form);
+                    (130, String::from("Merge"), None, String::new())
                 }
                 Prompt::RemoteCheckout { workspace } =>
                     (127, format!("Add from URL — {workspace}"), None, String::new()),
@@ -1815,6 +1844,7 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
                 initial: &initial,
                 suggested_folder: String::new(),
                 pull: pull_form.as_ref(),
+                merge: merge_form.as_ref(),
                 branch_options,
                 result: None,
             };

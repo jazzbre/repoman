@@ -1,4 +1,4 @@
-use crate::vcs::{branches::{BranchAction, BranchOptions}, Action, RemoteCheckout};
+use crate::vcs::{branches::{BranchAction, BranchOptions, MergeKind}, Action, RemoteCheckout};
 
 pub const WORKSPACE: i32 = 101;
 pub const REPOSITORIES: i32 = 102;
@@ -166,6 +166,14 @@ pub enum Prompt {
     Confirm(String),
     Details(String),
     Pull(PullForm),
+    Merge(MergeForm),
+}
+
+pub struct MergeForm {
+    pub source: String,
+    pub into: String,
+    pub kind: MergeKind,
+    pub preview: String,
 }
 
 pub struct PullForm {
@@ -182,6 +190,7 @@ pub enum PromptAnswer {
     RemoteCheckout(RemoteCheckout),
     Pull(crate::vcs::branches::PullRequest),
     Branch(String, BranchOptions),
+    Merge(MergeKind),
 }
 
 pub enum Event {

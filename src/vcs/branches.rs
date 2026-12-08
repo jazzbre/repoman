@@ -93,11 +93,54 @@ impl BranchAction {
 pub struct BranchOptions {
     pub checkout: bool,
     pub autostash: bool,
+    pub merge: MergeKind,
 }
 
 impl Default for BranchOptions {
     fn default() -> Self {
-        Self { checkout: true, autostash: false }
+        Self { checkout: true, autostash: false, merge: MergeKind::Default }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MergeKind {
+    #[default]
+    Default,
+    NoFastForward,
+    Squash,
+    NoCommit,
+}
+
+pub const MERGE_KINDS: [(MergeKind, &str, &[&str]); 4] = [
+    (MergeKind::Default, "Default — fast-forward if possible", &[]),
+    (MergeKind::NoFastForward, "No fast-forward — always create a merge commit (--no-ff)", &["--no-ff"]),
+    (MergeKind::Squash, "Squash — stage all changes for one new commit (--squash)", &["--squash"]),
+    (MergeKind::NoCommit, "Don't commit — merge, then stop before committing (--no-commit)", &["--no-commit", "--no-ff"]),
+];
+
+pub fn merge_preview(repository: &Repository, keys: &[PathBuf], target: &str) -> String {
+    let git = || Client::new(ProviderKind::Git, &repository.root, keys);
+    let contains = |ancestor: &str, descendant: &str| {
+        git().args(&["merge-base", "--is-ancestor", ancestor, descendant]).output().is_ok()
+    };
+    if contains(target, "HEAD") {
+        return "Already up to date. There is nothing to merge.".into();
+    }
+    if contains("HEAD", target) {
+        return "Merge can be done without conflicts. Default fast-forwards.".into();
+    }
+    let Ok(output) = git()
+        .args(&["merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", target])
+        .diff_output()
+    else {
+        return "Could not check the merge for conflicts.".into();
+    };
+    let output = String::from_utf8_lossy(&output);
+    let conflicts: Vec<&str> = output.lines().skip(1).take_while(|line| !line.is_empty()).collect();
+    match conflicts.len() {
+        0 => "Merge can be done without conflicts.".into(),
+        1 => format!("Merge will have a conflict in {}.", conflicts[0]),
+        count => format!("Merge will have conflicts in {count} files: {}.", conflicts.join(", ")),
     }
 }
 
@@ -224,7 +267,17 @@ pub fn apply(
         BranchAction::Track => git().args(&["switch", "--track", "-c", new_name, "--", target]),
         BranchAction::Create if options.checkout => git().args(&["switch", "--no-track", "-c", new_name, target]),
         BranchAction::Create => git().args(&["branch", "--no-track", "--", new_name, target]),
-        BranchAction::Merge => git().args(&["merge", "--no-edit", "--", target]),
+        BranchAction::Merge => {
+            let arguments = MERGE_KINDS.iter().find(|(kind, ..)| *kind == options.merge).map_or(&[][..], |(.., arguments)| arguments);
+            let merged = git().args(&["merge", "--no-edit"]).args(arguments).args(&["--", target]).output();
+            return match (merged, options.merge, super::git::sequence_in_progress(&repository.root)) {
+                (Err(_), _, Some(state)) => Ok(format!("{} stopped on conflicts. Resolve them, then continue.", state.description)),
+                (Err(error), ..) => Err(error),
+                (Ok(_), MergeKind::Squash, _) => Ok(format!("Squashed {name} into staged changes. Commit them when ready.")),
+                (Ok(_), MergeKind::NoCommit, _) => Ok(format!("Merged {name} without committing. Review the changes, then continue the merge.")),
+                (Ok(output), ..) => Ok(String::from_utf8_lossy(&output).lines().last().unwrap_or("Merge complete.").to_owned()),
+            };
+        }
         BranchAction::Rename => git().args(&["branch", "-m", "--", name, new_name]),
         BranchAction::Delete => git().args(&["branch", "-d", "--", name]),
         BranchAction::Pull => return Err("Pull through the Pull dialog.".into()),

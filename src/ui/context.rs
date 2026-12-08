@@ -1,5 +1,5 @@
 use super::*;
-use crate::vcs::branches::{self, BranchAction, BranchOptions};
+use crate::vcs::branches::{self, BranchAction, BranchOptions, MergeKind};
 use crate::vcs::history::Reference;
 use crate::vcs::{can_save_as_patch, Change, PatchSource, Resolution};
 
@@ -398,7 +398,7 @@ impl Desktop {
         }
         let prompt = match &selection.target {
             _ if command == SavePatch => Some(Prompt::SavePatch { name: selection.patch_name() }),
-            Target::Branch { branch, current } => {
+            Target::Branch { branch, .. } => {
                 let name = &branch.name;
                 let repo = selection.repository.name();
                 let upstream = branch
@@ -425,13 +425,6 @@ impl Desktop {
                     }
                     Delete => Some(Prompt::Confirm(format!(
                         "Delete local branch {name} in {repo}?"
-                    ))),
-                    Merge => Some(Prompt::Confirm(format!(
-                        "Merge {name} into {} in {repo}?",
-                        current
-                            .as_deref()
-                            .unwrap_or("")
-                            .trim_start_matches("refs/heads/")
                     ))),
                     Push => Some(Prompt::Confirm(format!(
                         "Push {name} to {upstream} in {repo}?"
@@ -471,7 +464,12 @@ impl Desktop {
             }
             _ => None,
         };
-        let request = ContextRequest { selection, command, options: BranchOptions { checkout: true, autostash: false } };
+        let options = BranchOptions { checkout: true, autostash: false, merge: self.settings.branch.merge };
+        let request = ContextRequest { selection, command, options };
+        if command == Merge {
+            self.check_merge(request);
+            return;
+        }
         if let Some(prompt) = prompt {
             self.prompt(DialogTarget::Context(request), prompt);
         }
@@ -677,6 +675,50 @@ impl Desktop {
         }
         request.options = options;
         self.run_context(request, name);
+    }
+
+    fn check_merge(&mut self, request: ContextRequest) {
+        let Target::Branch { branch, current } = &request.selection.target else {
+            return;
+        };
+        let view = self.views.get_mut(&request.selection.repository.root).unwrap();
+        if view.file_task.is_some() {
+            return;
+        }
+        view.file_task = Some("Checking the merge for conflicts");
+        let target = branch.target.clone();
+        let form = MergeForm {
+            source: branch.name.clone(),
+            into: current.as_deref().unwrap_or("").trim_start_matches("refs/heads/").to_owned(),
+            kind: request.options.merge,
+            preview: String::new(),
+        };
+        let repository = request.selection.repository.clone();
+        let keys = request.selection.keys.clone();
+        self.background(move || {
+            let preview = branches::merge_preview(&repository, &keys, &target);
+            Reply::MergeChecked(request, MergeForm { preview, ..form })
+        });
+        self.controls();
+    }
+
+    pub(super) fn merge_checked(&mut self, request: ContextRequest, form: MergeForm) {
+        if let Some(view) = self.views.get_mut(&request.selection.repository.root) {
+            view.file_task = None;
+        }
+        if self.active().as_ref() == Some(&request.selection.repository) {
+            self.prompt(DialogTarget::Context(request), Prompt::Merge(form));
+        }
+    }
+
+    pub(super) fn answer_merge(&mut self, mut request: ContextRequest, kind: MergeKind) {
+        if kind != self.settings.branch.merge {
+            let mut settings = (*self.settings).clone();
+            settings.branch.merge = kind;
+            self.save_settings(settings, true);
+        }
+        request.options.merge = kind;
+        self.run_context(request, String::new());
     }
 
     pub(super) fn retry_with_stash(&mut self, request: ContextRequest, name: String) {

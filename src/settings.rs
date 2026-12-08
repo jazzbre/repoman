@@ -143,11 +143,17 @@ impl FileListOptions {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PullOptions {
     pub rebase: bool,
     pub autostash: bool,
+}
+
+impl Default for PullOptions {
+    fn default() -> Self {
+        Self { rebase: true, autostash: false }
+    }
 }
 
 impl PullOptions {

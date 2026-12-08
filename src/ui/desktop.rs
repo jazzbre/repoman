@@ -42,6 +42,7 @@ enum Reply {
     FileTool(Repository, Outcome<String>),
     SwitchBlocked(ContextRequest, String, String),
     PatchRead(Repository, PathBuf, Outcome<(Vec<u8>, Vec<String>)>),
+    MergeChecked(ContextRequest, MergeForm),
 }
 
 enum LibraryState {
@@ -2245,6 +2246,10 @@ impl Desktop {
                 self.controls();
             }
             Reply::SwitchBlocked(request, value, error) => self.switch_blocked(request, value, error),
+            Reply::MergeChecked(request, form) => {
+                self.merge_checked(request, form);
+                self.controls();
+            }
             Reply::PatchRead(repository, path, result) => {
                 self.confirm_patch(repository, path, result);
                 self.controls();
@@ -2360,6 +2365,9 @@ impl Desktop {
                     }
                     (DialogTarget::Context(request), Ok(Some(PromptAnswer::Branch(name, options)))) => {
                         self.answer_new_branch(request, name, options);
+                    }
+                    (DialogTarget::Context(request), Ok(Some(PromptAnswer::Merge(kind)))) => {
+                        self.answer_merge(request, kind);
                     }
                     (target, Ok(Some(PromptAnswer::Text(value)))) => self.answered(target, value),
                     (_, Err(error)) => self.notice = error,
