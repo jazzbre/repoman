@@ -8,6 +8,7 @@ use crate::vcs::branches::BranchAction;
 use crate::vcs::ProviderKind;
 use crate::vcs::{
     Action, Area, Change, CommitSource, Outcome, ProviderFeatures, RemoteCheckout, Repository, Snapshot,
+    UntrustedFolder,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -33,6 +34,7 @@ enum Reply {
     Preview(PathBuf, WorkingPreview),
     History(Repository, u64, Read, Outcome<ReadResult>),
     Applied(Repository, Action, Outcome<String>),
+    Trusted(Repository, String, Outcome<()>),
     FileTool(Repository, Outcome<String>),
 }
 
@@ -84,6 +86,7 @@ enum DialogTarget {
     ForgetPassphrase,
     Context(ContextRequest),
     Patch(PatchRequest),
+    TrustFolder(Repository, Arc<UntrustedFolder>),
     Font(i32),
     NewWorkspace,
     RenameWorkspace(String),
@@ -191,6 +194,7 @@ struct RepositoryView {
     history_keys: Vec<PathBuf>,
     notice: String,
     error: Option<String>,
+    trust_asked: bool,
 }
 
 impl Default for RepositoryView {
@@ -215,6 +219,7 @@ impl Default for RepositoryView {
             history_keys: Vec::new(),
             notice: String::new(),
             error: None,
+            trust_asked: false,
         }
     }
 }
@@ -985,6 +990,7 @@ impl Desktop {
                 DialogTarget::RemoveRepository(..)
                 | DialogTarget::RemoveWorkspace(_)
                 | DialogTarget::Patch(_)
+                | DialogTarget::TrustFolder(..)
                 | DialogTarget::Close => "Waiting for confirmation",
             };
             lines.push(description.into());
@@ -1417,11 +1423,9 @@ impl Desktop {
             }
             REFRESH | MENU_REFRESH => {
                 if let Some(repository) = self.active() {
-                    self.views
-                        .get_mut(&repository.root)
-                        .unwrap()
-                        .browser
-                        .reload_history();
+                    let view = self.views.get_mut(&repository.root).unwrap();
+                    view.trust_asked = false;
+                    view.browser.reload_history();
                     self.scan(repository);
                     self.update_browser();
                 }
@@ -1585,6 +1589,13 @@ impl Desktop {
             }
             DialogTarget::Patch(request) => {
                 self.run_patch(request);
+                return;
+            }
+            DialogTarget::TrustFolder(repository, folder) => {
+                self.background(move || {
+                    let result = folder.trust(&repository.root);
+                    Reply::Trusted(repository, folder.path.clone(), result)
+                });
                 return;
             }
             DialogTarget::Font(_) | DialogTarget::AddFromUrl { .. } => return,
@@ -2030,6 +2041,23 @@ impl Desktop {
                             self.notice = message.clone();
                         }
                         view.error = Some(message);
+                        let untrusted = UntrustedFolder::detect(&error).filter(|_| {
+                            is_active && repository.kind == ProviderKind::Git && !view.trust_asked
+                        });
+                        if let Some(folder) = untrusted.filter(|_| self.dialog.is_none()) {
+                            view.trust_asked = true;
+                            let owner = match folder.owner.as_str() {
+                                "S-1-5-32-544" => "S-1-5-32-544, the Administrators group".to_owned(),
+                                owner => owner.to_owned(),
+                            };
+                            let question = format!(
+                                "Git won't open {} because the folder is owned by another account ({owner}). Trust this folder?
+
+This runs: git config --global --add safe.directory {}",
+                                folder.path, folder.path
+                            );
+                            self.prompt(DialogTarget::TrustFolder(repository.clone(), Arc::new(folder)), Prompt::Confirm(question));
+                        }
                     }
                 }
                 if is_active {
@@ -2087,6 +2115,24 @@ impl Desktop {
                 if active.as_ref() == Some(&root) {
                     self.update_preview();
                     self.controls();
+                }
+            }
+            Reply::Trusted(repository, path, result) => {
+                let view = self.views.get_mut(&repository.root).unwrap();
+                match result {
+                    Ok(()) => {
+                        view.notice = format!("Trusted {path} for Git.");
+                        view.browser.reload_history();
+                        let refresh_browser = active.as_ref() == Some(&repository.root);
+                        self.scan(repository);
+                        if refresh_browser {
+                            self.update_browser();
+                        }
+                    }
+                    Err(error) => {
+                        view.notice = format!("Could not trust {path}. {error}");
+                        self.controls();
+                    }
                 }
             }
             Reply::Applied(repository, action, result) => {

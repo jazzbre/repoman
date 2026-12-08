@@ -4,6 +4,7 @@ pub mod history;
 mod process;
 mod svn;
 
+pub use git::UntrustedFolder;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Read;

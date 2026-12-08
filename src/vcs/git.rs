@@ -201,6 +201,34 @@ impl Provider for Git {
     }
 }
 
+pub struct UntrustedFolder {
+    pub path: String,
+    pub owner: String,
+}
+
+impl UntrustedFolder {
+    pub fn detect(error: &str) -> Option<Self> {
+        if !error.contains("detected dubious ownership") {
+            return None;
+        }
+        let path = error.lines().find_map(|line| line.trim().strip_prefix("git config --global --add safe.directory "))?;
+        let owner = error
+            .lines()
+            .skip_while(|line| !line.trim_end().ends_with("is owned by:"))
+            .nth(1)
+            .map(|line| line.trim().trim_matches('\'').to_owned())
+            .unwrap_or_default();
+        Some(Self { path: path.trim().to_owned(), owner })
+    }
+
+    pub fn trust(&self, root: &Path) -> Outcome<()> {
+        client(root, &[])
+            .args(&["config", "--global", "--add", "safe.directory", &self.path])
+            .output()?;
+        Ok(())
+    }
+}
+
 fn parse_status(bytes: &[u8], includes_ignored: bool) -> Outcome<Snapshot> {
     let text =
         std::str::from_utf8(bytes).map_err(|_| "A Git path cannot be represented as UTF-8.")?;
