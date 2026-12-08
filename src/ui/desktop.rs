@@ -40,6 +40,7 @@ enum Reply {
     Applied(Repository, Action, Outcome<String>),
     Trusted(Repository, String, Outcome<()>),
     FileTool(Repository, Outcome<String>),
+    SwitchBlocked(ContextRequest, String, String),
 }
 
 enum LibraryState {
@@ -89,6 +90,7 @@ struct PatchRequest {
 enum DialogTarget {
     ForgetPassphrase,
     Context(ContextRequest),
+    StashAndRetry(ContextRequest, String),
     Patch(PatchRequest),
     TrustFolder(Repository, Arc<UntrustedFolder>),
     Pull { repository: Repository, keys: Vec<PathBuf>, current: String },
@@ -209,6 +211,7 @@ struct RepositoryView {
     notice: String,
     error: Option<String>,
     trust_asked: bool,
+    queued_switch: Option<(ContextRequest, String)>,
 }
 
 impl Default for RepositoryView {
@@ -236,6 +239,7 @@ impl Default for RepositoryView {
             notice: String::new(),
             error: None,
             trust_asked: false,
+            queued_switch: None,
         }
     }
 }
@@ -321,7 +325,7 @@ impl RepositoryView {
             (CommitSource::Index, Action::Commit) => {
                 !self.draft.trim().is_empty() && self.staged_count != 0 && !self.has_conflicts
             }
-            (_, Action::Fetch | Action::Update) => features.remote_actions.contains(&action),
+            (_, Action::Fetch | Action::Update) => features.toolbar_actions.contains(&action),
             (_, Action::Sequence(step)) => self
                 .snapshot
                 .as_ref()
@@ -332,7 +336,7 @@ impl RepositoryView {
                     SequenceStep::Abort => true,
                 }),
             (_, Action::Branch(branch_action)) => {
-                features.remote_actions.contains(&action)
+                features.toolbar_actions.contains(&action)
                     && self.browser.log_error.is_none()
                     && self.browser.log.as_ref().and_then(|log| log.current_branch())
                         .is_some_and(|branch| branch_action.available(branch, Some(&branch.target)))
@@ -869,7 +873,7 @@ impl Desktop {
             self.window.show_sequence(None);
             for id in [REFRESH, PREPARE, UNSTAGE, COMMIT, CONTINUE_SEQUENCE, SKIP_SEQUENCE, ABORT_SEQUENCE]
                 .into_iter()
-                .chain(REMOTE_BUTTONS.map(|(id, _)| id))
+                .chain(TOOLBAR_BUTTONS.map(|(id, _)| id))
             {
                 self.window.enable(id, false);
             }
@@ -925,7 +929,7 @@ impl Desktop {
             (CONTINUE_SEQUENCE, Action::Sequence(SequenceStep::Continue)),
             (SKIP_SEQUENCE, Action::Sequence(SequenceStep::Skip)),
             (ABORT_SEQUENCE, Action::Sequence(SequenceStep::Abort)),
-        ].into_iter().chain(REMOTE_BUTTONS) {
+        ].into_iter().chain(TOOLBAR_BUTTONS) {
             self.window.enable(
                 id,
                 view.allowed(action, repository.kind.provider().features())
@@ -975,7 +979,8 @@ impl Desktop {
     }
 
     fn waiting_for_keys(&self, repository: &Repository, action: Action) -> bool {
-        let network = repository.kind.provider().features().remote_actions.contains(&action)
+        let network = (repository.kind.provider().features().toolbar_actions.contains(&action)
+            && action != Action::Branch(BranchAction::Create))
             || (action == Action::Commit
                 && repository.kind.provider().features().commit_source == CommitSource::Selection);
         let pending = self.checking_keys.as_ref().or(match &self.dialog {
@@ -1058,6 +1063,7 @@ impl Desktop {
         if let Some(dialog) = &self.dialog {
             let description = match dialog {
                 DialogTarget::Context(_) => "Reviewing a repository action",
+                DialogTarget::StashAndRetry(..) => "Choosing whether to stash local changes",
                 DialogTarget::Font(_) => "Choosing a font",
                 DialogTarget::OpenRepository(_) => "Choosing a repository folder",
                 DialogTarget::AddFromUrl { .. } => "Choosing a repository to download",
@@ -1709,6 +1715,11 @@ impl Desktop {
                     self.sync_current_branch(repository, ContextCommand::Push);
                 }
             }
+            NEW_BRANCH => {
+                if let Some(repository) = self.active() {
+                    self.sync_current_branch(repository, ContextCommand::Create);
+                }
+            }
             PREPARE | UNSTAGE | COMMIT | FETCH | UPDATE | CONTINUE_SEQUENCE => self.apply(id),
             SKIP_SEQUENCE | ABORT_SEQUENCE => {
                 if let Some(repository) = self.active() {
@@ -1852,6 +1863,10 @@ impl Desktop {
             }
             DialogTarget::Context(request) => {
                 self.run_context(request, value);
+                return;
+            }
+            DialogTarget::StashAndRetry(request, name) => {
+                self.retry_with_stash(request, name);
                 return;
             }
             DialogTarget::Patch(request) => {
@@ -2125,6 +2140,7 @@ impl Desktop {
                 self.notice = result.err().unwrap_or_else(|| "Forgot the SSH key passphrase.".into());
                 self.controls();
             }
+            Reply::SwitchBlocked(request, value, error) => self.switch_blocked(request, value, error),
             Reply::FileTool(repository, result) => {
                 let view = self.views.get_mut(&repository.root).unwrap();
                 let rescan = matches!(view.file_task, Some(MERGE_TOOL_TASK | RESOLVE_BLOCK_TASK));
@@ -2233,6 +2249,9 @@ impl Desktop {
                     }
                     (DialogTarget::Pull { repository, keys, current }, Ok(Some(PromptAnswer::Pull(request)))) => {
                         self.run_pull(repository, keys, current, request);
+                    }
+                    (DialogTarget::Context(request), Ok(Some(PromptAnswer::Branch(name, options)))) => {
+                        self.answer_new_branch(request, name, options);
                     }
                     (target, Ok(Some(PromptAnswer::Text(value)))) => self.answered(target, value),
                     (_, Err(error)) => self.notice = error,
@@ -2352,6 +2371,12 @@ This runs: git config --global --add safe.directory {}",
                 if is_active {
                     self.controls();
                     self.update_preview();
+                }
+                let view = self.views.get_mut(&repository.root).unwrap();
+                if view.ready_for_command() && view.error.is_none() {
+                    if let Some((request, name)) = view.queued_switch.take() {
+                        self.run_context(request, name);
+                    }
                 }
             }
             Reply::History(repository, generation, read, result) => {

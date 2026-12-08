@@ -1,4 +1,4 @@
-use crate::vcs::{branches::BranchAction, Action, RemoteCheckout};
+use crate::vcs::{branches::{BranchAction, BranchOptions}, Action, RemoteCheckout};
 
 pub const WORKSPACE: i32 = 101;
 pub const REPOSITORIES: i32 = 102;
@@ -76,6 +76,7 @@ pub const SEQUENCE_LABEL: i32 = 157;
 pub const CONTINUE_SEQUENCE: i32 = 158;
 pub const SKIP_SEQUENCE: i32 = 159;
 pub const ABORT_SEQUENCE: i32 = 160;
+pub const NEW_BRANCH: i32 = 161;
 pub const VIEW_LIST: i32 = 220;
 pub const VIEW_TREE: i32 = 221;
 pub const HIDE_UNTRACKED: i32 = 222;
@@ -87,11 +88,12 @@ pub const SORT_EXTENSION: i32 = 227;
 pub const SORT_DESCENDING: i32 = 228;
 pub const FILTER_REGEX: i32 = 229;
 
-pub const REMOTE_BUTTONS: [(i32, Action); 4] = [
+pub const TOOLBAR_BUTTONS: [(i32, Action); 5] = [
     (FETCH, Action::Fetch),
     (PULL, Action::Branch(BranchAction::Pull)),
     (PUSH, Action::Branch(BranchAction::Push)),
     (UPDATE, Action::Update),
+    (NEW_BRANCH, Action::Branch(BranchAction::Create)),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -135,7 +137,7 @@ impl ContextCommand {
 pub enum Prompt {
     RemoteCheckout { workspace: String },
     ForgetPassphrase(Vec<std::path::PathBuf>),
-    BranchName { title: String, description: String, initial: String },
+    BranchName { title: String, description: String, initial: String, options: Option<BranchOptions> },
     ReviewFiles {
         title: String,
         description: String,
@@ -166,6 +168,7 @@ pub enum PromptAnswer {
     Text(String),
     RemoteCheckout(RemoteCheckout),
     Pull(crate::vcs::branches::PullRequest),
+    Branch(String, BranchOptions),
 }
 
 pub enum Event {

@@ -1,8 +1,9 @@
 use super::*;
-use crate::vcs::branches::{self, BranchAction};
+use crate::vcs::branches::{self, BranchAction, BranchOptions};
 use crate::vcs::history::Reference;
 use crate::vcs::Resolution;
 
+#[derive(Clone)]
 enum Target {
     Files {
         files: Arc<WorkingFiles>,
@@ -15,15 +16,18 @@ enum Target {
     },
 }
 
+#[derive(Clone)]
 pub(super) struct ContextSelection {
     repository: Repository,
     keys: Vec<PathBuf>,
     target: Target,
 }
 
+#[derive(Clone)]
 pub(super) struct ContextRequest {
     selection: ContextSelection,
     command: ContextCommand,
+    options: BranchOptions,
 }
 
 impl ContextCommand {
@@ -376,6 +380,7 @@ impl Desktop {
                             title: title.into(),
                             description: format!("Local branch name for {name} in {repo}"),
                             initial: initial.into(),
+                            options: (command == Create).then_some(self.settings.branch),
                         })
                     }
                     Delete => Some(Prompt::Confirm(format!(
@@ -426,7 +431,7 @@ impl Desktop {
             }
             _ => None,
         };
-        let request = ContextRequest { selection, command };
+        let request = ContextRequest { selection, command, options: BranchOptions { checkout: true, autostash: false } };
         if let Some(prompt) = prompt {
             self.prompt(DialogTarget::Context(request), prompt);
         }
@@ -437,7 +442,10 @@ impl Desktop {
 
     pub(super) fn run_context(&mut self, request: ContextRequest, value: String) {
         use ContextCommand::*;
-        let ContextRequest { selection, command } = request;
+        let stash_retry = (!request.options.autostash
+            && request.command.branch_action().is_some_and(|action| request.options.switches(action)))
+        .then(|| (request.clone(), value.clone()));
+        let ContextRequest { selection, command, options } = request;
         let action = selection.action(command);
         let ContextSelection {
             repository,
@@ -464,6 +472,7 @@ impl Desktop {
                         &branch,
                         current.as_deref(),
                         value.trim(),
+                        options,
                     ),
                     Target::Files { files, indices, .. } => {
                         let changes: Vec<_> = indices
@@ -482,7 +491,12 @@ impl Desktop {
                         })
                     }
                 };
-                Reply::Applied(repository, action, result)
+                match (stash_retry, result) {
+                    (Some((request, value)), Err(error)) if branches::blocked_by_local_changes(&error) => {
+                        Reply::SwitchBlocked(request, value, error)
+                    }
+                    (_, result) => Reply::Applied(repository, action, result),
+                }
             });
         } else if command == History {
             if let Target::Files { files, indices, .. } = target {
@@ -571,4 +585,45 @@ fn validate_file_action(
         return Err("The selected paths have changed. Review the refreshed file list.".into());
     }
     Ok(())
+}
+
+impl Desktop {
+    pub(super) fn answer_new_branch(&mut self, mut request: ContextRequest, name: String, options: BranchOptions) {
+        if options != self.settings.branch {
+            let mut settings = (*self.settings).clone();
+            settings.branch = options;
+            self.save_settings(settings, true);
+        }
+        request.options = options;
+        self.run_context(request, name);
+    }
+
+    pub(super) fn retry_with_stash(&mut self, request: ContextRequest, name: String) {
+        let Some(view) = self.views.get_mut(&request.selection.repository.root) else {
+            return;
+        };
+        if view.ready_for_command() && view.error.is_none() {
+            self.run_context(request, name);
+        }
+        else {
+            view.queued_switch = Some((request, name));
+        }
+    }
+
+    pub(super) fn switch_blocked(&mut self, mut request: ContextRequest, value: String, error: String) {
+        let repository = request.selection.repository.clone();
+        let Some(action) = request.selection.action(request.command) else {
+            return;
+        };
+        self.accept(Reply::Applied(repository.clone(), action, Err(error)));
+        if self.dialog.is_some() || self.active().as_ref() != Some(&repository) {
+            return;
+        }
+        request.options.autostash = true;
+        let question = format!(
+            "Your local changes in {} would be overwritten by switching branches.\n\nStash them, switch, and reapply them?",
+            repository.name()
+        );
+        self.prompt(DialogTarget::StashAndRetry(request, value), Prompt::Confirm(question));
+    }
 }

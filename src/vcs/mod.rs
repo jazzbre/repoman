@@ -22,7 +22,7 @@ pub enum CommitSource {
 #[derive(Clone, Copy)]
 pub struct ProviderFeatures {
     pub commit_source: CommitSource,
-    pub remote_actions: &'static [Action],
+    pub toolbar_actions: &'static [Action],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

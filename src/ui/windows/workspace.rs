@@ -16,8 +16,8 @@ fn layout_dpi(window: HWND) -> i32 {
 }
 
 const REFERENCE_GROUPS: [&str; 4] = ["Branches", "Remotes", "Tags", "Stashes"];
-const REMOTE_BUTTON_START: i32 = 141;
-const REMOTE_BUTTON_WIDTH: i32 = 52;
+const TOOLBAR_BUTTON_START: i32 = 141;
+const TOOLBAR_BUTTON_WIDTH: i32 = 52;
 const FILE_HEADER_HEIGHT: i32 = 62;
 const SEQUENCE_BANNER_HEIGHT: i32 = 32;
 
@@ -65,7 +65,7 @@ impl Frame {
             view_top,
             history_bottom: view_top + (height - view_top) * data.panes.history_percent / 100,
             staged_top: view_top + (height - view_top) * data.panes.unstaged_percent / 100,
-            toolbar_end: REMOTE_BUTTON_START + REMOTE_BUTTON_WIDTH * data.remote_actions().len() as i32,
+            toolbar_end: TOOLBAR_BUTTON_START + TOOLBAR_BUTTON_WIDTH * data.toolbar_actions().len() as i32,
         }
     }
 }
@@ -763,12 +763,12 @@ impl Window {
             let place = |id, x, y, width, height| self.place_control(id, x, y, width, height);
             place(ADD_REPO, 8, 1, 69, 44);
             place(REFRESH, 80, 1, 58, 44);
-            let supported = surface.remote_actions();
-            for (id, action) in REMOTE_BUTTONS {
+            let supported = surface.toolbar_actions();
+            for (id, action) in TOOLBAR_BUTTONS {
                 let position = supported.iter().position(|supported_action| *supported_action == action);
                 if let Some(position) = position {
-                    let left = REMOTE_BUTTON_START + position as i32 * REMOTE_BUTTON_WIDTH;
-                    place(id, left, 1, REMOTE_BUTTON_WIDTH - 2, 44);
+                    let left = TOOLBAR_BUTTON_START + position as i32 * TOOLBAR_BUTTON_WIDTH;
+                    place(id, left, 1, TOOLBAR_BUTTON_WIDTH - 2, 44);
                 }
                 self.visible(id, position.is_some());
             }

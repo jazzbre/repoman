@@ -80,8 +80,8 @@ impl Surface {
         self.provider.is_none_or(|provider| provider == ProviderKind::Git)
     }
 
-    pub fn remote_actions(&self) -> &'static [Action] {
-        self.provider.map_or(&[], |provider| provider.provider().features().remote_actions)
+    pub fn toolbar_actions(&self) -> &'static [Action] {
+        self.provider.map_or(&[], |provider| provider.provider().features().toolbar_actions)
     }
 
     pub fn split(&self) -> bool {
@@ -698,7 +698,7 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
             fill(dc, r, background);
             label(dc, data.fonts.icon, fg, "\u{e8fd}", r, DT_CENTER);
         }
-        ADD_REPO | REFRESH | FETCH | PULL | PUSH | UPDATE => {
+        ADD_REPO | REFRESH | FETCH | PULL | PUSH | UPDATE | NEW_BRANCH => {
             fill(
                 dc,
                 r,
@@ -715,6 +715,7 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
                 PULL => ("\u{e74b}", "Pull"),
                 PUSH => ("\u{e74a}", "Push"),
                 UPDATE => ("\u{e895}", "Update"),
+                NEW_BRANCH => ("\u{e710}", "Branch"),
                 _ => ("\u{e72c}", "Refresh"),
             };
             let split = r.top + (r.bottom - r.top) * 55 / 100;

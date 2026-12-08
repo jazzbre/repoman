@@ -34,7 +34,7 @@ use crate::settings::{Appearance, ColorScheme, FontChoice, PaneDividers, SavedWi
 use crate::ui::browser::{Browser, Inspector, Page};
 use crate::ui::conflicts::{ConflictBlock, LineRole};
 use crate::ui::diff::{Hunks, SplitDiff};
-use crate::vcs::{Action, Area, ProviderKind, RemoteCheckout};
+use crate::vcs::{branches::BranchOptions, Action, Area, ProviderKind, RemoteCheckout};
 use drawing::*;
 use palette::*;
 use std::cell::{Cell, RefCell};
@@ -1376,7 +1376,19 @@ struct Editor<'a> {
     initial: &'a str,
     suggested_folder: String,
     pull: Option<&'a PullForm>,
+    branch_options: Option<BranchOptions>,
     result: Option<PromptAnswer>,
+}
+
+const BRANCH_CHECKOUT: i32 = 316;
+const BRANCH_AUTOSTASH: i32 = 317;
+
+unsafe fn set_checked(window: HWND, id: i32, checked: bool) {
+    CheckDlgButton(window, id, if checked { BST_CHECKED } else { BST_UNCHECKED });
+}
+
+unsafe fn is_checked(window: HWND, id: i32) -> bool {
+    IsDlgButtonChecked(window, id) == BST_CHECKED
 }
 
 const PULL_REMOTE: i32 = 311;
@@ -1494,6 +1506,11 @@ unsafe extern "system" fn editor_proc(
             if let Some(form) = fields.pull {
                 fill_pull_form(window, form);
             }
+            if let Some(options) = fields.branch_options {
+                set_checked(window, BRANCH_CHECKOUT, options.checkout);
+                set_checked(window, BRANCH_AUTOSTASH, options.autostash);
+                EnableWindow(GetDlgItem(window, BRANCH_AUTOSTASH), options.checkout as i32);
+            }
             if !GetDlgItem(window, CHECKOUT_PROVIDER).is_null() {
                 for provider in CHECKOUT_PROVIDERS {
                     SendDlgItemMessageW(window, CHECKOUT_PROVIDER, CB_ADDSTRING, 0, wide(provider.name()).as_ptr() as isize);
@@ -1529,6 +1546,20 @@ unsafe extern "system" fn editor_proc(
                             }
                             None => alert(window, "Choose a remote branch to pull."),
                         }
+                        return 1;
+                    }
+                    if fields.branch_options.is_some() {
+                        let name = handle_text(GetDlgItem(window, 301)).trim().to_owned();
+                        if name.is_empty() {
+                            alert(window, "Enter a branch name.");
+                            return 1;
+                        }
+                        let options = BranchOptions {
+                            checkout: is_checked(window, BRANCH_CHECKOUT),
+                            autostash: is_checked(window, BRANCH_AUTOSTASH),
+                        };
+                        fields.result = Some(PromptAnswer::Branch(name, options));
+                        EndDialog(window, IDOK as isize);
                         return 1;
                     }
                     if !GetDlgItem(window, CHECKOUT_PROVIDER).is_null() {
@@ -1567,6 +1598,9 @@ unsafe extern "system" fn editor_proc(
                 }
                 IDCANCEL => {
                     EndDialog(window, IDCANCEL as isize);
+                }
+                BRANCH_CHECKOUT => {
+                    EnableWindow(GetDlgItem(window, BRANCH_AUTOSTASH), is_checked(window, BRANCH_CHECKOUT) as i32);
                 }
                 PULL_REMOTE if parameter >> 16 == CBN_SELCHANGE as usize => {
                     let editor = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Editor;
@@ -1670,6 +1704,7 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
         prompt => {
             let mut remembered_keys = Vec::new();
             let mut pull_form = None;
+            let mut branch_options = None;
             let (template, title, description, initial) = match prompt {
                 Prompt::Pull(form) => {
                     pull_form = Some(form);
@@ -1681,8 +1716,10 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
                     remembered_keys = keys;
                     (126, "Forget SSH passphrase".into(), None, String::new())
                 }
-                Prompt::BranchName { title, description, initial } =>
-                    (123, title, Some(description), initial),
+                Prompt::BranchName { title, description, initial, options } => {
+                    branch_options = options;
+                    (if options.is_some() { 129 } else { 123 }, title, Some(description), initial)
+                }
                 Prompt::ReviewFiles { title, description, files, indices } => {
                     let paths = indices.iter().map(|&index| files.status.changes[index].path.as_str())
                         .collect::<Vec<_>>().join("\r\n");
@@ -1719,6 +1756,7 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
                 initial: &initial,
                 suggested_folder: String::new(),
                 pull: pull_form.as_ref(),
+                branch_options,
                 result: None,
             };
             let result = unsafe {

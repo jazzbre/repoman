@@ -1,6 +1,7 @@
 use super::history::Reference;
 use super::process::Client;
 use super::{Outcome, ProviderKind, Repository};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub(super) const REFERENCE_FORMAT: &str = "--format=%(refname)%09%(HEAD)%09%(symref)%09%(upstream:short)%09%(upstream:remotename)%09%(upstream:remoteref)";
@@ -87,6 +88,37 @@ impl BranchAction {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BranchOptions {
+    pub checkout: bool,
+    pub autostash: bool,
+}
+
+impl Default for BranchOptions {
+    fn default() -> Self {
+        Self { checkout: true, autostash: false }
+    }
+}
+
+impl BranchOptions {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn switches(self, action: BranchAction) -> bool {
+        match action {
+            BranchAction::Switch | BranchAction::Track => true,
+            BranchAction::Create => self.checkout,
+            _ => false,
+        }
+    }
+}
+
+pub fn blocked_by_local_changes(error: &str) -> bool {
+    error.contains("would be overwritten by checkout")
+}
+
 pub struct PullRequest {
     pub remote: String,
     pub branch: String,
@@ -129,6 +161,7 @@ pub fn apply(
     branch: &Reference,
     expected_current: Option<&str>,
     new_name: &str,
+    options: BranchOptions,
 ) -> Outcome<String> {
     if repository.kind != ProviderKind::Git {
         return Err("Branch operations require Git.".into());
@@ -164,12 +197,32 @@ pub fn apply(
         if String::from_utf8_lossy(&checked).trim_end() != new_name {
             return Err("Enter a literal branch name.".into());
         }
+        let local = git().args(&["for-each-ref", "--format=%(refname)", "refs/heads"]).output()?;
+        let local = String::from_utf8_lossy(&local);
+        let renamed = (action == BranchAction::Rename).then_some(selected.name.as_str());
+        for existing in local.lines().filter_map(|line| line.strip_prefix("refs/heads/")).filter(|name| Some(*name) != renamed) {
+            if existing == new_name {
+                return Err(format!("A branch named {new_name} already exists."));
+            }
+            let (folder, nested) = if new_name.starts_with(&format!("{existing}/")) {
+                (existing, new_name)
+            }
+            else {
+                (new_name, existing)
+            };
+            if nested.starts_with(&format!("{folder}/")) {
+                return Err(format!(
+                    "{new_name} can't be created because the branch {existing} exists. Git can't have a branch named {folder} and branches inside {folder}/ at the same time. Rename or delete {existing}, or pick another name."
+                ));
+            }
+        }
     }
     let name = &selected.name;
     let target = &selected.target;
     let mut command = match action {
         BranchAction::Switch => git().args(&["switch", "--no-guess", "--", name]),
         BranchAction::Track => git().args(&["switch", "--track", "-c", new_name, "--", target]),
+        BranchAction::Create if options.checkout => git().args(&["switch", "--no-track", "-c", new_name, target]),
         BranchAction::Create => git().args(&["branch", "--no-track", "--", new_name, target]),
         BranchAction::Merge => git().args(&["merge", "--no-edit", "--", target]),
         BranchAction::Rename => git().args(&["branch", "-m", "--", name, new_name]),
@@ -184,11 +237,23 @@ pub fn apply(
             git().args(&["push", "--no-follow-tags", "--", &upstream.remote, &refspec])
         }
     };
-    let output = command.output()?;
-    let summary = String::from_utf8_lossy(&output);
-    Ok(summary
-        .lines()
-        .last()
-        .unwrap_or("Branch operation complete.")
-        .into())
+    let summarize = |output: Vec<u8>| String::from_utf8_lossy(&output).lines().last().unwrap_or("Branch operation complete.").to_owned();
+    if !(options.autostash && options.switches(action)) {
+        return command.output().map(summarize);
+    }
+    let stash_top = || git().args(&["rev-parse", "-q", "--verify", "refs/stash"]).output().ok();
+    let previous_stash = stash_top();
+    git().args(&["stash", "push", "--include-untracked", "-m", "RepoMan: switching branches"]).output()?;
+    let stashed = stash_top() != previous_stash;
+    let switched = command.output().map(summarize);
+    if !stashed {
+        return switched;
+    }
+    let reapplied = git().args(&["stash", "pop"]).output();
+    match (switched, reapplied) {
+        (Ok(summary), Ok(_)) => Ok(summary),
+        (Ok(_), Err(_)) => Err("Switched branches, but your local changes conflict with this branch. Resolve the conflicts. Your changes are also kept in the stash.".into()),
+        (Err(error), Ok(_)) => Err(error),
+        (Err(error), Err(_)) => Err(format!("{error} Your local changes are kept in the stash.")),
+    }
 }

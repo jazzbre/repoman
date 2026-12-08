@@ -18,10 +18,11 @@ impl Provider for Git {
     fn features(&self) -> ProviderFeatures {
         ProviderFeatures {
             commit_source: CommitSource::Index,
-            remote_actions: &[
+            toolbar_actions: &[
                 Action::Fetch,
                 Action::Branch(branches::BranchAction::Pull),
                 Action::Branch(branches::BranchAction::Push),
+                Action::Branch(branches::BranchAction::Create),
             ],
         }
     }

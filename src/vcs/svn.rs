@@ -27,7 +27,7 @@ impl Provider for Subversion {
     fn features(&self) -> ProviderFeatures {
         ProviderFeatures {
             commit_source: CommitSource::Selection,
-            remote_actions: &[Action::Update],
+            toolbar_actions: &[Action::Update],
         }
     }
 
