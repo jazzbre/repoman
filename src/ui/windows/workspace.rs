@@ -18,6 +18,7 @@ fn layout_dpi(window: HWND) -> i32 {
 const REFERENCE_GROUPS: [&str; 4] = ["Branches", "Remotes", "Tags", "Stashes"];
 const REMOTE_BUTTON_START: i32 = 141;
 const REMOTE_BUTTON_WIDTH: i32 = 52;
+const FILE_HEADER_HEIGHT: i32 = 62;
 
 struct Frame {
     width: i32,
@@ -104,7 +105,7 @@ pub(super) unsafe fn background(window: HWND, dc: HDC, data: &Surface) {
             frame.side,
             frame.view_top,
             frame.middle,
-            frame.view_top + 30,
+            frame.view_top + FILE_HEADER_HEIGHT,
             colors.panel,
         );
         let division = frame.staged_top;
@@ -178,7 +179,7 @@ pub(super) unsafe fn control_color(message: u32, parameter: usize, data: isize) 
     let color = match id {
         WORKSPACE_LABEL | REPOSITORIES => colors.chrome,
         REVISION_TITLE | FILES_HEADER => colors.inspect,
-        MESSAGE | DESCRIPTION | REF_FILTER => colors.field,
+        MESSAGE | DESCRIPTION | REF_FILTER | FILE_FILTER => colors.field,
         OLD_LABEL | NEW_LABEL | DIFF_HEADER => colors.canvas,
         _ => colors.panel,
     };
@@ -617,7 +618,7 @@ impl Window {
             self.send(id, LVM_SETTEXTBKCOLOR, 0, background as isize);
             self.send(id, LVM_SETTEXTCOLOR, 0, colors.ink as isize);
         }
-        for id in [WORKSPACE, REPOSITORIES, DIFF, REVISION_SUMMARY, MESSAGE, DESCRIPTION, REF_FILTER] {
+        for id in [WORKSPACE, REPOSITORIES, DIFF, REVISION_SUMMARY, MESSAGE, DESCRIPTION, REF_FILTER, FILE_FILTER] {
             SetWindowTheme(self.control(id), theme, null());
         }
         self.send(REPOSITORIES, LB_SETITEMHEIGHT, 0, units(self.handle, 25) as isize);
@@ -691,6 +692,14 @@ impl Window {
                 (units(self.handle, 6) * 65537) as isize,
             );
         }
+        self.send(FILE_FILTER, 0x1501, 1, wide("Filter files").as_ptr() as isize);
+        self.send(
+            FILE_FILTER,
+            EM_SETMARGINS,
+            3,
+            (units(self.handle, filter_box::SEARCH_MARGIN) | units(self.handle, filter_box::BUTTONS_MARGIN) << 16) as isize,
+        );
+        SetWindowSubclass(self.control(FILE_FILTER), Some(filter_box::filter_box), 1, 0);
         for id in [DIFF, REVISION_SUMMARY] {
             self.send(id, WM_USER + 53, 0, 2 * 1024 * 1024);
             SetWindowSubclass(self.control(id), Some(themed_when_disabled), 1, 0);
@@ -780,6 +789,7 @@ impl Window {
                 height - content_top - 158,
             );
             for id in [
+                FILE_FILTER,
                 CHANGES_LABEL,
                 FILE_LIST_MENU,
                 CHANGES,
@@ -821,25 +831,27 @@ impl Window {
                 self.visible(id, !commit_summary && split);
             }
             let (diff_left, diff_top, diff_bottom) = if local_changes {
+                let header_top = content_top + FILE_HEADER_HEIGHT - 30;
+                place(FILE_FILTER, side + 8, content_top + 5, files_edge - side - 16, 23);
                 place(
                     CHANGES_LABEL,
                     side + 9,
-                    content_top + 3,
+                    header_top + 3,
                     files_edge - side - 121,
                     24,
                 );
-                place(PREPARE, files_edge - 78, content_top + 4, 70, 21);
-                place(FILE_LIST_MENU, files_edge - 109, content_top + 4, 27, 21);
+                place(PREPARE, files_edge - 78, header_top + 4, 70, 21);
+                place(FILE_LIST_MENU, files_edge - 109, header_top + 4, 27, 21);
                 place(
                     CHANGES,
                     side,
-                    content_top + 30,
+                    content_top + FILE_HEADER_HEIGHT,
                     files_edge - side - 1,
                     if surface.shows_staging_area() {
-                        staged_top - content_top - 30
+                        staged_top - content_top - FILE_HEADER_HEIGHT
                     }
                     else {
-                        height - content_top - 30
+                        height - content_top - FILE_HEADER_HEIGHT
                     },
                 );
                 place(

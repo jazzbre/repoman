@@ -33,6 +33,7 @@ pub(super) struct Fonts {
     pub small: HFONT,
     pub mono: HFONT,
     pub icon: HFONT,
+    pub small_icon: HFONT,
     pub code_character_width: i32,
 }
 
@@ -57,6 +58,7 @@ impl Fonts {
             bold: font(&interface.family, normal_height, 600),
             small: font(&interface.family, normal_height * 9 / 10, 400),
             icon: font("Segoe MDL2 Assets", normal_height * 4 / 3, 400),
+            small_icon: font("Segoe MDL2 Assets", normal_height * 5 / 6, 400),
             mono,
             code_character_width: metrics.tmAveCharWidth.max(1),
         }
@@ -65,7 +67,7 @@ impl Fonts {
 
 impl Drop for Fonts {
     fn drop(&mut self) {
-        for font in [self.normal, self.small, self.bold, self.mono, self.icon] {
+        for font in [self.normal, self.small, self.bold, self.mono, self.icon, self.small_icon] {
             unsafe { DeleteObject(font) };
         }
     }

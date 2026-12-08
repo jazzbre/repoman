@@ -1,0 +1,164 @@
+use super::*;
+use windows_sys::Win32::UI::Shell::DefSubclassProc;
+
+pub(super) const SEARCH_MARGIN: i32 = 24;
+const BUTTON_WIDTH: i32 = 22;
+pub(super) const BUTTONS_MARGIN: i32 = BUTTON_WIDTH * 2 + 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilterButton {
+    Clear,
+    Regex,
+}
+
+unsafe fn button_bounds(window: HWND) -> [(FilterButton, RECT); 2] {
+    let mut bounds: RECT = zeroed();
+    GetClientRect(window, &mut bounds);
+    let width = workspace::units(window, BUTTON_WIDTH);
+    let regex = rect(bounds.right - width - 1, bounds.top + 1, bounds.right - 1, bounds.bottom - 1);
+    let clear = rect(regex.left - width, regex.top, regex.left, regex.bottom);
+    [(FilterButton::Clear, clear), (FilterButton::Regex, regex)]
+}
+
+unsafe fn button_at(window: HWND, point: POINT) -> Option<FilterButton> {
+    let has_text = GetWindowTextLengthW(window) > 0;
+    button_bounds(window)
+        .into_iter()
+        .filter(|(button, _)| has_text || *button != FilterButton::Clear)
+        .find(|(_, area)| PtInRect(area, point) != 0)
+        .map(|(button, _)| button)
+}
+
+unsafe fn invalidate_buttons(window: HWND) {
+    let [(_, clear), (_, regex)] = button_bounds(window);
+    let area = rect(clear.left, clear.top, regex.right, regex.bottom);
+    InvalidateRect(window, &area, 0);
+}
+
+pub(super) unsafe extern "system" fn filter_box(
+    window: HWND,
+    message: u32,
+    parameter: WPARAM,
+    data: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    match message {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            let point = POINT {
+                x: (data & 0xffff) as i16 as i32,
+                y: ((data >> 16) & 0xffff) as i16 as i32,
+            };
+            match button_at(window, point) {
+                Some(FilterButton::Clear) => {
+                    SetWindowTextW(window, w!(""));
+                    SetFocus(window);
+                    return 0;
+                }
+                Some(FilterButton::Regex) => {
+                    PostMessageW(GetParent(window), WM_COMMAND, FILTER_REGEX as usize, 0);
+                    return 0;
+                }
+                None => {}
+            }
+        }
+        WM_SETCURSOR if (data & 0xffff) as u32 == HTCLIENT => {
+            let mut point: POINT = zeroed();
+            GetCursorPos(&mut point);
+            ScreenToClient(window, &mut point);
+            if button_at(window, point).is_some() {
+                SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+                return 1;
+            }
+        }
+        _ => {}
+    }
+    let result = DefSubclassProc(window, message, parameter, data);
+    match message {
+        WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE => {
+            InvalidateRect(window, null(), 0);
+        }
+        WM_SETTEXT | WM_CHAR | WM_KEYDOWN | WM_CUT | WM_PASTE | WM_CLEAR | WM_UNDO => {
+            invalidate_buttons(window);
+        }
+        WM_PAINT | WM_PRINTCLIENT => {
+            let dc = if message == WM_PAINT {
+                GetDC(window)
+            }
+            else {
+                parameter as HDC
+            };
+            paint(window, dc);
+            if message == WM_PAINT {
+                ReleaseDC(window, dc);
+            }
+        }
+        _ => {}
+    }
+    result
+}
+
+unsafe fn paint(window: HWND, dc: HDC) {
+    let Some(surface) = surface(GetParent(window)).and_then(|surface| surface.try_borrow().ok()) else {
+        return;
+    };
+    let colors = palette();
+    let mut bounds: RECT = zeroed();
+    GetClientRect(window, &mut bounds);
+    let enabled = IsWindowEnabled(window) != 0;
+    let quiet_ink = if enabled {
+        colors.muted
+    }
+    else {
+        colors.disabled
+    };
+    let search = rect(bounds.left, bounds.top, bounds.left + workspace::units(window, SEARCH_MARGIN), bounds.bottom);
+    fill(dc, search, colors.field);
+    label(dc, surface.fonts.small_icon, quiet_ink, "\u{e721}", search, DT_CENTER);
+    for (button, area) in button_bounds(window) {
+        fill(dc, area, colors.field);
+        match button {
+            FilterButton::Clear => {
+                if GetWindowTextLengthW(window) > 0 {
+                    label(dc, surface.fonts.small_icon, quiet_ink, "\u{e711}", area, DT_CENTER);
+                }
+            }
+            FilterButton::Regex => {
+                let ink = if !enabled {
+                    colors.disabled
+                }
+                else if surface.file_filter_regex {
+                    fill(dc, area, colors.selected);
+                    colors.ink
+                }
+                else {
+                    colors.muted
+                };
+                label(dc, surface.fonts.bold, ink, ".*", area, DT_CENTER);
+            }
+        }
+    }
+    let border = if surface.file_filter_invalid && enabled {
+        colors.removed_ink
+    }
+    else if GetFocus() == window {
+        colors.accent
+    }
+    else {
+        colors.edge
+    };
+    outline(dc, &bounds, border);
+}
+
+impl Window {
+    pub fn show_file_filter(&self, regex: bool, invalid: bool) {
+        let mut surface = self.surface.borrow_mut();
+        if (surface.file_filter_regex, surface.file_filter_invalid) == (regex, invalid) {
+            return;
+        }
+        surface.file_filter_regex = regex;
+        surface.file_filter_invalid = invalid;
+        drop(surface);
+        unsafe { InvalidateRect(self.control(FILE_FILTER), null(), 0) };
+    }
+}

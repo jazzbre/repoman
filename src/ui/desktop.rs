@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 #[path = "context.rs"]
 mod context;
 use context::{ContextSelection, ContextRequest};
@@ -118,6 +119,7 @@ impl Refresh {
         previous: Option<&WorkingFiles>,
         options: FileListOptions,
         collapsed: Arc<CollapsedFolders>,
+        filter_text: Arc<str>,
     ) -> Self {
         let previous_rows = previous
             .filter(|previous| !Arc::ptr_eq(&previous.status, &snapshot))
@@ -145,7 +147,7 @@ impl Refresh {
             .iter()
             .any(|change| change.area == Area::Blocked);
         Self {
-            snapshot: Arc::new(WorkingFiles::build(snapshot, options, collapsed)),
+            snapshot: Arc::new(WorkingFiles::build(snapshot, options, collapsed, filter_text)),
             previous_rows,
             staged_count,
             has_conflicts,
@@ -177,11 +179,13 @@ impl Operation {
 struct RepositoryView {
     snapshot: Option<Arc<WorkingFiles>>,
     collapsed: Arc<CollapsedFolders>,
+    file_filter: Arc<str>,
     staged_count: usize,
     has_conflicts: bool,
     operation: Operation,
     fetching: bool,
     refresh_after_read: bool,
+    scan_started: Option<Instant>,
     file_task: Option<&'static str>,
     selection: Arc<Vec<usize>>,
     selected_areas: HashSet<Area>,
@@ -202,11 +206,13 @@ impl Default for RepositoryView {
         Self {
             snapshot: None,
             collapsed: Arc::default(),
+            file_filter: Arc::from(""),
             staged_count: 0,
             has_conflicts: false,
             operation: Operation::Ready,
             fetching: false,
             refresh_after_read: false,
+            scan_started: None,
             file_task: None,
             selection: Arc::default(),
             selected_areas: HashSet::new(),
@@ -442,6 +448,7 @@ pub(super) fn run(window: Window, library_directory: PathBuf) {
             Event::ToggleReferenceGroup { row, expand } => desktop.window.toggle_reference_group(row, expand),
             Event::RenderDiff => desktop.window.render_diff_batch(),
             Event::DiffPointer => desktop.window.update_patch_buttons(),
+            Event::ReturnedToApp => desktop.refresh_on_return(),
             Event::Selection(id) => desktop.selection_changed(id),
             Event::ToggleFolder(files, group, folder) => {
                 if let Some(repository) = desktop.active() {
@@ -713,6 +720,7 @@ impl Desktop {
             let view = self.views.entry(repository.root.clone()).or_default();
             self.window.set_text(MESSAGE, &view.draft);
             self.window.set_text(DESCRIPTION, &view.description);
+            self.window.set_text(FILE_FILTER, &view.file_filter);
             self.window.set_text(TITLE, &repository.name());
             self.window.show_snapshot(view.snapshot.clone(), &view.selection);
             self.update_browser();
@@ -728,6 +736,7 @@ impl Desktop {
             self.window
                 .set_text(LOCATION, "Add a local repository to get started.");
             self.window.set_text(MESSAGE, "");
+            self.window.set_text(FILE_FILTER, "");
             self.window.set_text(DIFF_LABEL, "Diff");
             self.window.set_text(CHANGES_LABEL, "Changes");
             self.window.set_text(PREPARE, "Stage");
@@ -788,6 +797,7 @@ impl Desktop {
             LOCAL_PAGE,
             HISTORY_PAGE_BUTTON,
             REF_FILTER,
+            FILE_FILTER,
             REFS,
             SPLIT_OLD,
             SPLIT_NEW,
@@ -872,11 +882,23 @@ impl Desktop {
         else {
             "Working copy"
         };
+        self.window.show_file_filter(
+            self.settings.file_list.regex_filter,
+            view.snapshot.as_ref().is_some_and(|files| files.filter_error.is_some()),
+        );
         if let Some(files) = &view.snapshot {
             let [working, staged] = files.file_counts;
+            let count = |group: usize| {
+                if files.is_filtered() {
+                    format!("{} of {}", files.matched_counts[group], files.file_counts[group])
+                }
+                else {
+                    files.file_counts[group].to_string()
+                }
+            };
             self.window.set_text(LOCAL_PAGE, &format!("Local Changes ({})", working + staged));
-            self.window.set_text(CHANGES_LABEL, &format!("{group} ({working})"));
-            self.window.set_text(STAGED_LABEL, &format!("Staged ({staged})"));
+            self.window.set_text(CHANGES_LABEL, &format!("{group} ({})", count(0)));
+            self.window.set_text(STAGED_LABEL, &format!("Staged ({})", count(1)));
             let reference = &files.status.reference;
             self.window.set_text(LOCATION, reference.split("...").next().unwrap_or(reference));
         }
@@ -1007,6 +1029,7 @@ impl Desktop {
                     .as_ref()
                     .or(view.browser.log_error.as_ref())
                     .or(view.browser.error.as_ref())
+                    .or(view.snapshot.as_ref().and_then(|files| files.filter_error.as_ref()))
                     .or_else(|| {
                         let cached = view.cached_diff.as_ref()?;
                         (view.browser.page == Page::Local && view.selected().next() == Some(&cached.change))
@@ -1051,6 +1074,24 @@ impl Desktop {
         self.load_files(repository, None);
     }
 
+    fn refresh_on_return(&mut self) {
+        const RECENT_SCAN: Duration = Duration::from_secs(2);
+        let Some(repository) = self.active() else {
+            return;
+        };
+        let Some(view) = self.views.get_mut(&repository.root) else {
+            return;
+        };
+        if view.scan_started.is_some_and(|started| started.elapsed() < RECENT_SCAN) {
+            return;
+        }
+        match view.operation {
+            Operation::Ready => self.scan(repository),
+            Operation::Scanning | Operation::Listing => view.refresh_after_read = true,
+            Operation::Writing(_) => {}
+        }
+    }
+
     fn rebuild_files(&mut self, repository: Repository) {
         let view = &self.views[&repository.root];
         let cached = view.snapshot.as_ref().filter(|_| view.error.is_none())
@@ -1069,10 +1110,12 @@ impl Desktop {
             Operation::Listing
         }
         else {
+            view.scan_started = Some(Instant::now());
             Operation::Scanning
         };
         let previous = view.snapshot.clone();
         let collapsed = view.collapsed.clone();
+        let filter_text = view.file_filter.clone();
         let keys = self.settings.effective_keys(&repository.root).to_owned();
         self.background(move || {
             let result = match cached {
@@ -1082,7 +1125,7 @@ impl Desktop {
                     .map(Arc::new),
             };
             Reply::Scanned(repository, options, result.map(|status| {
-                Refresh::prepare(status, previous.as_deref(), options, collapsed)
+                Refresh::prepare(status, previous.as_deref(), options, collapsed, filter_text)
             }))
         });
         self.controls();
@@ -1289,7 +1332,7 @@ impl Desktop {
     }
 
     fn command(&mut self, id: i32) {
-        if !matches!(id, STATUS | MESSAGE | DESCRIPTION | REF_FILTER) {
+        if !matches!(id, STATUS | MESSAGE | DESCRIPTION | REF_FILTER | FILE_FILTER) {
             self.notice.clear();
             self.closing = false;
             self.close_confirmed = false;
@@ -1305,7 +1348,7 @@ impl Desktop {
                 }
             }
             FILE_LIST_MENU => self.window.show_file_list_menu(self.settings.file_list),
-            VIEW_LIST..=SORT_DESCENDING => {
+            VIEW_LIST..=FILTER_REGEX => {
                 let mut settings = (*self.settings).clone();
                 let options = &mut settings.file_list;
                 match id {
@@ -1318,6 +1361,7 @@ impl Desktop {
                     SORT_STATUS => options.sort = FileSort::Status,
                     SORT_EXTENSION => options.sort = FileSort::Extension,
                     SORT_DESCENDING => options.descending = !options.descending,
+                    FILTER_REGEX => options.regex_filter = !options.regex_filter,
                     _ => return,
                 }
                 if *options != self.settings.file_list {
@@ -1433,6 +1477,16 @@ impl Desktop {
             SELECT_ALL_CHANGES => {
                 self.window.select_all_changes();
                 self.sync_selection();
+            }
+            FILE_FILTER => {
+                if let Some(repository) = self.active() {
+                    let text = self.window.text(FILE_FILTER);
+                    let view = self.views.get_mut(&repository.root).unwrap();
+                    if *view.file_filter != *text {
+                        view.file_filter = Arc::from(text);
+                        self.rebuild_files(repository);
+                    }
+                }
             }
             MESSAGE | DESCRIPTION => {
                 if let Some(repository) = self.active() {
@@ -2020,10 +2074,11 @@ impl Desktop {
                     self.scan(repository);
                     return;
                 }
-                let folders_changed = result.as_ref().is_ok_and(|refresh| {
+                let view_changed = result.as_ref().is_ok_and(|refresh| {
                     !Arc::ptr_eq(&refresh.snapshot.collapsed, &view.collapsed)
+                        || !Arc::ptr_eq(&refresh.snapshot.filter_text, &view.file_filter)
                 });
-                if is_active && (options != self.settings.file_list || folders_changed) {
+                if is_active && (options != self.settings.file_list || view_changed) {
                     let cached = result.ok().map(|refresh| refresh.snapshot.status.clone());
                     self.load_files(repository, cached);
                     return;

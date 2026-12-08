@@ -71,6 +71,7 @@ pub const FILE_LIST_MENU: i32 = 152;
 pub const PULL: i32 = 153;
 pub const PUSH: i32 = 154;
 pub const UPDATE: i32 = 155;
+pub const FILE_FILTER: i32 = 156;
 pub const VIEW_LIST: i32 = 220;
 pub const VIEW_TREE: i32 = 221;
 pub const HIDE_UNTRACKED: i32 = 222;
@@ -80,6 +81,7 @@ pub const SORT_FILENAME: i32 = 225;
 pub const SORT_STATUS: i32 = 226;
 pub const SORT_EXTENSION: i32 = 227;
 pub const SORT_DESCENDING: i32 = 228;
+pub const FILTER_REGEX: i32 = 229;
 
 pub const REMOTE_BUTTONS: [(i32, Action); 4] = [
     (FETCH, Action::Fetch),
@@ -153,5 +155,6 @@ pub enum Event {
     Wake,
     RenderDiff,
     DiffPointer,
+    ReturnedToApp,
     ToggleReferenceGroup { row: usize, expand: Option<bool> },
 }

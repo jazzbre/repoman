@@ -1,5 +1,6 @@
 use crate::settings::{FileListOptions, FileSort};
 use crate::vcs::{Area, Change, Snapshot};
+use regex::{Regex, RegexBuilder};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{is_separator, Path};
@@ -17,10 +18,31 @@ pub struct WorkingFiles {
     pub status: Arc<Snapshot>,
     pub options: FileListOptions,
     pub collapsed: Arc<CollapsedFolders>,
+    pub filter_text: Arc<str>,
+    pub filter_error: Option<String>,
     pub rows: [Vec<FileRow>; 2],
     pub positions: Vec<Option<usize>>,
     pub file_counts: [usize; 2],
+    pub matched_counts: [usize; 2],
     pub visible_changes: [usize; 2],
+}
+
+fn compile_filter(text: &str, regex: bool) -> Result<Option<Regex>, String> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let pattern = if regex {
+        text.to_owned()
+    }
+    else {
+        regex::escape(text)
+    };
+    RegexBuilder::new(&pattern)
+        .case_insensitive(true)
+        .size_limit(1 << 20)
+        .build()
+        .map(Some)
+        .map_err(|error| format!("Invalid filter pattern. {error}"))
 }
 
 pub fn filename(path: &str) -> &str {
@@ -48,10 +70,16 @@ impl WorkingFiles {
         status: Arc<Snapshot>,
         options: FileListOptions,
         collapsed: Arc<CollapsedFolders>,
+        filter_text: Arc<str>,
     ) -> Self {
         let mut positions = vec![None; status.changes.len()];
         let mut file_counts = [0; 2];
+        let mut matched_counts = [0; 2];
         let mut visible_changes = [0; 2];
+        let (filter, filter_error) = match compile_filter(&filter_text, options.regex_filter) {
+            Ok(filter) => (filter, None),
+            Err(error) => (None, Some(error)),
+        };
         let rows = std::array::from_fn(|group| {
             let mut indices: Vec<_> = status.groups[group]
                 .iter()
@@ -63,6 +91,10 @@ impl WorkingFiles {
                 })
                 .collect();
             file_counts[group] = indices.len();
+            if let Some(filter) = &filter {
+                indices.retain(|&index| filter.is_match(&status.changes[index].path));
+            }
+            matched_counts[group] = indices.len();
             let rows = if options.tree {
                 tree_rows(&status.changes, &indices, options, &collapsed[group])
             }
@@ -98,11 +130,18 @@ impl WorkingFiles {
             status,
             options,
             collapsed,
+            filter_text,
+            filter_error,
             rows,
             positions,
             file_counts,
+            matched_counts,
             visible_changes,
         }
+    }
+
+    pub fn is_filtered(&self) -> bool {
+        !self.filter_text.is_empty() && self.filter_error.is_none()
     }
 
     pub fn row_path<'a>(&'a self, row: &'a FileRow) -> &'a str {

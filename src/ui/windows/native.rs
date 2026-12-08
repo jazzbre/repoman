@@ -20,6 +20,7 @@ mod placement;
 mod splash;
 #[path = "patch.rs"]
 mod patch;
+mod filter_box;
 #[path = "workspace.rs"]
 mod workspace;
 use super::controls::*;
@@ -166,6 +167,10 @@ unsafe extern "system" fn main_proc(
             queue(window, Event::Wake);
             1
         }
+        WM_ACTIVATEAPP if parameter != 0 => {
+            queue(window, Event::ReturnedToApp);
+            0
+        }
         WM_GETMINMAXINFO => {
             let minimum = &mut *(data as *mut MINMAXINFO);
             if let Some(size) = placement::minimum_window_size(window) {
@@ -179,7 +184,7 @@ unsafe extern "system" fn main_proc(
             let relevant = match id {
                 WORKSPACE => notification == CBN_SELCHANGE,
                 REPOSITORIES => notification == LBN_SELCHANGE,
-                MESSAGE | DESCRIPTION | REF_FILTER => notification == EN_CHANGE,
+                MESSAGE | DESCRIPTION | REF_FILTER | FILE_FILTER => notification == EN_CHANGE,
                 IDCANCEL | IDOK => false,
                 _ => notification == BN_CLICKED,
             };
@@ -731,6 +736,9 @@ impl Window {
             if (VIEW_LIST..=SORT_DESCENDING).contains(&id) {
                 return self.command_enabled(FILE_LIST_MENU);
             }
+            if id == FILTER_REGEX {
+                return self.command_enabled(FILE_FILTER);
+            }
             if id == FILE_OPEN {
                 return IsWindowEnabled(self.control(REVISION_FILES)) != 0;
             }
@@ -1221,6 +1229,15 @@ impl Window {
                             return Some(Event::Command(FILE_OPEN))
                         }
                         VK_F5 => return Some(Event::Command(REFRESH)),
+                        0x46 if control && self.command_enabled(FILE_FILTER) => {
+                            SetFocus(self.control(FILE_FILTER));
+                            self.send(FILE_FILTER, EM_SETSEL, 0, -1);
+                            continue;
+                        }
+                        VK_ESCAPE if GetFocus() == self.control(FILE_FILTER) => {
+                            self.set_text(FILE_FILTER, "");
+                            continue;
+                        }
                         VK_RETURN if control => return Some(Event::Command(COMMIT)),
                         0x4F if control => return Some(Event::Command(ADD_REPO)),
                         0x41 if control

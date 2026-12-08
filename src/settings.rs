@@ -132,6 +132,7 @@ pub struct FileListOptions {
     pub show_ignored: bool,
     pub sort: FileSort,
     pub descending: bool,
+    pub regex_filter: bool,
 }
 
 impl FileListOptions {
