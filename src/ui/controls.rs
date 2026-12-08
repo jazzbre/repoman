@@ -96,6 +96,7 @@ pub const SHOW_REMOTES: i32 = 232;
 pub const SHOW_TAGS: i32 = 233;
 pub const FIRST_PARENT: i32 = 234;
 pub const HISTORY_REGEX: i32 = 235;
+pub const ACTIVITY_LOG: i32 = 236;
 
 pub const TOOLBAR_BUTTONS: [(i32, Action); 5] = [
     (FETCH, Action::Fetch),

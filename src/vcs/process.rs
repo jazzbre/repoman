@@ -2,7 +2,63 @@ use super::{Outcome, ProviderKind, PREVIEW_LIMIT};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const ACTIVITY_LIMIT: usize = 300;
+const ACTIVITY_OUTPUT_LIMIT: usize = 2000;
+
+struct ActivityEntry {
+    finished: Instant,
+    directory: PathBuf,
+    command_line: String,
+    duration: Duration,
+    result: String,
+}
+
+static ACTIVITY: Mutex<VecDeque<ActivityEntry>> = Mutex::new(VecDeque::new());
+
+pub fn activity_report() -> String {
+    let now = Instant::now();
+    let entries = ACTIVITY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut report = String::new();
+    for entry in entries.iter().rev() {
+        let folder = entry.directory.file_name().unwrap_or(entry.directory.as_os_str()).to_string_lossy();
+        let _ = write!(
+            report,
+            "{} ago · {folder} · {} ms · {}\r\n  {}\r\n",
+            age(now.duration_since(entry.finished)),
+            entry.duration.as_millis(),
+            entry.result.lines().next().unwrap_or(""),
+            entry.command_line,
+        );
+        for line in entry.result.lines().skip(1) {
+            let _ = write!(report, "  {line}\r\n");
+        }
+        report.push_str("\r\n");
+    }
+    if report.is_empty() {
+        report.push_str("No commands have run yet.");
+    }
+    report
+}
+
+fn without_url_credentials(argument: &str) -> std::borrow::Cow<'_, str> {
+    static CREDENTIALS: OnceLock<regex::Regex> = OnceLock::new();
+    CREDENTIALS
+        .get_or_init(|| regex::Regex::new(r"://[^/@\s]+@").unwrap())
+        .replace_all(argument, "://***@")
+}
+
+fn age(elapsed: Duration) -> String {
+    match elapsed.as_secs() {
+        seconds @ 0..=59 => format!("{seconds} s"),
+        seconds @ 60..=3599 => format!("{} min", seconds / 60),
+        seconds => format!("{} h", seconds / 3600),
+    }
+}
 
 fn shell_argument(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
@@ -141,6 +197,44 @@ impl Client {
         self
     }
 
+    fn record_exit(&self, started: Instant, status: std::process::ExitStatus, stderr: &[u8]) {
+        let summary = match status.code() {
+            Some(0) => "ok".to_owned(),
+            Some(code) => format!("exit {code}"),
+            None => "terminated".to_owned(),
+        };
+        self.record(started, summary, stderr);
+    }
+
+    fn record(&self, started: Instant, mut result: String, stderr: &[u8]) {
+        let details = String::from_utf8_lossy(&stderr[..stderr.len().min(ACTIVITY_OUTPUT_LIMIT)]);
+        for line in details.lines().map(str::trim_end).filter(|line| !line.is_empty()) {
+            result.push('\n');
+            result.push_str(line);
+        }
+        let mut command_line = self.command.get_program().to_string_lossy().into_owned();
+        for argument in self.command.get_args() {
+            command_line.push(' ');
+            command_line.push_str(&without_url_credentials(&argument.to_string_lossy()));
+        }
+        let entry = ActivityEntry {
+            finished: Instant::now(),
+            directory: self.command.get_current_dir().map(Path::to_path_buf).unwrap_or_default(),
+            command_line,
+            duration: started.elapsed(),
+            result,
+        };
+        let mut entries = ACTIVITY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if entries.len() == ACTIVITY_LIMIT {
+            entries.pop_front();
+        }
+        entries.push_back(entry);
+    }
+
+    fn record_launch_failure(&self, started: Instant, error: &io::Error) {
+        self.record(started, format!("could not start: {error}"), &[]);
+    }
+
     pub fn output(&mut self) -> Outcome<Vec<u8>> {
         self.output_accepting(&[0])
     }
@@ -150,7 +244,12 @@ impl Client {
     }
 
     fn output_accepting(&mut self, exit_codes: &[i32]) -> Outcome<Vec<u8>> {
-        let output = self.command.output().map_err(|error| self.launch_error(error))?;
+        let started = Instant::now();
+        let output = self.command.output().map_err(|error| {
+            self.record_launch_failure(started, &error);
+            self.launch_error(error)
+        })?;
+        self.record_exit(started, output.status, &output.stderr);
         if !output.status.code().is_some_and(|code| exit_codes.contains(&code)) {
             return Err(self.failure(&output));
         }
@@ -158,12 +257,16 @@ impl Client {
     }
 
     pub fn each_record(&mut self, separator: u8, mut visit: impl FnMut(&[u8]) -> bool) -> Outcome<()> {
+        let started = Instant::now();
         let mut child = self
             .command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| self.launch_error(error))?;
+            .map_err(|error| {
+                self.record_launch_failure(started, &error);
+                self.launch_error(error)
+            })?;
         let mut stdout = child.stdout.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
         let errors = std::thread::spawn(move || {
@@ -194,6 +297,7 @@ impl Client {
         if stopped {
             let _ = child.kill();
             let _ = child.wait();
+            self.record(started, "stopped early".into(), &[]);
             return Ok(());
         }
         if !pending.is_empty() {
@@ -201,6 +305,7 @@ impl Client {
         }
         let status = child.wait().map_err(|error| error.to_string())?;
         let stderr = errors.join().unwrap_or_default();
+        self.record_exit(started, status, &stderr);
         if !status.success() {
             return Err(self.failure(&std::process::Output { status, stdout: Vec::new(), stderr }));
         }
@@ -208,19 +313,24 @@ impl Client {
     }
 
     pub fn with_input(&mut self, input: &[u8]) -> Outcome<Vec<u8>> {
+        let started = Instant::now();
         let mut child = self
             .command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| self.launch_error(error))?;
+            .map_err(|error| {
+                self.record_launch_failure(started, &error);
+                self.launch_error(error)
+            })?;
         let mut stdin = child.stdin.take().unwrap();
         std::thread::scope(|scope| {
             let written = scope.spawn(move || stdin.write_all(input));
             let output = child
                 .wait_with_output()
                 .map_err(|error| error.to_string())?;
+            self.record_exit(started, output.status, &output.stderr);
             if !output.status.success() {
                 return Err(self.failure(&output));
             }
@@ -238,12 +348,16 @@ impl Client {
     }
 
     fn read_preview(&mut self, file: bool) -> Outcome<String> {
+        let started = Instant::now();
         let mut child = self
             .command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| self.launch_error(error))?;
+            .map_err(|error| {
+                self.record_launch_failure(started, &error);
+                self.launch_error(error)
+            })?;
         let mut stdout = child.stdout.take().unwrap();
         let result = std::thread::scope(|scope| {
             let reader = scope.spawn(move || -> io::Result<Vec<u8>> {
@@ -258,6 +372,7 @@ impl Client {
             let output = child
                 .wait_with_output()
                 .map_err(|error| error.to_string())?;
+            self.record_exit(started, output.status, &output.stderr);
             if !output.status.success() {
                 return Err(self.failure(&output));
             }

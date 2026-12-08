@@ -1566,6 +1566,10 @@ unsafe extern "system" fn editor_proc(
                 SendDlgItemMessageW(window, 306, CB_SETCURSEL, 0, 0);
             }
             SetDlgItemTextW(window, 301, wide(fields.initial).as_ptr());
+            let text_box = GetDlgItem(window, 301);
+            if !text_box.is_null() && GetWindowLongW(text_box, GWL_STYLE) as u32 & ES_READONLY as u32 != 0 {
+                PostMessageW(text_box, EM_SETSEL, 0, 0);
+            }
             if let Some(description) = fields.description {
                 SetDlgItemTextW(window, 303, wide(description).as_ptr());
             }
@@ -1773,17 +1777,6 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
         }
         Prompt::SavePatch { name } => Ok(unsafe { choose_patch_file(Some(&name)) }.map(PromptAnswer::Text)),
         Prompt::OpenPatch => Ok(unsafe { choose_patch_file(None) }.map(PromptAnswer::Text)),
-        Prompt::Details(text) => {
-            unsafe {
-                dialog::message_box(
-                    null_mut(),
-                    &text,
-                    w!("RepoMan activity"),
-                    MB_OK | MB_ICONINFORMATION,
-                );
-            }
-            Ok(None)
-        }
         prompt => {
             let mut remembered_keys = Vec::new();
             let mut pull_form = None;
@@ -1813,6 +1806,7 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
                         .collect::<Vec<_>>().join("\r\n");
                     (124, title, Some(description), paths)
                 }
+                Prompt::Details(text) => (131, String::from("Activity"), None, text),
                 Prompt::Folder => (
                     122,
                     String::from("Add local repository"),

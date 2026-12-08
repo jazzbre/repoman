@@ -808,6 +808,7 @@ impl Desktop {
         for id in [DARK_SCHEME, LIGHT_SCHEME, REPO_SCHEME, INTERFACE_FONT, DIFF_FONT] {
             self.window.menu_enabled(id, loaded && self.dialog.is_none() && !self.details_open);
         }
+        self.window.menu_enabled(ACTIVITY_LOG, !self.details_open);
         self.window.accept_repository_drops(self.can_accept_repository_drops());
         self.window.enable(WORKSPACE, loaded);
         self.window.enable(REPOSITORIES, loaded);
@@ -1704,13 +1705,14 @@ impl Desktop {
                 }
                 _ => {}
             },
-            STATUS if !self.details_open => {
+            STATUS | ACTIVITY_LOG if !self.details_open => {
                 self.details_open = true;
                 self.controls();
                 let appearance = self.settings.appearance.clone();
-                let details = self.status_details.clone();
+                let details = self.status_details.replace('\n', "\r\n");
                 self.background(move || {
-                    Reply::DetailsClosed(platform::ask(Prompt::Details(details), appearance, 0).map(|_| ()))
+                    let report = format!("{details}\r\n\r\nCommands, newest first\r\n\r\n{}", crate::vcs::activity_report());
+                    Reply::DetailsClosed(platform::ask(Prompt::Details(report), appearance, 0).map(|_| ()))
                 });
             }
             REFRESH | MENU_REFRESH => {

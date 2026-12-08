@@ -2,6 +2,7 @@ mod git;
 pub mod branches;
 pub mod history;
 mod process;
+pub use process::activity_report;
 mod svn;
 
 pub use git::{open_merge_tool, UntrustedFolder};
