@@ -77,6 +77,9 @@ pub const CONTINUE_SEQUENCE: i32 = 158;
 pub const SKIP_SEQUENCE: i32 = 159;
 pub const ABORT_SEQUENCE: i32 = 160;
 pub const NEW_BRANCH: i32 = 161;
+pub const HISTORY_TITLE: i32 = 162;
+pub const HISTORY_SEARCH: i32 = 163;
+pub const HISTORY_MENU: i32 = 164;
 pub const VIEW_LIST: i32 = 220;
 pub const VIEW_TREE: i32 = 221;
 pub const HIDE_UNTRACKED: i32 = 222;
@@ -87,6 +90,12 @@ pub const SORT_STATUS: i32 = 226;
 pub const SORT_EXTENSION: i32 = 227;
 pub const SORT_DESCENDING: i32 = 228;
 pub const FILTER_REGEX: i32 = 229;
+pub const SHOW_STASHES: i32 = 230;
+pub const SHOW_OTHER_REFS: i32 = 231;
+pub const SHOW_REMOTES: i32 = 232;
+pub const SHOW_TAGS: i32 = 233;
+pub const FIRST_PARENT: i32 = 234;
+pub const HISTORY_REGEX: i32 = 235;
 
 pub const TOOLBAR_BUTTONS: [(i32, Action); 5] = [
     (FETCH, Action::Fetch),

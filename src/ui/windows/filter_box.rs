@@ -56,7 +56,8 @@ pub(super) unsafe extern "system" fn filter_box(
                     return 0;
                 }
                 Some(FilterButton::Regex) => {
-                    PostMessageW(GetParent(window), WM_COMMAND, FILTER_REGEX as usize, 0);
+                    let command = if GetDlgCtrlID(window) == HISTORY_SEARCH { HISTORY_REGEX } else { FILTER_REGEX };
+                    PostMessageW(GetParent(window), WM_COMMAND, command as usize, 0);
                     return 0;
                 }
                 None => {}
@@ -102,6 +103,12 @@ unsafe fn paint(window: HWND, dc: HDC) {
     let Some(surface) = surface(GetParent(window)).and_then(|surface| surface.try_borrow().ok()) else {
         return;
     };
+    let (regex, invalid) = if GetDlgCtrlID(window) == HISTORY_SEARCH {
+        (surface.history_search_regex, surface.history_search_invalid)
+    }
+    else {
+        (surface.file_filter_regex, surface.file_filter_invalid)
+    };
     let colors = palette();
     let mut bounds: RECT = zeroed();
     GetClientRect(window, &mut bounds);
@@ -127,7 +134,7 @@ unsafe fn paint(window: HWND, dc: HDC) {
                 let ink = if !enabled {
                     colors.disabled
                 }
-                else if surface.file_filter_regex {
+                else if regex {
                     fill(dc, area, colors.selected);
                     colors.ink
                 }
@@ -138,7 +145,7 @@ unsafe fn paint(window: HWND, dc: HDC) {
             }
         }
     }
-    let border = if surface.file_filter_invalid && enabled {
+    let border = if invalid && enabled {
         colors.removed_ink
     }
     else if GetFocus() == window {
@@ -151,6 +158,17 @@ unsafe fn paint(window: HWND, dc: HDC) {
 }
 
 impl Window {
+    pub fn show_history_search(&self, regex: bool, invalid: bool) {
+        let mut surface = self.surface.borrow_mut();
+        if (surface.history_search_regex, surface.history_search_invalid) == (regex, invalid) {
+            return;
+        }
+        surface.history_search_regex = regex;
+        surface.history_search_invalid = invalid;
+        drop(surface);
+        unsafe { InvalidateRect(self.control(HISTORY_SEARCH), null(), 0) };
+    }
+
     pub fn show_file_filter(&self, regex: bool, invalid: bool) {
         let mut surface = self.surface.borrow_mut();
         if (surface.file_filter_regex, surface.file_filter_invalid) == (regex, invalid) {

@@ -24,6 +24,8 @@ pub(super) struct Surface {
     pub menu_conflict_block: Option<usize>,
     pub file_filter_regex: bool,
     pub file_filter_invalid: bool,
+    pub history_search_regex: bool,
+    pub history_search_invalid: bool,
     pub sequence_can_skip: Option<bool>,
     pub message: String,
     pub page: Page,
@@ -57,6 +59,8 @@ impl Surface {
             menu_conflict_block: None,
             file_filter_regex: false,
             file_filter_invalid: false,
+            history_search_regex: false,
+            history_search_invalid: false,
             sequence_can_skip: None,
             message: String::new(),
             page: Page::Local,
@@ -688,7 +692,7 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
                 fill(dc, rect(r.left, r.bottom - s(2), r.right, r.bottom), colors.accent);
             }
         }
-        FILE_LIST_MENU => {
+        FILE_LIST_MENU | HISTORY_MENU => {
             let background = if pressed {
                 colors.selected
             }

@@ -52,6 +52,19 @@ BEGIN
     END
 END
 
+12 MENU
+BEGIN
+    POPUP "History"
+    BEGIN
+        MENUITEM "Show &Remote Branches", 232
+        MENUITEM "Show &Tags", 233
+        MENUITEM "Show &Stashes", 230
+        MENUITEM "Show &Other Refs", 231
+        MENUITEM SEPARATOR
+        MENUITEM "&First Parent Only", 234
+    END
+END
+
 11 MENU
 BEGIN
     POPUP "File list"
@@ -89,6 +102,9 @@ BEGIN
     CONTROL "Push", 154, "Button", BS_OWNERDRAW | WS_TABSTOP | NOT WS_VISIBLE, 0,0,1,1
     CONTROL "Update", 155, "Button", BS_OWNERDRAW | WS_TABSTOP | NOT WS_VISIBLE, 0,0,1,1
     CONTROL "New Branch", 161, "Button", BS_OWNERDRAW | WS_TABSTOP | NOT WS_VISIBLE, 0,0,1,1
+    LTEXT "All Commits", 162, 0,0,1,1, SS_NOPREFIX | SS_ENDELLIPSIS | NOT WS_VISIBLE
+    EDITTEXT 163, 0,0,1,1, ES_AUTOHSCROLL | NOT WS_BORDER | NOT WS_VISIBLE
+    CONTROL "History options", 164, "Button", BS_OWNERDRAW | WS_TABSTOP | NOT WS_VISIBLE, 0,0,1,1
     LTEXT "Unstaged", 108, 0,0,1,1
     LTEXT "", 157, 0,0,1,1, SS_ENDELLIPSIS | SS_NOPREFIX | NOT WS_VISIBLE
     CONTROL "Continue", 158, "Button", BS_OWNERDRAW | WS_TABSTOP | NOT WS_VISIBLE, 0,0,1,1

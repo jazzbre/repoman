@@ -149,6 +149,56 @@ impl Client {
         Ok(output.stdout)
     }
 
+    pub fn each_record(&mut self, separator: u8, mut visit: impl FnMut(&[u8]) -> bool) -> Outcome<()> {
+        let mut child = self
+            .command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| self.launch_error(error))?;
+        let mut stdout = child.stdout.take().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let errors = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stderr.read_to_end(&mut bytes);
+            bytes
+        });
+        let mut pending = Vec::new();
+        let mut chunk = vec![0u8; 1 << 16];
+        let mut stopped = false;
+        'reading: loop {
+            let read = stdout.read(&mut chunk).map_err(|error| error.to_string())?;
+            if read == 0 {
+                break;
+            }
+            pending.extend_from_slice(&chunk[..read]);
+            let mut consumed = 0;
+            while let Some(end) = pending[consumed..].iter().position(|&byte| byte == separator) {
+                let record = &pending[consumed..consumed + end];
+                consumed += end + 1;
+                if !record.is_empty() && !visit(record) {
+                    stopped = true;
+                    break 'reading;
+                }
+            }
+            pending.drain(..consumed);
+        }
+        if stopped {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(());
+        }
+        if !pending.is_empty() {
+            visit(&pending);
+        }
+        let status = child.wait().map_err(|error| error.to_string())?;
+        let stderr = errors.join().unwrap_or_default();
+        if !status.success() {
+            return Err(self.failure(&std::process::Output { status, stdout: Vec::new(), stderr }));
+        }
+        Ok(())
+    }
+
     pub fn with_input(&mut self, input: &[u8]) -> Outcome<Vec<u8>> {
         let mut child = self
             .command

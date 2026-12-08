@@ -34,6 +34,7 @@ use crate::settings::{Appearance, ColorScheme, FontChoice, PaneDividers, SavedWi
 use crate::ui::browser::{Browser, Inspector, Page};
 use crate::ui::conflicts::{ConflictBlock, LineRole};
 use crate::ui::diff::{Hunks, SplitDiff};
+use crate::vcs::history::HistoryOptions;
 use crate::vcs::{branches::BranchOptions, Action, Area, ProviderKind, RemoteCheckout};
 use drawing::*;
 use palette::*;
@@ -188,7 +189,7 @@ unsafe extern "system" fn main_proc(
             let relevant = match id {
                 WORKSPACE => notification == CBN_SELCHANGE,
                 REPOSITORIES => notification == LBN_SELCHANGE,
-                MESSAGE | DESCRIPTION | REF_FILTER | FILE_FILTER => notification == EN_CHANGE,
+                MESSAGE | DESCRIPTION | REF_FILTER | FILE_FILTER | HISTORY_SEARCH => notification == EN_CHANGE,
                 IDCANCEL | IDOK => false,
                 _ => notification == BN_CLICKED,
             };
@@ -591,6 +592,7 @@ pub struct Window {
     handle: HWND,
     unlock_dialogs: Vec<(HWND, Box<unlock::UnlockDialog>)>,
     file_list_menu: HMENU,
+    history_menu: HMENU,
     context_menu: HMENU,
     appearance: Appearance,
     diff_header: String,
@@ -665,6 +667,7 @@ impl Window {
                 handle,
                 unlock_dialogs: Vec::new(),
                 file_list_menu: LoadMenuW(GetModuleHandleW(null()), 11 as *const u16),
+                history_menu: LoadMenuW(GetModuleHandleW(null()), 12 as *const u16),
                 context_menu: CreatePopupMenu(),
                 appearance: Appearance::default(),
                 diff_header: diff_header(&Appearance::default()),
@@ -813,8 +816,14 @@ impl Window {
             if (VIEW_LIST..=SORT_DESCENDING).contains(&id) {
                 return self.command_enabled(FILE_LIST_MENU);
             }
+            if (SHOW_STASHES..=FIRST_PARENT).contains(&id) {
+                return self.command_enabled(HISTORY_MENU);
+            }
             if id == FILTER_REGEX {
                 return self.command_enabled(FILE_FILTER);
+            }
+            if id == HISTORY_REGEX {
+                return self.command_enabled(HISTORY_SEARCH);
             }
             if id == FILE_OPEN {
                 return IsWindowEnabled(self.control(REVISION_FILES)) != 0;
@@ -1324,13 +1333,18 @@ impl Window {
                             return Some(Event::Command(FILE_OPEN))
                         }
                         VK_F5 => return Some(Event::Command(REFRESH)),
-                        0x46 if control && self.command_enabled(FILE_FILTER) => {
-                            SetFocus(self.control(FILE_FILTER));
-                            self.send(FILE_FILTER, EM_SETSEL, 0, -1);
-                            continue;
+                        0x46 if control => {
+                            let search = [HISTORY_SEARCH, FILE_FILTER].into_iter().find(|&id| {
+                                IsWindowVisible(self.control(id)) != 0 && self.command_enabled(id)
+                            });
+                            if let Some(id) = search {
+                                SetFocus(self.control(id));
+                                self.send(id, EM_SETSEL, 0, -1);
+                                continue;
+                            }
                         }
-                        VK_ESCAPE if GetFocus() == self.control(FILE_FILTER) => {
-                            self.set_text(FILE_FILTER, "");
+                        VK_ESCAPE if [self.control(FILE_FILTER), self.control(HISTORY_SEARCH)].contains(&GetFocus()) => {
+                            SetWindowTextW(GetFocus(), w!(""));
                             continue;
                         }
                         VK_RETURN if control => return Some(Event::Command(COMMIT)),
@@ -1358,6 +1372,7 @@ impl Drop for Window {
         unsafe {
             DestroyWindow(self.handle);
             DestroyMenu(self.file_list_menu);
+            DestroyMenu(self.history_menu);
             DestroyMenu(self.context_menu);
             for icon in self.icons {
                 if !icon.is_null() {

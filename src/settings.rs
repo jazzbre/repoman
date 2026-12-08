@@ -1,4 +1,5 @@
 use crate::vcs::branches::BranchOptions;
+use crate::vcs::history::HistoryOptions;
 use crate::vcs::Repository;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -163,6 +164,8 @@ pub struct Settings {
     pub pull: PullOptions,
     #[serde(default, skip_serializing_if = "BranchOptions::is_default")]
     pub branch: BranchOptions,
+    #[serde(default, skip_serializing_if = "HistoryOptions::is_default")]
+    pub history: HistoryOptions,
     #[serde(default, skip_serializing_if = "Appearance::is_default")]
     pub appearance: Appearance,
     pub workspaces: Vec<Workspace>,
@@ -181,6 +184,7 @@ impl Default for Settings {
             file_list: FileListOptions::default(),
             pull: PullOptions::default(),
             branch: BranchOptions::default(),
+            history: HistoryOptions::default(),
             workspaces: vec![Workspace::new("Personal".into())],
             active_workspace: 0,
             ssh_keys: Vec::new(),

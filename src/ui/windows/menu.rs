@@ -16,7 +16,7 @@ pub(super) unsafe fn configure(
     window: HWND,
     font: HFONT,
     background: HBRUSH,
-    file_menu: HMENU,
+    option_menus: [HMENU; 2],
 ) -> Vec<MenuItem> {
     let bar = GetMenu(window);
     let info = MENUINFO {
@@ -26,19 +26,21 @@ pub(super) unsafe fn configure(
         ..zeroed()
     };
     SetMenuInfo(bar, &info);
-    let popup = GetSubMenu(file_menu, 0);
-    SetMenuInfo(
-        popup,
-        &MENUINFO {
-            fMask: MIM_STYLE | MIM_BACKGROUND,
-            dwStyle: MNS_MODELESS,
-            ..info
-        },
-    );
+    let popups = option_menus.map(|menu| GetSubMenu(menu, 0));
+    for popup in popups {
+        SetMenuInfo(
+            popup,
+            &MENUINFO {
+                fMask: MIM_STYLE | MIM_BACKGROUND,
+                dwStyle: MNS_MODELESS,
+                ..info
+            },
+        );
+    }
     let mut items = Vec::new();
     for menu in std::iter::once(bar)
         .chain((0..GetMenuItemCount(bar)).map(|index| GetSubMenu(bar, index)))
-        .chain(Some(popup))
+        .chain(popups)
     {
         append_menu_items(window, font, menu, menu == bar, &mut items);
     }
@@ -195,31 +197,45 @@ impl Window {
             );
         }
     }
+    pub fn show_history_menu(&self, options: HistoryOptions) {
+        self.show_option_menu(self.history_menu, HISTORY_MENU, &[
+            (SHOW_REMOTES, options.show_remotes),
+            (SHOW_TAGS, options.show_tags),
+            (SHOW_STASHES, options.show_stashes),
+            (SHOW_OTHER_REFS, options.show_other_refs),
+            (FIRST_PARENT, options.first_parent),
+        ]);
+    }
+
     pub fn show_file_list_menu(&self, options: FileListOptions) {
+        let sort = match options.sort {
+            FileSort::Path => SORT_PATH,
+            FileSort::Filename => SORT_FILENAME,
+            FileSort::Status => SORT_STATUS,
+            FileSort::Extension => SORT_EXTENSION,
+        };
+        self.show_option_menu(self.file_list_menu, FILE_LIST_MENU, &[
+            (VIEW_LIST, !options.tree),
+            (VIEW_TREE, options.tree),
+            (HIDE_UNTRACKED, options.hide_untracked),
+            (SHOW_IGNORED, options.show_ignored),
+            (SORT_PATH, sort == SORT_PATH),
+            (SORT_FILENAME, sort == SORT_FILENAME),
+            (SORT_STATUS, sort == SORT_STATUS),
+            (SORT_EXTENSION, sort == SORT_EXTENSION),
+            (SORT_DESCENDING, options.descending),
+        ]);
+    }
+
+    fn show_option_menu(&self, options_menu: HMENU, button: i32, checks: &[(i32, bool)]) {
         unsafe {
-            let menu = GetSubMenu(self.file_list_menu, 0);
-            let sort = match options.sort {
-                FileSort::Path => SORT_PATH,
-                FileSort::Filename => SORT_FILENAME,
-                FileSort::Status => SORT_STATUS,
-                FileSort::Extension => SORT_EXTENSION,
-            };
-            for (id, checked) in [
-                (VIEW_LIST, !options.tree),
-                (VIEW_TREE, options.tree),
-                (HIDE_UNTRACKED, options.hide_untracked),
-                (SHOW_IGNORED, options.show_ignored),
-                (SORT_PATH, sort == SORT_PATH),
-                (SORT_FILENAME, sort == SORT_FILENAME),
-                (SORT_STATUS, sort == SORT_STATUS),
-                (SORT_EXTENSION, sort == SORT_EXTENSION),
-                (SORT_DESCENDING, options.descending),
-            ] {
+            let menu = GetSubMenu(options_menu, 0);
+            for &(id, checked) in checks {
                 let check_state = if checked { MF_CHECKED } else { MF_UNCHECKED };
                 CheckMenuItem(menu, id as u32, check_state);
             }
             let mut bounds: RECT = zeroed();
-            GetWindowRect(self.control(FILE_LIST_MENU), &mut bounds);
+            GetWindowRect(self.control(button), &mut bounds);
             TrackPopupMenuEx(
                 menu,
                 TPM_LEFTALIGN | TPM_TOPALIGN,

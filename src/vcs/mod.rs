@@ -5,6 +5,24 @@ mod process;
 mod svn;
 
 pub use git::{open_merge_tool, UntrustedFolder};
+
+pub fn compile_search(text: &str, regex: bool) -> Result<Option<regex::Regex>, String> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let pattern = if regex {
+        text.to_owned()
+    }
+    else {
+        regex::escape(text)
+    };
+    regex::RegexBuilder::new(&pattern)
+        .case_insensitive(true)
+        .size_limit(1 << 20)
+        .build()
+        .map(Some)
+        .map_err(|error| format!("Invalid search pattern. {error}"))
+}
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Read;

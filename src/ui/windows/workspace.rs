@@ -19,6 +19,7 @@ const REFERENCE_GROUPS: [&str; 4] = ["Branches", "Remotes", "Tags", "Stashes"];
 const TOOLBAR_BUTTON_START: i32 = 141;
 const TOOLBAR_BUTTON_WIDTH: i32 = 52;
 const FILE_HEADER_HEIGHT: i32 = 62;
+const HISTORY_HEADER_HEIGHT: i32 = 34;
 const SEQUENCE_BANNER_HEIGHT: i32 = 32;
 
 struct Frame {
@@ -146,6 +147,8 @@ pub(super) unsafe fn background(window: HWND, dc: HDC, data: &Surface) {
         );
     }
     else {
+        fill_region(frame.side, frame.view_top, frame.width, frame.view_top + HISTORY_HEADER_HEIGHT, colors.panel);
+        fill_region(frame.side, frame.view_top + HISTORY_HEADER_HEIGHT - 1, frame.width, frame.view_top + HISTORY_HEADER_HEIGHT, colors.edge);
         fill_region(
             frame.side,
             frame.history_bottom,
@@ -183,7 +186,7 @@ pub(super) unsafe fn control_color(message: u32, parameter: usize, data: isize) 
     let color = match id {
         WORKSPACE_LABEL | REPOSITORIES => colors.chrome,
         REVISION_TITLE | FILES_HEADER => colors.inspect,
-        MESSAGE | DESCRIPTION | REF_FILTER | FILE_FILTER => colors.field,
+        MESSAGE | DESCRIPTION | REF_FILTER | FILE_FILTER | HISTORY_SEARCH => colors.field,
         SEQUENCE_LABEL => colors.inactive_selection,
         OLD_LABEL | NEW_LABEL | DIFF_HEADER => colors.canvas,
         _ => colors.panel,
@@ -583,7 +586,7 @@ impl Window {
         style_title(self.handle);
         let menu_items = {
             let surface = self.surface.borrow();
-            menu::configure(self.handle, surface.fonts.normal, surface.chrome, self.file_list_menu)
+            menu::configure(self.handle, surface.fonts.normal, surface.chrome, [self.file_list_menu, self.history_menu])
         };
         self.surface.borrow_mut().menu_items = menu_items;
         let selected = match self.appearance.scheme {
@@ -598,7 +601,7 @@ impl Window {
             let mut control = GetWindow(self.handle, GW_CHILD);
             while !control.is_null() {
                 let font = match GetDlgCtrlID(control) {
-                    TITLE | SIDEBAR_TITLE | CHANGES_LABEL | STAGED_LABEL | BRANCH_LABEL => data.fonts.bold,
+                    TITLE | SIDEBAR_TITLE | CHANGES_LABEL | STAGED_LABEL | BRANCH_LABEL | HISTORY_TITLE => data.fonts.bold,
                     STATUS | LOCATION | WORKSPACE_LABEL | OLD_LABEL | NEW_LABEL => data.fonts.small,
                     DIFF | SPLIT_OLD | SPLIT_NEW => data.fonts.mono,
                     _ => data.fonts.normal,
@@ -623,7 +626,7 @@ impl Window {
             self.send(id, LVM_SETTEXTBKCOLOR, 0, background as isize);
             self.send(id, LVM_SETTEXTCOLOR, 0, colors.ink as isize);
         }
-        for id in [WORKSPACE, REPOSITORIES, DIFF, REVISION_SUMMARY, MESSAGE, DESCRIPTION, REF_FILTER, FILE_FILTER] {
+        for id in [WORKSPACE, REPOSITORIES, DIFF, REVISION_SUMMARY, MESSAGE, DESCRIPTION, REF_FILTER, FILE_FILTER, HISTORY_SEARCH] {
             SetWindowTheme(self.control(id), theme, null());
         }
         self.send(REPOSITORIES, LB_SETITEMHEIGHT, 0, units(self.handle, 25) as isize);
@@ -697,14 +700,16 @@ impl Window {
                 (units(self.handle, 6) * 65537) as isize,
             );
         }
-        self.send(FILE_FILTER, 0x1501, 1, wide("Filter files").as_ptr() as isize);
-        self.send(
-            FILE_FILTER,
-            EM_SETMARGINS,
-            3,
-            (units(self.handle, filter_box::SEARCH_MARGIN) | units(self.handle, filter_box::BUTTONS_MARGIN) << 16) as isize,
-        );
-        SetWindowSubclass(self.control(FILE_FILTER), Some(filter_box::filter_box), 1, 0);
+        for (id, cue) in [(FILE_FILTER, "Filter files"), (HISTORY_SEARCH, "Search SHA, branch, author, message or path")] {
+            self.send(id, 0x1501, 1, wide(cue).as_ptr() as isize);
+            self.send(
+                id,
+                EM_SETMARGINS,
+                3,
+                (units(self.handle, filter_box::SEARCH_MARGIN) | units(self.handle, filter_box::BUTTONS_MARGIN) << 16) as isize,
+            );
+            SetWindowSubclass(self.control(id), Some(filter_box::filter_box), 1, 0);
+        }
         for id in [DIFF, REVISION_SUMMARY] {
             self.send(id, WM_USER + 53, 0, 2 * 1024 * 1024);
             SetWindowSubclass(self.control(id), Some(themed_when_disabled), 1, 0);
@@ -741,8 +746,8 @@ impl Window {
 
     fn size_history_list(&self, frame: &Frame, more: bool) {
         let reserved = if more { 24 } else { 0 };
-        self.place_control(HISTORY_LIST, frame.side, frame.view_top, frame.width - frame.side,
-            frame.history_bottom - frame.view_top - reserved);
+        let top = frame.view_top + HISTORY_HEADER_HEIGHT;
+        self.place_control(HISTORY_LIST, frame.side, top, frame.width - frame.side, frame.history_bottom - top - reserved);
     }
 
     pub fn layout(&self) {
@@ -815,6 +820,8 @@ impl Window {
             }
             for id in [
                 HISTORY_LIST,
+                HISTORY_TITLE,
+                HISTORY_SEARCH,
                 TAB_COMMIT,
                 TAB_CHANGES,
                 TAB_TREE,
@@ -822,6 +829,8 @@ impl Window {
             ] {
                 self.visible(id, !local_changes);
             }
+            let history_options = surface.provider == Some(ProviderKind::Git);
+            self.visible(HISTORY_MENU, !local_changes && history_options);
             self.visible(
                 LOAD_MORE,
                 !local_changes && surface.log.as_ref().is_some_and(|log| log.more),
@@ -916,6 +925,10 @@ impl Window {
             }
             else {
                 let more = surface.log.as_ref().is_some_and(|log| log.more);
+                let search_right = if history_options { width - 44 } else { width - 8 };
+                place(HISTORY_TITLE, side + 9, content_top + 8, 240, 20);
+                place(HISTORY_SEARCH, side + 256, content_top + 5, search_right - side - 256, 23);
+                place(HISTORY_MENU, width - 36, content_top + 6, 27, 21);
                 self.size_history_list(&frame, more);
                 place(LOAD_MORE, width - 143, history_bottom - 23, 137, 21);
                 place(TAB_COMMIT, side, history_bottom + 1, 83, 31);
@@ -1084,6 +1097,30 @@ impl Window {
         match (&browser.page, displayed_scope) {
             (Page::History, HistoryScope::File(path)) => self.set_text(SIDEBAR_TITLE, &format!("File history · {path}")),
             _ => self.set_text(SIDEBAR_TITLE, name),
+        }
+        let scope_name = match displayed_scope {
+            HistoryScope::All if git => "All Commits",
+            HistoryScope::All => "All Revisions",
+            HistoryScope::Reference(reference) => ["refs/heads/", "refs/remotes/", "refs/tags/"]
+                .into_iter()
+                .find_map(|prefix| reference.strip_prefix(prefix))
+                .unwrap_or(reference),
+            HistoryScope::File(path) => crate::ui::working_files::filename(path),
+        };
+        let history_title = match &browser.log {
+            Some(log) => {
+                let count = format!("{}{}", log.revisions.len(), if log.more { "+" } else { "" });
+                if log.filter.is_searching() {
+                    format!("{scope_name} · {count} found")
+                }
+                else {
+                    format!("{scope_name} ({count})")
+                }
+            }
+            None => scope_name.to_owned(),
+        };
+        if self.text(HISTORY_TITLE) != history_title {
+            self.set_text(HISTORY_TITLE, &history_title);
         }
         if layout_changed {
             let (inspector, history, older) = match provider {

@@ -1,6 +1,6 @@
 use crate::settings::{FileListOptions, FileSort};
 use crate::vcs::{Area, Change, Snapshot};
-use regex::{Regex, RegexBuilder};
+use crate::vcs::compile_search;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{is_separator, Path};
@@ -25,24 +25,6 @@ pub struct WorkingFiles {
     pub file_counts: [usize; 2],
     pub matched_counts: [usize; 2],
     pub visible_changes: [usize; 2],
-}
-
-fn compile_filter(text: &str, regex: bool) -> Result<Option<Regex>, String> {
-    if text.is_empty() {
-        return Ok(None);
-    }
-    let pattern = if regex {
-        text.to_owned()
-    }
-    else {
-        regex::escape(text)
-    };
-    RegexBuilder::new(&pattern)
-        .case_insensitive(true)
-        .size_limit(1 << 20)
-        .build()
-        .map(Some)
-        .map_err(|error| format!("Invalid filter pattern. {error}"))
 }
 
 pub fn filename(path: &str) -> &str {
@@ -76,7 +58,7 @@ impl WorkingFiles {
         let mut file_counts = [0; 2];
         let mut matched_counts = [0; 2];
         let mut visible_changes = [0; 2];
-        let (filter, filter_error) = match compile_filter(&filter_text, options.regex_filter) {
+        let (filter, filter_error) = match compile_search(&filter_text, options.regex_filter) {
             Ok(filter) => (filter, None),
             Err(error) => (None, Some(error)),
         };

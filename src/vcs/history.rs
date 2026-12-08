@@ -44,9 +44,56 @@ pub enum HistoryScope {
     File(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryOptions {
+    pub show_stashes: bool,
+    pub show_other_refs: bool,
+    pub show_remotes: bool,
+    pub show_tags: bool,
+    pub first_parent: bool,
+    pub regex_search: bool,
+}
+
+impl Default for HistoryOptions {
+    fn default() -> Self {
+        Self {
+            show_stashes: false,
+            show_other_refs: false,
+            show_remotes: true,
+            show_tags: true,
+            first_parent: false,
+            regex_search: false,
+        }
+    }
+}
+
+impl HistoryOptions {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryFilter {
+    pub options: HistoryOptions,
+    pub search: Arc<str>,
+}
+
+impl HistoryFilter {
+    pub fn is_searching(&self) -> bool {
+        !self.search.is_empty()
+    }
+
+    fn pattern(&self) -> Outcome<Option<regex::Regex>> {
+        compile_search(&self.search, self.options.regex_search)
+    }
+}
+
 #[derive(Default, PartialEq, Eq)]
 pub struct History {
     pub scope: HistoryScope,
+    pub filter: HistoryFilter,
     current_branch_index: Option<usize>,
     pub revisions: Vec<Revision>,
     pub references: Arc<[Reference]>,
@@ -75,8 +122,10 @@ pub trait RevisionReader {
         repository: &Repository,
         keys: &[PathBuf],
         scope: &HistoryScope,
+        filter: &HistoryFilter,
         limit: usize,
         cached_references: Option<&History>,
+        cancelled: &dyn Fn() -> bool,
     ) -> Outcome<History>;
     fn revision_files(
         &self,
@@ -99,6 +148,67 @@ pub trait RevisionReader {
 
 fn utf8(bytes: &[u8]) -> Outcome<&str> {
     std::str::from_utf8(bytes).map_err(|error| error.to_string())
+}
+
+fn next_revision<'a>(id: &str, fields: &mut impl Iterator<Item = &'a str>) -> Outcome<Revision> {
+    let mut field = || fields.next().ok_or("Incomplete Git log entry.");
+    let parents = field()?.split_whitespace().map(str::to_owned).collect();
+    let author = field()?.into();
+    let email = field()?.into();
+    let date = field()?.into();
+    let refs = field()?.replace("HEAD -> ", "");
+    let (subject, body) = message_parts(field()?);
+    Ok(Revision {
+        id: id.into(),
+        parents,
+        author,
+        email,
+        date,
+        refs,
+        subject,
+        body,
+        graph: GraphRow::default(),
+    })
+}
+
+fn revision_matches(pattern: &regex::Regex, revision: &Revision) -> bool {
+    [&revision.id, &revision.refs, &revision.author, &revision.email, &revision.subject, &revision.body]
+        .into_iter()
+        .any(|field| pattern.is_match(field))
+}
+
+fn log_targets(scope: &HistoryScope, options: HistoryOptions, references: &[Reference], detached_head: bool) -> Vec<String> {
+    let mut targets: Vec<String> = Vec::new();
+    if options.first_parent {
+        targets.push("--first-parent".into());
+    }
+    match scope {
+        HistoryScope::File(path) => targets.extend(["--follow".into(), "HEAD".into(), "--".into(), path.clone()]),
+        HistoryScope::Reference(reference) => targets.extend([reference.clone(), "--".into()]),
+        HistoryScope::All => {
+            if detached_head {
+                targets.push("HEAD".into());
+            }
+            targets.push("--branches".into());
+            if options.show_remotes {
+                targets.push("--remotes".into());
+            }
+            if options.show_tags {
+                targets.push("--tags".into());
+            }
+            if options.show_stashes {
+                targets.extend(references.iter().filter(|reference| reference.group == "Stashes").map(|reference| reference.target.clone()));
+            }
+            if options.show_other_refs {
+                for excluded in ["refs/heads/*", "refs/remotes/*", "refs/tags/*", "refs/stash"] {
+                    targets.push(format!("--exclude={excluded}"));
+                }
+                targets.push("--all".into());
+            }
+            targets.push("--".into());
+        }
+    }
+    targets
 }
 
 fn message_parts(message: &str) -> (String, String) {
@@ -211,9 +321,12 @@ impl RevisionReader for super::git::Git {
         repository: &Repository,
         keys: &[PathBuf],
         scope: &HistoryScope,
+        filter: &HistoryFilter,
         limit: usize,
         cached_references: Option<&History>,
+        cancelled: &dyn Fn() -> bool,
     ) -> Outcome<History> {
+        let git = || Client::new(ProviderKind::Git, &repository.root, keys);
         let (references, current_branch_index) = if let Some(previous) = cached_references {
             (previous.references.clone(), previous.current_branch_index)
         }
@@ -222,50 +335,65 @@ impl RevisionReader for super::git::Git {
             let current = references.iter().position(|reference| reference.current);
             (references.into(), current)
         };
-        let count = format!("--max-count={}", limit.saturating_add(1));
-        let mut log = Client::new(ProviderKind::Git, &repository.root, keys).args(&[
-            "log",
-            "--topo-order",
-            "--decorate=short",
-            "--no-show-signature",
-            "--no-notes",
-            "-z",
-            "--format=%H%x00%P%x00%an%x00%ae%x00%ai%x00%D%x00%B",
-            &count,
-        ]);
-        log = match scope {
-            HistoryScope::File(path) => log.args(&["--follow", "HEAD", "--", path]),
-            HistoryScope::Reference(reference) => log.args(&[reference, "--"]),
-            HistoryScope::All => log.args(&["--all", "--"]),
-        };
-        let output = log.output()?;
-        let mut fields = utf8(&output)?.split_terminator('\0');
+        let detached_head = current_branch_index.is_none()
+            && git().args(&["rev-parse", "-q", "--verify", "HEAD"]).output().is_ok();
+        let targets = log_targets(scope, filter.options, &references, detached_head);
+        let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+        let log = git().args(&["log", "--decorate=short", "--no-show-signature", "--no-notes"]);
         let mut revisions = Vec::new();
-        while let Some(id) = fields.next() {
-            let mut field = || fields.next().ok_or("Incomplete Git log entry.");
-            let parents = field()?.split_whitespace().map(str::to_owned).collect();
-            let author = field()?.into();
-            let email = field()?.into();
-            let date = field()?.into();
-            let refs = field()?.replace("HEAD -> ", "");
-            let (subject, body) = message_parts(field()?);
-            revisions.push(Revision {
-                id: id.into(),
-                parents,
-                author,
-                email,
-                date,
-                refs,
-                subject,
-                body,
-                graph: GraphRow::default(),
-            });
+        let searching = filter.pattern()?;
+        if let Some(pattern) = &searching {
+            let mut failure = None;
+            log.args(&["--name-only", "--format=%x1e%H%x00%P%x00%an%x00%ae%x00%ai%x00%D%x00%B%x00"])
+                .args(&targets)
+                .each_record(0x1e, |record| {
+                    if cancelled() {
+                        failure = Some("A newer search replaced this one.".to_owned());
+                        return false;
+                    }
+                    let text = String::from_utf8_lossy(record);
+                    let mut fields = text.split('\0');
+                    let Some(id) = fields.next() else {
+                        return true;
+                    };
+                    match next_revision(id, &mut fields) {
+                        Ok(revision) => {
+                            if revision_matches(pattern, &revision)
+                                || fields.any(|path| pattern.is_match(path.trim_start_matches('\n')))
+                            {
+                                revisions.push(revision);
+                            }
+                            revisions.len() <= limit
+                        }
+                        Err(error) => {
+                            failure = Some(error.to_owned());
+                            false
+                        }
+                    }
+                })?;
+            if let Some(error) = failure {
+                return Err(error);
+            }
+        }
+        else {
+            let count = format!("--max-count={}", limit.saturating_add(1));
+            let output = log
+                .args(&["--topo-order", "-z", "--format=%H%x00%P%x00%an%x00%ae%x00%ai%x00%D%x00%B", &count])
+                .args(&targets)
+                .output()?;
+            let mut fields = utf8(&output)?.split_terminator('\0');
+            while let Some(id) = fields.next() {
+                revisions.push(next_revision(id, &mut fields)?);
+            }
         }
         let more = revisions.len() > limit;
         revisions.truncate(limit);
-        graph_rows(&mut revisions);
+        if searching.is_none() {
+            graph_rows(&mut revisions);
+        }
         Ok(History {
             scope: scope.clone(),
+            filter: filter.clone(),
             current_branch_index,
             revisions,
             references,
@@ -418,9 +546,12 @@ impl RevisionReader for super::svn::Subversion {
         repository: &Repository,
         keys: &[PathBuf],
         scope: &HistoryScope,
+        filter: &HistoryFilter,
         limit: usize,
         _: Option<&History>,
+        _: &dyn Fn() -> bool,
     ) -> Outcome<History> {
+        let searching = filter.pattern()?;
         let svn = || Client::new(ProviderKind::Svn, &repository.root, keys);
         let info_bytes = svn().args(&["info", "--xml", "."]).output()?;
         let info =
@@ -479,12 +610,16 @@ impl RevisionReader for super::svn::Subversion {
         }
         let more = revisions.len() > limit;
         revisions.truncate(limit);
-        graph_rows(&mut revisions);
+        match &searching {
+            Some(pattern) => revisions.retain(|revision| revision_matches(pattern, revision)),
+            None => graph_rows(&mut revisions),
+        }
         Ok(History {
             revisions,
             more,
             project_url,
             scope: scope.clone(),
+            filter: filter.clone(),
             root_url,
             references: Arc::default(),
             current_branch_index: None,

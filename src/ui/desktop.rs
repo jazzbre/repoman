@@ -760,6 +760,7 @@ impl Desktop {
             self.window.set_text(MESSAGE, &view.draft);
             self.window.set_text(DESCRIPTION, &view.description);
             self.window.set_text(FILE_FILTER, &view.file_filter);
+            self.window.set_text(HISTORY_SEARCH, &view.browser.search);
             self.window.set_text(TITLE, &repository.name());
             self.window.show_snapshot(view.snapshot.clone(), &view.selection);
             self.update_browser();
@@ -776,6 +777,7 @@ impl Desktop {
                 .set_text(LOCATION, "Add a local repository to get started.");
             self.window.set_text(MESSAGE, "");
             self.window.set_text(FILE_FILTER, "");
+            self.window.set_text(HISTORY_SEARCH, "");
             self.window.set_text(DIFF_LABEL, "Diff");
             self.window.set_text(CHANGES_LABEL, "Changes");
             self.window.set_text(PREPARE, "Stage");
@@ -837,6 +839,8 @@ impl Desktop {
             HISTORY_PAGE_BUTTON,
             REF_FILTER,
             FILE_FILTER,
+            HISTORY_SEARCH,
+            HISTORY_MENU,
             REFS,
             SPLIT_OLD,
             SPLIT_NEW,
@@ -946,6 +950,10 @@ impl Desktop {
         self.window.show_file_filter(
             self.settings.file_list.regex_filter,
             view.snapshot.as_ref().is_some_and(|files| files.filter_error.is_some()),
+        );
+        self.window.show_history_search(
+            self.settings.history.regex_search,
+            crate::vcs::compile_search(&view.browser.search, self.settings.history.regex_search).is_err(),
         );
         if let Some(files) = &view.snapshot {
             let [working, staged] = files.file_counts;
@@ -1329,7 +1337,7 @@ impl Desktop {
             view.history_keys = keys.to_owned();
             browser.reload_history();
         }
-        let log = browser.wanted_log(repository.kind).filter(|_| !browser.loading_log);
+        let log = browser.wanted_log(repository.kind, self.settings.history).filter(|_| !browser.loading_log);
         let detail = browser.wanted_detail().filter(|_| browser.busy.is_none());
         let generation = browser.generation;
         let pending = [log, detail].map(|request| {
@@ -1531,7 +1539,7 @@ impl Desktop {
     }
 
     fn command(&mut self, id: i32) {
-        if !matches!(id, STATUS | MESSAGE | DESCRIPTION | REF_FILTER | FILE_FILTER) {
+        if !matches!(id, STATUS | MESSAGE | DESCRIPTION | REF_FILTER | FILE_FILTER | HISTORY_SEARCH) {
             self.notice.clear();
             self.closing = false;
             self.close_confirmed = false;
@@ -1557,6 +1565,26 @@ impl Desktop {
                 }
             }
             FILE_LIST_MENU => self.window.show_file_list_menu(self.settings.file_list),
+            HISTORY_MENU => self.window.show_history_menu(self.settings.history),
+            SHOW_STASHES..=HISTORY_REGEX => {
+                let mut settings = (*self.settings).clone();
+                let options = &mut settings.history;
+                let toggled = match id {
+                    SHOW_STASHES => &mut options.show_stashes,
+                    SHOW_OTHER_REFS => &mut options.show_other_refs,
+                    SHOW_REMOTES => &mut options.show_remotes,
+                    SHOW_TAGS => &mut options.show_tags,
+                    FIRST_PARENT => &mut options.first_parent,
+                    _ => &mut options.regex_search,
+                };
+                *toggled = !*toggled;
+                self.save_settings(settings, true);
+                for view in self.views.values_mut() {
+                    view.browser.restart_history();
+                }
+                self.update_browser();
+                self.controls();
+            }
             VIEW_LIST..=FILTER_REGEX => {
                 let mut settings = (*self.settings).clone();
                 let options = &mut settings.file_list;
@@ -1686,6 +1714,14 @@ impl Desktop {
             SELECT_ALL_CHANGES => {
                 self.window.select_all_changes();
                 self.sync_selection();
+            }
+            HISTORY_SEARCH => {
+                if let Some(repository) = self.active() {
+                    let text = self.window.text(HISTORY_SEARCH);
+                    self.views.get_mut(&repository.root).unwrap().browser.search_history(&text);
+                    self.update_browser();
+                    self.controls();
+                }
             }
             FILE_FILTER => {
                 if let Some(repository) = self.active() {
@@ -2383,7 +2419,7 @@ This runs: git config --global --add safe.directory {}",
                 let browser = &mut self.views.get_mut(&repository.root).unwrap().browser;
                 let wanted = if matches!(read, Read::Log { .. }) {
                     browser.loading_log = false;
-                    browser.wanted_log(repository.kind)
+                    browser.wanted_log(repository.kind, self.settings.history)
                 }
                 else {
                     browser.busy = None;

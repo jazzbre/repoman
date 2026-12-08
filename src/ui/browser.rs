@@ -1,8 +1,9 @@
 use super::platform::FormattedDiff;
-use crate::vcs::history::{History, HistoryScope, RevisionFile, HISTORY_PAGE};
+use crate::vcs::history::{History, HistoryFilter, HistoryOptions, HistoryScope, RevisionFile, HISTORY_PAGE};
 use crate::vcs::{Outcome, ProviderKind, Repository};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -110,6 +111,7 @@ impl FilePage {
 pub enum Read {
     Log {
         scope: HistoryScope,
+        filter: HistoryFilter,
         limit: usize,
     },
     Files {
@@ -126,6 +128,7 @@ pub enum Read {
 impl Read {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::Log { filter, .. } if filter.is_searching() => "Searching history",
             Self::Log { .. } => "Loading history",
             Self::Files { tree: true, .. } => "Loading file tree",
             Self::Files { .. } => "Loading changed paths",
@@ -156,7 +159,9 @@ pub struct Browser {
     pub file: Option<usize>,
     pub preview: Option<Arc<FormattedDiff>>,
     pub scope: HistoryScope,
+    pub search: Arc<str>,
     pub limit: usize,
+    log_requests: Arc<AtomicU64>,
     pub expanded: HashSet<String>,
     pending_history: HistoryRefresh,
     pub loading_log: bool,
@@ -177,7 +182,9 @@ impl Default for Browser {
             file: None,
             preview: None,
             scope: HistoryScope::All,
+            search: Arc::from(""),
             limit: HISTORY_PAGE,
+            log_requests: Arc::default(),
             expanded: HashSet::new(),
             pending_history: HistoryRefresh::RevisionsAndReferences,
             loading_log: false,
@@ -199,12 +206,25 @@ impl Browser {
         }
     }
 
+    pub fn search_history(&mut self, search: &str) {
+        if *self.search != *search {
+            self.search = Arc::from(search);
+            self.restart_history();
+        }
+    }
+
+    pub fn restart_history(&mut self) {
+        self.limit = HISTORY_PAGE;
+        self.request_log(HistoryRefresh::Revisions);
+    }
+
     pub fn reload_history(&mut self) {
         self.request_log(HistoryRefresh::RevisionsAndReferences);
     }
 
     fn request_log(&mut self, refresh: HistoryRefresh) {
         self.generation += 1;
+        self.log_requests.fetch_add(1, Ordering::Relaxed);
         if self.pending_history != HistoryRefresh::RevisionsAndReferences {
             self.pending_history = refresh;
         }
@@ -233,10 +253,11 @@ impl Browser {
         self.tab = tab;
     }
 
-    pub fn wanted_log(&self, kind: ProviderKind) -> Option<Read> {
+    pub fn wanted_log(&self, kind: ProviderKind, options: HistoryOptions) -> Option<Read> {
         (self.pending_history != HistoryRefresh::Idle && (self.page == Page::History || kind == ProviderKind::Git))
             .then(|| Read::Log {
                 scope: self.scope.clone(),
+                filter: HistoryFilter { options, search: self.search.clone() },
                 limit: self.limit,
             })
     }
@@ -305,12 +326,15 @@ impl Browser {
         let log = self.log.clone();
         let files = self.files.clone();
         let reuse_references = self.pending_history == HistoryRefresh::Revisions;
+        let log_requests = self.log_requests.clone();
+        let request = log_requests.load(Ordering::Relaxed);
         move || {
+            let cancelled = || log_requests.load(Ordering::Relaxed) != request;
             let provider = repository.kind.provider();
             match read {
-                Read::Log { scope, limit } => provider
-                    .history(&repository, &keys, &scope, limit,
-                        log.as_deref().filter(|_| reuse_references))
+                Read::Log { scope, filter, limit } => provider
+                    .history(&repository, &keys, &scope, &filter, limit,
+                        log.as_deref().filter(|_| reuse_references), &cancelled)
                     .map(|mut result| {
                         if let Some(previous) = log {
                             if *previous == result {
@@ -319,7 +343,7 @@ impl Browser {
                             if previous.references == result.references {
                                 result.references = previous.references.clone();
                             }
-                            if previous.scope != result.scope {
+                            if previous.scope != result.scope || previous.filter != result.filter {
                                 return ReadResult::Log(Arc::new(result), Vec::new());
                             }
                             let positions: HashMap<_, _> = result.revisions.iter().enumerate()
