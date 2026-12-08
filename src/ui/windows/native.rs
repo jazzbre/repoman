@@ -171,7 +171,7 @@ unsafe extern "system" fn main_proc(
             queue(window, Event::Wake);
             1
         }
-        WM_ACTIVATEAPP if parameter != 0 => {
+        WM_ACTIVATEAPP if parameter != 0 && !thread_belongs_to_this_process(data as u32) => {
             queue(window, Event::ReturnedToApp);
             0
         }
@@ -1366,6 +1366,17 @@ impl Drop for Window {
             }
         }
     }
+}
+
+unsafe fn thread_belongs_to_this_process(thread_id: u32) -> bool {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetProcessIdOfThread, OpenThread, THREAD_QUERY_LIMITED_INFORMATION};
+    let thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, thread_id);
+    if thread.is_null() {
+        return false;
+    }
+    let process = GetProcessIdOfThread(thread);
+    CloseHandle(thread);
+    process == GetCurrentProcessId()
 }
 
 struct Editor<'a> {
