@@ -21,8 +21,10 @@ pub(super) struct Surface {
     pub expanded: std::collections::HashSet<String>,
     pub diff: Option<Arc<FormattedDiff>>,
     pub menu_patch_target: Option<(usize, usize)>,
+    pub menu_conflict_block: Option<usize>,
     pub file_filter_regex: bool,
     pub file_filter_invalid: bool,
+    pub sequence_can_skip: Option<bool>,
     pub message: String,
     pub page: Page,
     pub tab: Inspector,
@@ -52,8 +54,10 @@ impl Surface {
             expanded: Default::default(),
             diff: None,
             menu_patch_target: None,
+            menu_conflict_block: None,
             file_filter_regex: false,
             file_filter_invalid: false,
+            sequence_can_skip: None,
             message: String::new(),
             page: Page::Local,
             tab: Inspector::Commit,
@@ -82,7 +86,7 @@ impl Surface {
 
     pub fn split(&self) -> bool {
         if self.page == Page::Local {
-            self.split_local
+            self.split_local && !self.diff.as_ref().is_some_and(|document| document.is_conflict())
         }
         else {
             self.tab == Inspector::Changes && self.split_history
@@ -207,7 +211,7 @@ fn file_badge(status: &str) -> (&str, u32) {
         "Missing" => ("−", rgb(181, 96, 65)),
         "Ignored" => ("I", rgb(98, 109, 124)),
         "Renamed" | "R" => ("R", rgb(92, 144, 191)),
-        "Conflict" => ("!", rgb(207, 89, 82)),
+        status if crate::vcs::CONFLICT_STATUSES.contains(&status) => ("!", rgb(207, 89, 82)),
         "Modified" | "M" | "Properties" => ("M", rgb(187, 149, 43)),
         _ => ("•", rgb(105, 126, 150)),
     }

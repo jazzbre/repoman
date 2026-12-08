@@ -50,7 +50,9 @@ impl Provider for Git {
         if include_ignored {
             command = command.args(&["--ignored"]);
         }
-        parse_status(&command.output()?, include_ignored)
+        let mut snapshot = parse_status(&command.output()?, include_ignored)?;
+        snapshot.in_progress = sequence_in_progress(&repository.root);
+        Ok(snapshot)
     }
 
     fn diff(&self, repository: &Repository, keys: &[PathBuf], change: &Change) -> Outcome<String> {
@@ -175,6 +177,70 @@ impl Provider for Git {
                 }
                 .into())
             }
+            Action::Resolve(resolution) => {
+                if changes.is_empty() || changes.iter().any(|change| change.area != Area::Blocked) {
+                    return Err("Choose conflicted files.".into());
+                }
+                let mut paths = vec!["--"];
+                paths.extend(changes.iter().map(|change| change.path.as_str()));
+                if matches!(resolution, Resolution::Resolved | Resolution::KeepFile) {
+                    if let Some(change) = changes.iter().find(|change| has_conflict_markers(&root.join(&change.path))) {
+                        return Err(format!("{} still has conflict markers. Resolve them first, or use Mine or Theirs.", change.path));
+                    }
+                }
+                match resolution {
+                    Resolution::Mine | Resolution::Theirs => {
+                        let rebasing = sequence_in_progress(root).is_some_and(|state| state.kind == SequenceKind::Rebase);
+                        let ours = (resolution == Resolution::Mine) != rebasing;
+                        command().args(&["checkout", if ours { "--ours" } else { "--theirs" }]).args(&paths).output()?;
+                        command().args(&["add", "-A"]).args(&paths).output()?;
+                    }
+                    Resolution::Resolved | Resolution::KeepFile => {
+                        command().args(&["add", "-A"]).args(&paths).output()?;
+                    }
+                    Resolution::DeleteFile => {
+                        command().args(&["rm", "-q", "--ignore-unmatch"]).args(&paths).output()?;
+                    }
+                }
+                Ok(match resolution {
+                    Resolution::Mine => "Resolved using your version.",
+                    Resolution::Theirs => "Resolved using their version.",
+                    Resolution::DeleteFile => "Resolved by deleting the file.",
+                    _ => "Marked as resolved.",
+                }
+                .into())
+            }
+            Action::Sequence(step) => {
+                let state = sequence_in_progress(root)
+                    .ok_or("No merge, rebase, cherry-pick or revert is in progress.")?;
+                let name = match state.kind {
+                    SequenceKind::Merge => "merge",
+                    SequenceKind::Rebase => "rebase",
+                    SequenceKind::CherryPick => "cherry-pick",
+                    SequenceKind::Revert => "revert",
+                };
+                match (step, state.kind) {
+                    (SequenceStep::Continue, SequenceKind::Merge) => {
+                        command().without_editor().args(&["commit", "--no-edit"]).output()?;
+                    }
+                    (SequenceStep::Skip, SequenceKind::Merge) => return Err("A merge cannot skip commits.".into()),
+                    (SequenceStep::Continue, _) => {
+                        command().without_editor().args(&[name, "--continue"]).output()?;
+                    }
+                    (SequenceStep::Skip, _) => {
+                        command().without_editor().args(&[name, "--skip"]).output()?;
+                    }
+                    (SequenceStep::Abort, _) => {
+                        command().args(&[name, "--abort"]).output()?;
+                    }
+                }
+                Ok(match step {
+                    SequenceStep::Continue => "Continued.",
+                    SequenceStep::Skip => "Skipped the commit.",
+                    SequenceStep::Abort => "Aborted.",
+                }
+                .into())
+            }
             _ => Err("Unsupported Git operation.".into()),
         }
     }
@@ -199,6 +265,58 @@ impl Provider for Git {
             .with_input(patch.as_bytes())?;
         Ok(message.into())
     }
+}
+
+fn git_directory(root: &Path) -> PathBuf {
+    let dot_git = root.join(".git");
+    if let Some(linked) = fs::read_to_string(&dot_git)
+        .ok()
+        .and_then(|text| text.trim().strip_prefix("gitdir: ").map(str::to_owned))
+    {
+        return root.join(linked);
+    }
+    dot_git
+}
+
+pub fn sequence_in_progress(root: &Path) -> Option<InProgress> {
+    let directory = git_directory(root);
+    let read = |name: &str| fs::read_to_string(directory.join(name)).ok().map(|text| text.trim().to_owned());
+    for (folder, step, total) in [("rebase-merge", "msgnum", "end"), ("rebase-apply", "next", "last")] {
+        if !directory.join(folder).is_dir() || directory.join(folder).join("applying").exists() {
+            continue;
+        }
+        let branch = read(&format!("{folder}/head-name")).unwrap_or_default();
+        let branch = branch.trim_start_matches("refs/heads/");
+        let mut description = format!("Rebasing {branch}");
+        if let (Some(step), Some(total)) = (read(&format!("{folder}/{step}")), read(&format!("{folder}/{total}"))) {
+            description.push_str(&format!(" (commit {step} of {total})"));
+        }
+        return Some(InProgress { kind: SequenceKind::Rebase, description });
+    }
+    let commit = |name: &str| read(name).map(|hash| hash.chars().take(8).collect::<String>());
+    if directory.join("MERGE_HEAD").exists() {
+        let message = read("MERGE_MSG").and_then(|text| text.lines().next().map(str::to_owned));
+        return Some(InProgress {
+            kind: SequenceKind::Merge,
+            description: message.unwrap_or_else(|| "Merging".into()),
+        });
+    }
+    if let Some(hash) = commit("CHERRY_PICK_HEAD") {
+        return Some(InProgress { kind: SequenceKind::CherryPick, description: format!("Cherry-picking {hash}") });
+    }
+    if let Some(hash) = commit("REVERT_HEAD") {
+        return Some(InProgress { kind: SequenceKind::Revert, description: format!("Reverting {hash}") });
+    }
+    None
+}
+
+pub fn open_merge_tool(repository: &Repository, keys: &[PathBuf], path: &str) -> Outcome<()> {
+    let configured = client(&repository.root, keys).args(&["config", "merge.tool"]).output().unwrap_or_default();
+    if String::from_utf8_lossy(&configured).trim().is_empty() {
+        return Err("Set a merge tool in Git first, for example: git config --global merge.tool vscode".into());
+    }
+    client(&repository.root, keys).args(&["mergetool", "--no-prompt", "--", path]).output()?;
+    Ok(())
 }
 
 pub struct UntrustedFolder {
@@ -277,11 +395,18 @@ fn parse_status(bytes: &[u8], includes_ignored: bool) -> Outcome<Snapshot> {
             insert(Area::Ignored, "Ignored", None);
             continue;
         }
-        if index == b'U'
-            || worktree == b'U'
-            || matches!((index, worktree), (b'A', b'A') | (b'D', b'D'))
-        {
-            insert(Area::Blocked, "Conflict", None);
+        let conflict = match (index, worktree) {
+            (b'U', b'U') => Some("Conflict"),
+            (b'A', b'A') => Some("Both added"),
+            (b'D', b'D') => Some("Both deleted"),
+            (b'A', b'U') => Some("Added by us"),
+            (b'U', b'A') => Some("Added by them"),
+            (b'D', b'U') => Some("Deleted by us"),
+            (b'U', b'D') => Some("Deleted by them"),
+            _ => None,
+        };
+        if let Some(status) = conflict {
+            insert(Area::Blocked, status, None);
             continue;
         }
         for (code, area) in [(index, Area::Staged), (worktree, Area::Working)] {

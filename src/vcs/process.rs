@@ -131,6 +131,11 @@ impl Client {
         self
     }
 
+    pub fn without_editor(mut self) -> Self {
+        self.command.env("GIT_EDITOR", "true");
+        self
+    }
+
     pub fn in_directory(mut self, directory: &Path) -> Self {
         self.command.current_dir(directory);
         self

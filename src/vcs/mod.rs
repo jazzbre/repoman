@@ -4,7 +4,7 @@ pub mod history;
 mod process;
 mod svn;
 
-pub use git::UntrustedFolder;
+pub use git::{open_merge_tool, UntrustedFolder};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Read;
@@ -154,8 +154,67 @@ pub struct Change {
     pub area: Area,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SequenceKind {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InProgress {
+    pub kind: SequenceKind,
+    pub description: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    Mine,
+    Theirs,
+    Resolved,
+    KeepFile,
+    DeleteFile,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SequenceStep {
+    Continue,
+    Skip,
+    Abort,
+}
+
+pub const CONFLICT_STATUSES: [&str; 8] = [
+    "Conflict",
+    "Tree conflict",
+    "Both added",
+    "Both deleted",
+    "Added by us",
+    "Added by them",
+    "Deleted by us",
+    "Deleted by them",
+];
+
+pub fn has_conflict_markers(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let mut started = false;
+    for line in text.lines() {
+        if line.starts_with("<<<<<<< ") {
+            started = true;
+        }
+        else if started && line.starts_with(">>>>>>> ") {
+            return true;
+        }
+    }
+    false
+}
+
 #[derive(Default)]
 pub struct Snapshot {
+    pub in_progress: Option<InProgress>,
     pub includes_ignored: bool,
     pub reference: String,
     pub changes: Vec<Change>,
@@ -169,6 +228,7 @@ impl Snapshot {
             groups[usize::from(change.area == Area::Staged)].push(index);
         }
         Self {
+            in_progress: None,
             includes_ignored,
             reference,
             changes,
@@ -189,6 +249,8 @@ pub enum Action {
     Ignore,
     Discard,
     Revert,
+    Resolve(Resolution),
+    Sequence(SequenceStep),
     Branch(branches::BranchAction),
 }
 
@@ -205,6 +267,10 @@ impl Action {
             Self::Ignore => "Ignoring file",
             Self::Discard => "Discarding unstaged changes",
             Self::Revert => "Reverting changes",
+            Self::Resolve(_) => "Resolving conflicts",
+            Self::Sequence(SequenceStep::Continue) => "Continuing",
+            Self::Sequence(SequenceStep::Skip) => "Skipping commit",
+            Self::Sequence(SequenceStep::Abort) => "Aborting",
             Self::Branch(action) => action.progress(),
         }
     }

@@ -3,6 +3,8 @@ mod browser;
 #[cfg(windows)]
 mod diff;
 #[cfg(windows)]
+mod conflicts;
+#[cfg(windows)]
 mod controls;
 #[cfg(windows)]
 mod desktop;

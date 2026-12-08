@@ -97,6 +97,26 @@ impl Provider for Subversion {
             }
             return Ok("Update complete.".into());
         }
+        if let Action::Resolve(resolution) = action {
+            if changes.is_empty() || changes.iter().any(|change| change.area != Area::Blocked) {
+                return Err("Choose conflicted paths.".into());
+            }
+            let (accept, result) = match resolution {
+                Resolution::Mine => ("mine-full", "Resolved using your version."),
+                Resolution::Theirs => ("theirs-full", "Resolved using their version."),
+                Resolution::Resolved | Resolution::KeepFile => ("working", "Marked as resolved."),
+                Resolution::DeleteFile => return Err("SVN cannot resolve a conflict by deleting the file here.".into()),
+            };
+            if accept == "working" {
+                if let Some(change) = changes.iter().find(|change| has_conflict_markers(&repository.root.join(&change.path))) {
+                    return Err(format!("{} still has conflict markers. Resolve them first, or use Mine or Theirs.", change.path));
+                }
+            }
+            let mut arguments = vec!["resolve", "--accept", accept, "--depth", "empty", "--"];
+            arguments.extend(changes.iter().map(|change| change.path.as_str()));
+            command.args(&arguments).output()?;
+            return Ok(result.into());
+        }
         if changes.is_empty() {
             return Err("Select one or more paths.".into());
         }
@@ -309,7 +329,10 @@ fn parse_status(bytes: &[u8], root: &Path, includes_ignored: bool) -> Outcome<Sn
         let props = status.attribute("props").unwrap_or("none");
         let item = status.attribute("item").unwrap_or("unknown");
         let (area, label) =
-            if status.attribute("tree-conflicted") == Some("true") || props == "conflicted" {
+            if status.attribute("tree-conflicted") == Some("true") {
+                (Area::Blocked, "Tree conflict")
+            }
+            else if props == "conflicted" {
                 (Area::Blocked, "Conflict")
             }
             else {

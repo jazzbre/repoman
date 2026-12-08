@@ -1,11 +1,14 @@
 use super::browser::{Browser, Inspector, Page, Read, ReadResult};
 use super::controls::*;
+use super::conflicts::{self, Pick};
 use super::working_files::{CollapsedFolders, WorkingFiles};
 use super::platform::{self, FormattedDiff, Window};
-use crate::settings::{Appearance, ColorScheme, FileListOptions, FileSort, FontChoice, LoadedSettings, SessionLayout, Settings, SettingsStore, Workspace};
+use crate::settings::{Appearance, ColorScheme, FileListOptions, FileSort, FontChoice, LoadedSettings, PullOptions, SessionLayout, Settings, SettingsStore, Workspace};
+use crate::vcs::branches::PullRequest;
 use crate::vcs::history::{HistoryScope, HISTORY_PAGE};
 use crate::vcs::branches::BranchAction;
 use crate::vcs::ProviderKind;
+use crate::vcs::{SequenceKind, SequenceStep};
 use crate::vcs::{
     Action, Area, Change, CommitSource, Outcome, ProviderFeatures, RemoteCheckout, Repository, Snapshot,
     UntrustedFolder,
@@ -88,6 +91,8 @@ enum DialogTarget {
     Context(ContextRequest),
     Patch(PatchRequest),
     TrustFolder(Repository, Arc<UntrustedFolder>),
+    Pull { repository: Repository, keys: Vec<PathBuf>, current: String },
+    Sequence(Repository, i32),
     Font(i32),
     NewWorkspace,
     RenameWorkspace(String),
@@ -105,6 +110,11 @@ fn repository_name(root: &Path) -> String {
         .to_string_lossy()
         .into_owned()
 }
+
+const MERGE_TOOL_TASK: &str = "Waiting for the merge tool";
+const RESOLVE_BLOCK_TASK: &str = "Resolving a conflict";
+
+const CONFLICT_VIEW_LIMIT: usize = 4 * 1024 * 1024;
 
 struct Refresh {
     snapshot: Arc<WorkingFiles>,
@@ -312,6 +322,15 @@ impl RepositoryView {
                 !self.draft.trim().is_empty() && self.staged_count != 0 && !self.has_conflicts
             }
             (_, Action::Fetch | Action::Update) => features.remote_actions.contains(&action),
+            (_, Action::Sequence(step)) => self
+                .snapshot
+                .as_ref()
+                .and_then(|files| files.status.in_progress.as_ref())
+                .is_some_and(|state| match step {
+                    SequenceStep::Continue => !self.has_conflicts,
+                    SequenceStep::Skip => state.kind != SequenceKind::Merge,
+                    SequenceStep::Abort => true,
+                }),
             (_, Action::Branch(branch_action)) => {
                 features.remote_actions.contains(&action)
                     && self.browser.log_error.is_none()
@@ -325,6 +344,21 @@ impl RepositoryView {
             }
             _ => false,
         }
+    }
+
+    fn current_conflict(&self) -> Option<&WorkingPreview> {
+        self.cached_diff.as_ref().filter(|cached| {
+            cached.error.is_none()
+                && cached.generation == self.generation
+                && cached.change.area == Area::Blocked
+                && cached.document.is_conflict()
+                && self.selection.len() == 1
+                && self.selected().next() == Some(&cached.change)
+                && self.ready_for_command()
+                && self.error.is_none()
+                && self.file_task.is_none()
+                && self.browser.page == Page::Local
+        })
     }
 
     // Partial patches are built from the shown diff, so it must be current for the single selected file.
@@ -588,7 +622,7 @@ impl Desktop {
         if self.dialog.is_some() {
             return;
         }
-        let owner = if matches!(target, DialogTarget::Keys(_) | DialogTarget::ForgetPassphrase | DialogTarget::AddFromUrl { .. }) {
+        let owner = if matches!(target, DialogTarget::Keys(_) | DialogTarget::ForgetPassphrase | DialogTarget::AddFromUrl { .. } | DialogTarget::Pull { .. }) {
             self.window.dialog_owner()
         }
         else {
@@ -817,6 +851,13 @@ impl Desktop {
         ] {
             self.window.enable(id, browsing);
         }
+        self.window.set_conflict_actions(
+            self.dialog.is_none()
+                && active
+                    .as_ref()
+                    .and_then(|repository| self.views.get(&repository.root))
+                    .is_some_and(|view| view.current_conflict().is_some()),
+        );
         self.window.set_patch_actions(
             active
                 .as_ref()
@@ -825,7 +866,8 @@ impl Desktop {
                 .unwrap_or([None; 2]),
         );
         let Some(repository) = active else {
-            for id in [REFRESH, PREPARE, UNSTAGE, COMMIT]
+            self.window.show_sequence(None);
+            for id in [REFRESH, PREPARE, UNSTAGE, COMMIT, CONTINUE_SEQUENCE, SKIP_SEQUENCE, ABORT_SEQUENCE]
                 .into_iter()
                 .chain(REMOTE_BUTTONS.map(|(id, _)| id))
             {
@@ -865,10 +907,24 @@ impl Desktop {
                 _ => "Add",
             },
         );
+        let sequence = view.snapshot.as_ref().and_then(|files| {
+            let state = files.status.in_progress.as_ref()?;
+            let conflicts = files.status.changes.iter().filter(|change| change.area == Area::Blocked).count();
+            let progress = match conflicts {
+                0 => "Ready to continue".to_owned(),
+                1 => "1 conflict".to_owned(),
+                count => format!("{count} conflicts"),
+            };
+            Some((format!("{progress} · {}", state.description), state.kind != SequenceKind::Merge))
+        });
+        self.window.show_sequence(sequence.as_ref().map(|(text, can_skip)| (text.as_str(), *can_skip)));
         for (id, action) in [
             (PREPARE, prepare),
             (UNSTAGE, Action::Unstage),
             (COMMIT, Action::Commit),
+            (CONTINUE_SEQUENCE, Action::Sequence(SequenceStep::Continue)),
+            (SKIP_SEQUENCE, Action::Sequence(SequenceStep::Skip)),
+            (ABORT_SEQUENCE, Action::Sequence(SequenceStep::Abort)),
         ].into_iter().chain(REMOTE_BUTTONS) {
             self.window.enable(
                 id,
@@ -1005,6 +1061,7 @@ impl Desktop {
                 DialogTarget::Font(_) => "Choosing a font",
                 DialogTarget::OpenRepository(_) => "Choosing a repository folder",
                 DialogTarget::AddFromUrl { .. } => "Choosing a repository to download",
+                DialogTarget::Pull { .. } => "Choosing what to pull",
                 DialogTarget::Keys(_) => "Editing SSH keys",
                 DialogTarget::ForgetPassphrase => "Managing remembered SSH passphrases",
                 DialogTarget::NewWorkspace | DialogTarget::RenameWorkspace(_) => {
@@ -1014,6 +1071,7 @@ impl Desktop {
                 | DialogTarget::RemoveWorkspace(_)
                 | DialogTarget::Patch(_)
                 | DialogTarget::TrustFolder(..)
+                | DialogTarget::Sequence(..)
                 | DialogTarget::Close => "Waiting for confirmation",
             };
             lines.push(description.into());
@@ -1073,6 +1131,109 @@ impl Desktop {
             }
         }
         self.load_files(repository, None);
+    }
+
+    pub(super) fn open_pull(&mut self, repository: Repository, preferred: Option<String>) {
+        let view = &self.views[&repository.root];
+        let Some(log) = &view.browser.log else {
+            self.notice = format!("{} is still loading its branches. Try pulling again in a moment.", repository.name());
+            return;
+        };
+        let Some(current) = log.current_branch() else {
+            self.notice = "Switch to a local branch before pulling.".into();
+            return;
+        };
+        let branches: Vec<String> = log
+            .references
+            .iter()
+            .filter(|reference| reference.group == "Remotes" && !reference.symbolic)
+            .map(|reference| reference.name.clone())
+            .collect();
+        if branches.is_empty() {
+            self.notice = format!("{} has no remote branches. Fetch first.", repository.name());
+            return;
+        }
+        let mut remotes: Vec<String> = Vec::new();
+        for branch in &branches {
+            let remote = branch.split_once('/').map_or(branch.as_str(), |(remote, _)| remote);
+            if !remotes.iter().any(|known| known == remote) {
+                remotes.push(remote.to_owned());
+            }
+        }
+        let branch = preferred
+            .or_else(|| current.upstream.as_ref().map(|upstream| upstream.name.clone()))
+            .unwrap_or_else(|| branches[0].clone());
+        let form = PullForm {
+            remotes,
+            branches,
+            branch,
+            into: current.name.clone(),
+            rebase: self.settings.pull.rebase,
+            autostash: self.settings.pull.autostash,
+        };
+        let target = DialogTarget::Pull {
+            keys: self.settings.effective_keys(&repository.root).to_owned(),
+            current: current.target.clone(),
+            repository,
+        };
+        self.prompt(target, Prompt::Pull(form));
+    }
+
+    fn run_pull(&mut self, repository: Repository, keys: Vec<PathBuf>, current: String, request: PullRequest) {
+        let options = PullOptions { rebase: request.rebase, autostash: request.autostash };
+        if options != self.settings.pull {
+            let mut settings = (*self.settings).clone();
+            settings.pull = options;
+            self.save_settings(settings, true);
+        }
+        let action = Action::Branch(BranchAction::Pull);
+        let view = self.views.get_mut(&repository.root).unwrap();
+        if !view.ready_for_command() || view.error.is_some() {
+            self.notice = format!("{} is busy. Try pulling again when it is ready.", repository.name());
+            return;
+        }
+        view.operation = Operation::Writing(action);
+        self.background(move || {
+            let result = crate::vcs::branches::pull(&repository, &keys, &request, &current);
+            Reply::Applied(repository, action, result)
+        });
+        self.controls();
+    }
+
+    fn resolve_block(&mut self, pick: Pick) {
+        let Some(repository) = self.active() else {
+            return;
+        };
+        let Some((document, index)) = self.window.conflict_target() else {
+            return;
+        };
+        let view = self.views.get_mut(&repository.root).unwrap();
+        let Some(change) = view
+            .current_conflict()
+            .filter(|cached| Arc::ptr_eq(&cached.document, &document))
+            .map(|cached| cached.change.clone())
+        else {
+            return;
+        };
+        view.file_task = Some(RESOLVE_BLOCK_TASK);
+        self.background(move || {
+            let path = repository.root.join(&change.path);
+            let result = std::fs::read(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "The file is not UTF-8 text.".to_owned()))
+                .and_then(|content| conflicts::resolve(&content, document.source_text(), index, pick))
+                .and_then(|resolved| {
+                    std::fs::write(&path, &resolved).map_err(|error| error.to_string())?;
+                    Ok(if conflicts::parse(resolved.lines()).is_empty() {
+                        format!("No conflicts left in {}. Right-click it and choose Mark as Resolved.", change.path)
+                    }
+                    else {
+                        format!("Resolved a conflict in {}.", change.path)
+                    })
+                });
+            Reply::FileTool(repository, result)
+        });
+        self.controls();
     }
 
     fn copy_diff(&mut self, control: i32, as_diff: bool) {
@@ -1339,10 +1500,22 @@ impl Desktop {
         let previous = cached.map(|cached| cached.document.clone());
         let keys = self.settings.effective_keys(&repository.root).to_owned();
         self.background(move || {
-            let result = repository.kind.provider().diff(&repository, &keys, &change);
+            let conflict = (change.area == Area::Blocked && !change.directory)
+                .then(|| std::fs::read_to_string(repository.root.join(&change.path)).ok())
+                .flatten()
+                .filter(|text| text.len() <= CONFLICT_VIEW_LIMIT && !conflicts::parse(text.lines()).is_empty());
+            let result = match conflict {
+                Some(text) => Ok(text),
+                None => repository.kind.provider().diff(&repository, &keys, &change),
+            };
             let (document, error) = match result {
                 Ok(text) => {
-                    let document = FormattedDiff::new(&text);
+                    let document = if change.area == Area::Blocked && !conflicts::parse(text.lines()).is_empty() {
+                        FormattedDiff::conflict(&text)
+                    }
+                    else {
+                        FormattedDiff::new(&text)
+                    };
                     (previous.filter(|old| **old == document).unwrap_or_else(|| Arc::new(document)), None)
                 }
                 Err(error) => (previous.unwrap_or_else(|| Arc::new(FormattedDiff::new(&error))), Some(error)),
@@ -1362,6 +1535,9 @@ impl Desktop {
                 ContextCommand::from_id(id),
                 Some(ContextCommand::PrimaryLines | ContextCommand::DiscardLines)
             ) => self.apply_lines(id == ContextCommand::DiscardLines as i32),
+            id if ContextCommand::from_id(id).and_then(platform::conflict_pick).is_some() => {
+                self.resolve_block(ContextCommand::from_id(id).and_then(platform::conflict_pick).unwrap());
+            }
             id if matches!(
                 ContextCommand::from_id(id),
                 Some(ContextCommand::CopyLines | ContextCommand::CopyLinesAsDiff)
@@ -1523,18 +1699,28 @@ impl Desktop {
                     self.controls();
                 }
             }
-            PULL | PUSH => {
+            PULL => {
                 if let Some(repository) = self.active() {
-                    let command = if id == PULL {
-                        ContextCommand::Pull
-                    }
-                    else {
-                        ContextCommand::Push
-                    };
-                    self.sync_current_branch(repository, command);
+                    self.open_pull(repository, None);
                 }
             }
-            PREPARE | UNSTAGE | COMMIT | FETCH | UPDATE => self.apply(id),
+            PUSH => {
+                if let Some(repository) = self.active() {
+                    self.sync_current_branch(repository, ContextCommand::Push);
+                }
+            }
+            PREPARE | UNSTAGE | COMMIT | FETCH | UPDATE | CONTINUE_SEQUENCE => self.apply(id),
+            SKIP_SEQUENCE | ABORT_SEQUENCE => {
+                if let Some(repository) = self.active() {
+                    let question = if id == SKIP_SEQUENCE {
+                        format!("Skip the current commit in {}? Its changes are dropped.", repository.name())
+                    }
+                    else {
+                        format!("Abort and return {} to the state before it started? Resolved conflicts are lost.", repository.name())
+                    };
+                    self.prompt(DialogTarget::Sequence(repository, id), Prompt::Confirm(question));
+                }
+            }
             _ => {}
         }
     }
@@ -1672,6 +1858,12 @@ impl Desktop {
                 self.run_patch(request);
                 return;
             }
+            DialogTarget::Sequence(repository, id) => {
+                if self.active().as_ref() == Some(&repository) {
+                    self.apply(id);
+                }
+                return;
+            }
             DialogTarget::TrustFolder(repository, folder) => {
                 self.background(move || {
                     let result = folder.trust(&repository.root);
@@ -1679,7 +1871,7 @@ impl Desktop {
                 });
                 return;
             }
-            DialogTarget::Font(_) | DialogTarget::AddFromUrl { .. } => return,
+            DialogTarget::Font(_) | DialogTarget::AddFromUrl { .. } | DialogTarget::Pull { .. } => return,
             DialogTarget::OpenRepository(workspace) => {
                 let folder = PathBuf::from(value.trim().trim_matches('"'));
                 self.open_repository_folders(workspace, vec![folder]);
@@ -1800,6 +1992,9 @@ impl Desktop {
             FETCH => Action::Fetch,
             UPDATE => Action::Update,
             COMMIT => Action::Commit,
+            CONTINUE_SEQUENCE => Action::Sequence(SequenceStep::Continue),
+            SKIP_SEQUENCE => Action::Sequence(SequenceStep::Skip),
+            ABORT_SEQUENCE => Action::Sequence(SequenceStep::Abort),
             _ => return,
         };
         if self.waiting_for_keys(&repository, action) {
@@ -1813,7 +2008,7 @@ impl Desktop {
             return;
         }
         let snapshot = view.snapshot.clone().unwrap();
-        let selection = if matches!(action, Action::Fetch | Action::Update)
+        let selection = if matches!(action, Action::Fetch | Action::Update | Action::Sequence(_))
             || (action == Action::Commit && features.commit_source == CommitSource::Index)
         {
             Arc::default()
@@ -1932,7 +2127,16 @@ impl Desktop {
             }
             Reply::FileTool(repository, result) => {
                 let view = self.views.get_mut(&repository.root).unwrap();
+                let rescan = matches!(view.file_task, Some(MERGE_TOOL_TASK | RESOLVE_BLOCK_TASK));
                 view.file_task = None;
+                if rescan {
+                    view.generation += 1;
+                    self.scan(repository.clone());
+                    if active.as_ref() == Some(&repository.root) {
+                        self.update_preview();
+                    }
+                }
+                let view = self.views.get_mut(&repository.root).unwrap();
                 match result {
                     Ok(message) => view.notice = message,
                     Err(error) => {
@@ -2026,6 +2230,9 @@ impl Desktop {
                 match (target, result) {
                     (DialogTarget::AddFromUrl { workspace, keys }, Ok(Some(PromptAnswer::RemoteCheckout(source)))) => {
                         self.start_checkout(workspace, keys, source);
+                    }
+                    (DialogTarget::Pull { repository, keys, current }, Ok(Some(PromptAnswer::Pull(request)))) => {
+                        self.run_pull(repository, keys, current, request);
                     }
                     (target, Ok(Some(PromptAnswer::Text(value)))) => self.answered(target, value),
                     (_, Err(error)) => self.notice = error,
@@ -2255,7 +2462,7 @@ This runs: git config --global --add safe.directory {}",
                 )) && matches!(view.browser.scope, HistoryScope::Reference(_)) {
                     view.browser.scope = HistoryScope::All;
                 }
-                if matches!(action, Action::Commit | Action::Fetch | Action::Update | Action::Branch(_)) {
+                if matches!(action, Action::Commit | Action::Fetch | Action::Update | Action::Branch(_) | Action::Sequence(_)) {
                     view.browser.reload_history();
                 }
                 let refresh_browser = active.as_ref() == Some(&repository.root);

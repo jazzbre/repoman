@@ -141,10 +141,25 @@ impl FileListOptions {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PullOptions {
+    pub rebase: bool,
+    pub autostash: bool,
+}
+
+impl PullOptions {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default, skip_serializing_if = "FileListOptions::is_default")]
     pub file_list: FileListOptions,
+    #[serde(default, skip_serializing_if = "PullOptions::is_default")]
+    pub pull: PullOptions,
     #[serde(default, skip_serializing_if = "Appearance::is_default")]
     pub appearance: Appearance,
     pub workspaces: Vec<Workspace>,
@@ -161,6 +176,7 @@ impl Default for Settings {
         Self {
             appearance: Appearance::default(),
             file_list: FileListOptions::default(),
+            pull: PullOptions::default(),
             workspaces: vec![Workspace::new("Personal".into())],
             active_workspace: 0,
             ssh_keys: Vec::new(),

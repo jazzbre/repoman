@@ -61,6 +61,7 @@ impl Window {
     }
 
     pub(super) fn hide_patch_buttons(&self) {
+        self.hide_conflict_buttons();
         self.patch_target.set(None);
         let focus = unsafe { GetFocus() };
         for id in PATCH_BUTTONS {
@@ -91,7 +92,7 @@ impl Window {
             .map_or([None; 2], |pair| [pair[0].source, pair[1].source])
     }
 
-    fn diff_line_at(&self, control: i32, point: POINT) -> Option<usize> {
+    pub(super) fn diff_line_at(&self, control: i32, point: POINT) -> Option<usize> {
         if control == DIFF {
             let position = POINTL { x: point.x, y: point.y };
             let character = self.send(DIFF, EM_CHARFROMPOS, 0, &position as *const _ as isize);
@@ -130,7 +131,7 @@ impl Window {
     }
 
     // Returns the top of the first visible line and the bottom of the last one, in control coordinates.
-    fn diff_line_span(&self, control: i32, lines: &Range<usize>) -> Option<(i32, i32)> {
+    pub(super) fn diff_line_span(&self, control: i32, lines: &Range<usize>) -> Option<(i32, i32)> {
         let line_top = |line: usize| -> Option<(i32, i32)> {
             if control == DIFF {
                 let top_of = |line: usize| {
@@ -184,9 +185,13 @@ impl Window {
         unsafe {
             GetCursorPos(&mut cursor);
             let under_cursor = WindowFromPoint(cursor);
-            if PATCH_BUTTONS.iter().any(|id| self.control(*id) == under_cursor) {
+            if PATCH_BUTTONS.iter().chain(&conflict_view::CONFLICT_BUTTONS).any(|id| self.control(*id) == under_cursor) {
                 return;
             }
+        }
+        if self.displayed_diff.as_ref().is_some_and(|document| document.is_conflict()) {
+            self.update_conflict_buttons(cursor);
+            return;
         }
         let Some((control, lines)) = self.find_patch_target(cursor)
         else {

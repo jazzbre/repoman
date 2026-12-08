@@ -80,10 +80,45 @@ impl BranchAction {
             Self::Track => remote,
             Self::Create => local || remote,
             Self::Merge => (local || remote) && current.is_some() && !checked_out,
-            Self::Pull => local && checked_out && branch.upstream.is_some(),
+            Self::Pull => local && checked_out,
             Self::Push => local && branch.upstream.is_some(),
             Self::Rename => local,
         }
+    }
+}
+
+pub struct PullRequest {
+    pub remote: String,
+    pub branch: String,
+    pub rebase: bool,
+    pub autostash: bool,
+}
+
+pub fn pull(repository: &Repository, keys: &[PathBuf], request: &PullRequest, expected_current: &str) -> Outcome<String> {
+    let git = || Client::new(ProviderKind::Git, &repository.root, keys);
+    let head = git().args(&["rev-parse", "--symbolic-full-name", "HEAD"]).output()?;
+    if String::from_utf8_lossy(&head).trim_end() != expected_current {
+        return Err("The current branch has changed. Refresh and try again.".into());
+    }
+    let remote_branch = request
+        .branch
+        .strip_prefix(&request.remote)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .ok_or("Choose a branch from the selected remote.")?;
+    let output = git()
+        .args(&[
+            "pull",
+            "--no-edit",
+            if request.rebase { "--rebase" } else { "--no-rebase" },
+            if request.autostash { "--autostash" } else { "--no-autostash" },
+            "--",
+            &request.remote,
+            remote_branch,
+        ])
+        .output();
+    match (output, super::git::sequence_in_progress(&repository.root)) {
+        (Err(_), Some(state)) => Ok(format!("{} stopped on conflicts. Resolve them, then continue.", state.description)),
+        (output, _) => Ok(String::from_utf8_lossy(&output?).lines().last().unwrap_or("Pull complete.").into()),
     }
 }
 
@@ -115,8 +150,7 @@ pub fn apply(
     let current = current.starts_with("refs/heads/").then_some(current);
     if !action.available(&selected, current)
         || expected_current != current
-        || (matches!(action, BranchAction::Push | BranchAction::Pull)
-            && selected.upstream != branch.upstream)
+        || (action == BranchAction::Push && selected.upstream != branch.upstream)
     {
         return Err("The branch or its upstream has changed. Refresh and try again.".into());
     }
@@ -140,25 +174,14 @@ pub fn apply(
         BranchAction::Merge => git().args(&["merge", "--no-edit", "--", target]),
         BranchAction::Rename => git().args(&["branch", "-m", "--", name, new_name]),
         BranchAction::Delete => git().args(&["branch", "-d", "--", name]),
-        BranchAction::Pull | BranchAction::Push => {
+        BranchAction::Pull => return Err("Pull through the Pull dialog.".into()),
+        BranchAction::Push => {
             let upstream = selected
                 .upstream
                 .as_ref()
                 .ok_or("Set an upstream for this branch first.")?;
-            if action == BranchAction::Pull {
-                git().args(&[
-                    "pull",
-                    "--ff-only",
-                    "--no-rebase",
-                    "--",
-                    &upstream.remote,
-                    &upstream.destination,
-                ])
-            }
-            else {
-                let refspec = format!("{target}:{}", upstream.destination);
-                git().args(&["push", "--no-follow-tags", "--", &upstream.remote, &refspec])
-            }
+            let refspec = format!("{target}:{}", upstream.destination);
+            git().args(&["push", "--no-follow-tags", "--", &upstream.remote, &refspec])
         }
     };
     let output = command.output()?;

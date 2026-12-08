@@ -1,6 +1,7 @@
 use super::*;
 use crate::vcs::branches::{self, BranchAction};
 use crate::vcs::history::Reference;
+use crate::vcs::Resolution;
 
 enum Target {
     Files {
@@ -68,6 +69,11 @@ impl ContextSelection {
             Ignore => Action::Ignore,
             Restore if self.repository.kind == ProviderKind::Git => Action::Discard,
             Restore => Action::Revert,
+            UseMine => Action::Resolve(Resolution::Mine),
+            UseTheirs => Action::Resolve(Resolution::Theirs),
+            MarkResolved => Action::Resolve(Resolution::Resolved),
+            KeepFile => Action::Resolve(Resolution::KeepFile),
+            DeleteFile => Action::Resolve(Resolution::DeleteFile),
             _ => return None,
         })
     }
@@ -96,10 +102,7 @@ impl ContextSelection {
                         Merge,
                         format!("Merge {name} into {}…", destination.unwrap_or("")),
                     ),
-                    (
-                        Pull,
-                        format!("Pull {upstream} into {name} (fast-forward only)…"),
-                    ),
+                    (Pull, format!("Pull into {name}…")),
                     (Push, format!("Push {name} to {upstream}…")),
                     (Rename, format!("Rename {name}…")),
                     (Delete, format!("Delete {name}…")),
@@ -133,6 +136,23 @@ impl ContextSelection {
                     {
                         add(History, "File History".into());
                     }
+                }
+                if all(Area::Blocked) {
+                    let content_conflict = indices
+                        .iter()
+                        .all(|&index| matches!(files.status.changes[index].status.as_str(), "Conflict" | "Both added"));
+                    if content_conflict {
+                        if git && single {
+                            add(MergeTool, "Open in Merge Tool".into());
+                        }
+                        add(UseMine, "Resolve Using Mine…".into());
+                        add(UseTheirs, "Resolve Using Theirs…".into());
+                    }
+                    else if git {
+                        add(KeepFile, "Keep File".into());
+                        add(DeleteFile, "Delete File…".into());
+                    }
+                    add(MarkResolved, "Mark as Resolved".into());
                 }
                 if git
                     && areas
@@ -198,6 +218,14 @@ impl Desktop {
                 (ContextCommand::CopyLinesAsDiff, "Copy as Diff\tCtrl+Shift+C".to_owned(), has_selection && !plain),
                 (ContextCommand::SelectAllLines, "Select All\tCtrl+A".to_owned(), true),
             ];
+            if let Some((ours, theirs)) = self.window.conflict_context(point) {
+                entries.extend([
+                    (ContextCommand::TakeOurs, format!("Take {ours}"), true),
+                    (ContextCommand::TakeTheirs, format!("Take {theirs}"), true),
+                    (ContextCommand::TakeBoth, format!("Take Both ({ours} First)"), true),
+                    (ContextCommand::TakeBothTheirsFirst, format!("Take Both ({theirs} First)"), true),
+                ]);
+            }
             let [primary, discard] = view.patch_actions(repository.kind);
             let patch = ((primary, discard) != (None, None) && self.dialog.is_none())
                 .then(|| self.window.patch_context(control, point))
@@ -319,6 +347,12 @@ impl Desktop {
         {
             return;
         }
+        if command == Pull {
+            if let Target::Branch { branch, .. } = selection.target {
+                self.open_pull(selection.repository, branch.upstream.map(|upstream| upstream.name));
+            }
+            return;
+        }
         let prompt = match &selection.target {
             Target::Branch { branch, current } => {
                 let name = &branch.name;
@@ -357,11 +391,21 @@ impl Desktop {
                     Push => Some(Prompt::Confirm(format!(
                         "Push {name} to {upstream} in {repo}?"
                     ))),
-                    Pull => Some(Prompt::Confirm(format!(
-                        "Fast-forward {name} from {upstream} in {repo}?"
-                    ))),
                     _ => None,
                 }
+            }
+            Target::Files { files, indices, .. } if matches!(command, UseMine | UseTheirs | DeleteFile) => {
+                let (title, description) = match command {
+                    UseMine => ("Resolve using mine", "Keep your version of the listed files? Their changes are discarded."),
+                    UseTheirs => ("Resolve using theirs", "Take their version of the listed files? Your changes are discarded."),
+                    _ => ("Delete files", "Resolve the listed conflicts by deleting the files?"),
+                };
+                Some(Prompt::ReviewFiles {
+                    title: title.into(),
+                    description: description.into(),
+                    files: files.clone(),
+                    indices: indices.clone(),
+                })
             }
             Target::Files { files, indices, .. } if command == Restore => {
                 let operation = if selection.repository.kind == ProviderKind::Git {
@@ -455,6 +499,7 @@ impl Desktop {
             view.file_task = Some(match command {
                 Open => "Opening file",
                 Reveal => "Locating file in Explorer",
+                MergeTool => MERGE_TOOL_TASK,
                 _ => "Copying to clipboard",
             });
             let owner = self.window.clipboard_owner();
@@ -462,7 +507,10 @@ impl Desktop {
                 let result = match target {
                     Target::Branch { branch, .. } => platform::copy_text(owner, &branch.name),
                     Target::Files { files, indices, .. } => {
-                        if matches!(command, Open | Reveal) {
+                        if command == MergeTool {
+                            crate::vcs::open_merge_tool(&repository, &keys, &files.status.changes[indices[0]].path)
+                        }
+                        else if matches!(command, Open | Reveal) {
                             let path = working_path(&repository, &files.status.changes[indices[0]].path);
                             platform::open_path(&path, command == Reveal)
                         }
@@ -487,6 +535,7 @@ impl Desktop {
                 Reply::FileTool(
                     repository,
                     result.map(|()| match command {
+                        MergeTool => "Merge tool closed.".into(),
                         Open => "Opened file.".into(),
                         Reveal => "Located file in Explorer.".into(),
                         _ => "Copied to clipboard.".into(),

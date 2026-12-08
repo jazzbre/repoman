@@ -72,6 +72,10 @@ pub const PULL: i32 = 153;
 pub const PUSH: i32 = 154;
 pub const UPDATE: i32 = 155;
 pub const FILE_FILTER: i32 = 156;
+pub const SEQUENCE_LABEL: i32 = 157;
+pub const CONTINUE_SEQUENCE: i32 = 158;
+pub const SKIP_SEQUENCE: i32 = 159;
+pub const ABORT_SEQUENCE: i32 = 160;
 pub const VIEW_LIST: i32 = 220;
 pub const VIEW_TREE: i32 = 221;
 pub const HIDE_UNTRACKED: i32 = 222;
@@ -98,6 +102,9 @@ pub enum ContextCommand {
     // These ids are also the windows.rc ids of the floating diff buttons.
     PrimaryLines, DiscardLines,
     CopyLines, CopyLinesAsDiff, SelectAllLines,
+    UseMine, UseTheirs, MarkResolved, KeepFile, DeleteFile, MergeTool,
+    // TakeOurs, TakeTheirs and TakeBoth are also the windows.rc ids of the floating conflict buttons.
+    TakeOurs, TakeTheirs, TakeBoth, TakeBothTheirsFirst,
 }
 
 impl ContextCommand {
@@ -110,6 +117,9 @@ impl ContextCommand {
             Ignore | Rename | Delete | DiscardLines => 3,
             CopyPath | CopyFullPath | CopyBranch => 4,
             CopyLines | CopyLinesAsDiff | SelectAllLines => 5,
+            UseMine | UseTheirs | MergeTool => 6,
+            MarkResolved | KeepFile | DeleteFile => 7,
+            TakeOurs | TakeTheirs | TakeBoth | TakeBothTheirsFirst => 8,
         }
     }
 
@@ -117,7 +127,8 @@ impl ContextCommand {
         use ContextCommand::*;
         [Open, Reveal, History, Prepare, Unstage, Ignore, Restore, CopyPath, CopyFullPath,
             Switch, Track, Create, Merge, Pull, Push, Rename, Delete, CopyBranch, PrimaryLines, DiscardLines,
-            CopyLines, CopyLinesAsDiff, SelectAllLines]
+            CopyLines, CopyLinesAsDiff, SelectAllLines, UseMine, UseTheirs, MarkResolved, KeepFile, DeleteFile, MergeTool,
+            TakeOurs, TakeTheirs, TakeBoth, TakeBothTheirsFirst]
             .into_iter().find(|command| *command as i32 == id)
     }
 }
@@ -139,11 +150,22 @@ pub enum Prompt {
     Folder,
     Confirm(String),
     Details(String),
+    Pull(PullForm),
+}
+
+pub struct PullForm {
+    pub remotes: Vec<String>,
+    pub branches: Vec<String>,
+    pub branch: String,
+    pub into: String,
+    pub rebase: bool,
+    pub autostash: bool,
 }
 
 pub enum PromptAnswer {
     Text(String),
     RemoteCheckout(RemoteCheckout),
+    Pull(crate::vcs::branches::PullRequest),
 }
 
 pub enum Event {

@@ -12,6 +12,7 @@ mod menu;
 #[path = "context.rs"]
 mod context;
 pub use context::{copy_text, open_path};
+pub use conflict_view::conflict_pick;
 #[path = "palette.rs"]
 mod palette;
 #[path = "placement.rs"]
@@ -22,6 +23,7 @@ mod splash;
 mod patch;
 mod filter_box;
 mod diff_copy;
+mod conflict_view;
 #[path = "workspace.rs"]
 mod workspace;
 use super::controls::*;
@@ -30,6 +32,7 @@ use crate::settings::{FileListOptions, FileSort};
 use crate::ui::working_files::{filename, WorkingFiles};
 use crate::settings::{Appearance, ColorScheme, FontChoice, PaneDividers, SavedWindow, SessionLayout};
 use crate::ui::browser::{Browser, Inspector, Page};
+use crate::ui::conflicts::{ConflictBlock, LineRole};
 use crate::ui::diff::{Hunks, SplitDiff};
 use crate::vcs::{Action, Area, ProviderKind, RemoteCheckout};
 use drawing::*;
@@ -191,9 +194,12 @@ unsafe extern "system" fn main_proc(
             };
             if relevant {
                 let floating_diff_button = data != 0
-                    && matches!(ContextCommand::from_id(id), Some(ContextCommand::PrimaryLines | ContextCommand::DiscardLines));
+                    && matches!(ContextCommand::from_id(id), Some(ContextCommand::PrimaryLines | ContextCommand::DiscardLines
+                        | ContextCommand::TakeOurs | ContextCommand::TakeTheirs | ContextCommand::TakeBoth));
                 if let Some(surface) = surface(window).filter(|_| floating_diff_button) {
-                    surface.borrow_mut().menu_patch_target = None;
+                    let mut surface = surface.borrow_mut();
+                    surface.menu_patch_target = None;
+                    surface.menu_conflict_block = None;
                 }
                 queue(window, Event::Command(id));
             }
@@ -402,6 +408,7 @@ pub struct FormattedDiff {
     first_displayed_line: usize,
     numbered: bool,
     plain: bool,
+    conflicts: Vec<ConflictBlock>,
 }
 
 const NUMBER_GUTTER: usize = 13;
@@ -418,7 +425,7 @@ fn diff_header(appearance: &Appearance) -> String {
         r"{{\rtf1\ansi\deff1{}{}\f1\fs{} ",
         font_table(appearance),
         rtf_color_table(&[colors.ink, colors.added_ink, colors.removed_ink, colors.accent,
-            colors.added_line, colors.removed_line, colors.muted]),
+            colors.added_line, colors.removed_line, colors.muted, colors.inactive_selection]),
         appearance.diff_font.points * 2
     )
 }
@@ -428,11 +435,18 @@ enum DocumentKind {
     WorkingPatch,
     RevisionPatch,
     File,
+    Conflict,
 }
 
 impl FormattedDiff {
     pub fn new(text: &str) -> Self {
         Self::format(text, DocumentKind::WorkingPatch)
+    }
+    pub fn conflict(text: &str) -> Self {
+        Self::format(text, DocumentKind::Conflict)
+    }
+    pub fn is_conflict(&self) -> bool {
+        !self.conflicts.is_empty()
     }
     pub fn historical(text: &str, file: bool) -> Self {
         Self::format(
@@ -451,16 +465,26 @@ impl FormattedDiff {
         let mut numbers = None;
         let has_hunks =
             kind == DocumentKind::RevisionPatch && text.lines().any(|line| line.starts_with("@@ "));
-        for line in text.lines() {
+        let conflicts = if kind == DocumentKind::Conflict {
+            crate::ui::conflicts::parse(text.lines())
+        }
+        else {
+            Vec::new()
+        };
+        let roles = crate::ui::conflicts::line_roles(text.lines().count(), &conflicts);
+        for (line, role) in text.lines().zip(&roles) {
             let marker = line.as_bytes().first();
-            let color = match (kind, marker) {
-                (DocumentKind::File, _) => 1,
-                (_, Some(b'+')) => 2,
-                (_, Some(b'-')) => 3,
-                (_, Some(b'@')) => 4,
-                _ => 1,
+            let (color, mut background) = match (kind, marker, role) {
+                (DocumentKind::Conflict, _, LineRole::Marker) => (4, 0),
+                (DocumentKind::Conflict, _, LineRole::Ours) => (1, 5),
+                (DocumentKind::Conflict, _, LineRole::Base) => (7, 0),
+                (DocumentKind::Conflict, _, LineRole::Theirs) => (1, 8),
+                (DocumentKind::File | DocumentKind::Conflict, ..) => (1, 0),
+                (_, Some(b'+'), _) => (2, 0),
+                (_, Some(b'-'), _) => (3, 0),
+                (_, Some(b'@'), _) => (4, 0),
+                _ => (1, 0),
             };
-            let mut background = 0;
             if has_hunks {
                 if let Some(header) = line.strip_prefix("@@ ") {
                     numbers = Some(crate::ui::diff::hunk_start(header));
@@ -528,7 +552,7 @@ impl FormattedDiff {
         }
         Self {
             chunks,
-            split: if kind == DocumentKind::File {
+            split: if matches!(kind, DocumentKind::File | DocumentKind::Conflict) {
                 SplitDiff::default()
             }
             else {
@@ -543,8 +567,9 @@ impl FormattedDiff {
                 0
             },
             numbered: has_hunks,
-            plain: kind == DocumentKind::File
+            plain: matches!(kind, DocumentKind::File | DocumentKind::Conflict)
                 || !text.lines().any(|line| line.starts_with("@@") || line.starts_with("+++ ")),
+            conflicts,
         }
     }
 
@@ -583,6 +608,8 @@ pub struct Window {
     patch_actions: Cell<[Option<Action>; 2]>,
     patch_target: Cell<Option<(usize, usize)>>,
     diff_menu_control: Cell<i32>,
+    conflict_actions: Cell<bool>,
+    conflict_block: Cell<Option<usize>>,
     next_diff_chunk: usize,
     restore_diff_position: Option<TextPosition>,
 }
@@ -654,6 +681,8 @@ impl Window {
                 patch_actions: Cell::new([None; 2]),
                 patch_target: Cell::new(None),
                 diff_menu_control: Cell::new(DIFF),
+                conflict_actions: Cell::new(false),
+                conflict_block: Cell::new(None),
                 next_diff_chunk: 0,
                 restore_diff_position: None,
             };
@@ -718,6 +747,20 @@ impl Window {
             SetWindowTextW(self.control(id), wide(text).as_ptr());
         }
     }
+    pub fn show_sequence(&self, sequence: Option<(&str, bool)>) {
+        if let Some((text, _)) = sequence {
+            if self.text(SEQUENCE_LABEL) != text {
+                self.set_text(SEQUENCE_LABEL, text);
+            }
+        }
+        let can_skip = sequence.map(|(_, can_skip)| can_skip);
+        if self.surface.borrow().sequence_can_skip == can_skip {
+            return;
+        }
+        self.surface.borrow_mut().sequence_can_skip = can_skip;
+        self.layout();
+        unsafe { InvalidateRect(self.handle, null(), 0) };
+    }
     pub fn enable(&self, id: i32, enabled: bool) {
         unsafe {
             EnableWindow(self.control(id), enabled as i32);
@@ -760,6 +803,9 @@ impl Window {
                 .position(|command| *command as i32 == id)
             {
                 return self.patch_actions.get()[slot].is_some();
+            }
+            if ContextCommand::from_id(id).and_then(conflict_view::conflict_pick).is_some() {
+                return self.conflict_command_enabled();
             }
             if ContextCommand::from_id(id).is_some() {
                 return GetMenuState(self.context_menu, id as u32, MF_BYCOMMAND) & (MF_DISABLED | MF_GRAYED) == 0;
@@ -1089,13 +1135,20 @@ impl Window {
         {
             return;
         }
-        let split = self.surface.borrow().split();
-        self.restore_diff_position = (keep_position && !split).then(|| self.text_position(DIFF));
         {
             let mut surface = self.surface.borrow_mut();
             surface.diff = Some(document.clone());
             surface.menu_patch_target = None;
+            surface.menu_conflict_block = None;
         }
+        let (split, local) = {
+            let surface = self.surface.borrow();
+            (surface.split(), surface.page == Page::Local)
+        };
+        if local && split != unsafe { IsWindowVisible(self.control(SPLIT_OLD)) != 0 } {
+            self.layout();
+        }
+        self.restore_diff_position = (keep_position && !split).then(|| self.text_position(DIFF));
         self.size_diff_columns(&document);
         for id in [SPLIT_OLD, SPLIT_NEW] {
             self.set_rows(id, document.split.rows.len(), &[]);
@@ -1322,7 +1375,64 @@ struct Editor<'a> {
     description: Option<&'a str>,
     initial: &'a str,
     suggested_folder: String,
+    pull: Option<&'a PullForm>,
     result: Option<PromptAnswer>,
+}
+
+const PULL_REMOTE: i32 = 311;
+const PULL_BRANCH: i32 = 312;
+const PULL_INTO: i32 = 313;
+const PULL_REBASE: i32 = 314;
+const PULL_AUTOSTASH: i32 = 315;
+
+unsafe fn combo_text(window: HWND, id: i32) -> String {
+    let index = SendDlgItemMessageW(window, id, CB_GETCURSEL, 0, 0);
+    if index < 0 {
+        return String::new();
+    }
+    let length = SendDlgItemMessageW(window, id, CB_GETLBTEXTLEN, index as usize, 0).max(0) as usize;
+    let mut buffer = vec![0u16; length + 1];
+    SendDlgItemMessageW(window, id, CB_GETLBTEXT, index as usize, buffer.as_mut_ptr() as isize);
+    String::from_utf16_lossy(&buffer[..length])
+}
+
+unsafe fn fill_pull_branches(window: HWND, form: &PullForm, preferred: &str) {
+    let prefix = format!("{}/", combo_text(window, PULL_REMOTE));
+    SendDlgItemMessageW(window, PULL_BRANCH, CB_RESETCONTENT, 0, 0);
+    let mut selected = 0;
+    for (position, branch) in form.branches.iter().filter(|branch| branch.starts_with(&prefix)).enumerate() {
+        SendDlgItemMessageW(window, PULL_BRANCH, CB_ADDSTRING, 0, wide(branch).as_ptr() as isize);
+        if branch == preferred {
+            selected = position;
+        }
+    }
+    SendDlgItemMessageW(window, PULL_BRANCH, CB_SETCURSEL, selected, 0);
+}
+
+unsafe fn fill_pull_form(window: HWND, form: &PullForm) {
+    for remote in &form.remotes {
+        SendDlgItemMessageW(window, PULL_REMOTE, CB_ADDSTRING, 0, wide(remote).as_ptr() as isize);
+    }
+    let remote = form
+        .remotes
+        .iter()
+        .position(|remote| form.branch.strip_prefix(remote.as_str()).is_some_and(|rest| rest.starts_with('/')))
+        .unwrap_or(0);
+    SendDlgItemMessageW(window, PULL_REMOTE, CB_SETCURSEL, remote, 0);
+    fill_pull_branches(window, form, &form.branch);
+    SetDlgItemTextW(window, PULL_INTO, wide(&form.into).as_ptr());
+    CheckDlgButton(window, PULL_REBASE, if form.rebase { BST_CHECKED } else { BST_UNCHECKED });
+    CheckDlgButton(window, PULL_AUTOSTASH, if form.autostash { BST_CHECKED } else { BST_UNCHECKED });
+}
+
+unsafe fn read_pull_form(window: HWND) -> Option<crate::vcs::branches::PullRequest> {
+    let branch = combo_text(window, PULL_BRANCH);
+    (!branch.is_empty()).then(|| crate::vcs::branches::PullRequest {
+        remote: combo_text(window, PULL_REMOTE),
+        branch,
+        rebase: IsDlgButtonChecked(window, PULL_REBASE) == BST_CHECKED,
+        autostash: IsDlgButtonChecked(window, PULL_AUTOSTASH) == BST_CHECKED,
+    })
 }
 
 const CHECKOUT_PROVIDER: i32 = 308;
@@ -1381,6 +1491,9 @@ unsafe extern "system" fn editor_proc(
                     (parent.top + parent.bottom - bounds.bottom + bounds.top) / 2, 0, 0, SWP_NOSIZE);
             }
             SetWindowTextW(window, wide(fields.title).as_ptr());
+            if let Some(form) = fields.pull {
+                fill_pull_form(window, form);
+            }
             if !GetDlgItem(window, CHECKOUT_PROVIDER).is_null() {
                 for provider in CHECKOUT_PROVIDERS {
                     SendDlgItemMessageW(window, CHECKOUT_PROVIDER, CB_ADDSTRING, 0, wide(provider.name()).as_ptr() as isize);
@@ -1408,6 +1521,16 @@ unsafe extern "system" fn editor_proc(
             match (parameter & 0xffff) as i32 {
                 IDOK => {
                     let fields = &mut *(GetWindowLongPtrW(window, GWLP_USERDATA) as *mut Editor);
+                    if fields.pull.is_some() {
+                        match read_pull_form(window) {
+                            Some(request) => {
+                                fields.result = Some(PromptAnswer::Pull(request));
+                                EndDialog(window, IDOK as isize);
+                            }
+                            None => alert(window, "Choose a remote branch to pull."),
+                        }
+                        return 1;
+                    }
                     if !GetDlgItem(window, CHECKOUT_PROVIDER).is_null() {
                         match read_checkout(window) {
                             Ok(source) => {
@@ -1444,6 +1567,13 @@ unsafe extern "system" fn editor_proc(
                 }
                 IDCANCEL => {
                     EndDialog(window, IDCANCEL as isize);
+                }
+                PULL_REMOTE if parameter >> 16 == CBN_SELCHANGE as usize => {
+                    let editor = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Editor;
+                    if let Some(form) = editor.as_ref().and_then(|fields| fields.pull) {
+                        let preferred = format!("{}/{}", combo_text(window, PULL_REMOTE), form.into);
+                        fill_pull_branches(window, form, &preferred);
+                    }
                 }
                 CHECKOUT_PROVIDER if parameter >> 16 == CBN_SELCHANGE as usize => {
                     SetDlgItemTextW(window, IDOK, wide(checkout_provider(window).checkout_label()).as_ptr());
@@ -1539,7 +1669,12 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
         }
         prompt => {
             let mut remembered_keys = Vec::new();
+            let mut pull_form = None;
             let (template, title, description, initial) = match prompt {
+                Prompt::Pull(form) => {
+                    pull_form = Some(form);
+                    (128, String::from("Pull"), None, String::new())
+                }
                 Prompt::RemoteCheckout { workspace } =>
                     (127, format!("Add from URL — {workspace}"), None, String::new()),
                 Prompt::ForgetPassphrase(keys) => {
@@ -1583,6 +1718,7 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
                 description: description.as_deref(),
                 initial: &initial,
                 suggested_folder: String::new(),
+                pull: pull_form.as_ref(),
                 result: None,
             };
             let result = unsafe {

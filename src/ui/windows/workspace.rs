@@ -19,6 +19,7 @@ const REFERENCE_GROUPS: [&str; 4] = ["Branches", "Remotes", "Tags", "Stashes"];
 const REMOTE_BUTTON_START: i32 = 141;
 const REMOTE_BUTTON_WIDTH: i32 = 52;
 const FILE_HEADER_HEIGHT: i32 = 62;
+const SEQUENCE_BANNER_HEIGHT: i32 = 32;
 
 struct Frame {
     width: i32,
@@ -105,9 +106,12 @@ pub(super) unsafe fn background(window: HWND, dc: HDC, data: &Surface) {
             frame.side,
             frame.view_top,
             frame.middle,
-            frame.view_top + FILE_HEADER_HEIGHT,
+            frame.view_top + FILE_HEADER_HEIGHT + data.sequence_can_skip.map_or(0, |_| SEQUENCE_BANNER_HEIGHT),
             colors.panel,
         );
+        if data.sequence_can_skip.is_some() {
+            fill_region(frame.side, frame.view_top, frame.middle - 1, frame.view_top + SEQUENCE_BANNER_HEIGHT, colors.inactive_selection);
+        }
         let division = frame.staged_top;
         if data.shows_staging_area() {
             fill_region(frame.side, division, frame.middle, division + 30, colors.panel);
@@ -180,6 +184,7 @@ pub(super) unsafe fn control_color(message: u32, parameter: usize, data: isize) 
         WORKSPACE_LABEL | REPOSITORIES => colors.chrome,
         REVISION_TITLE | FILES_HEADER => colors.inspect,
         MESSAGE | DESCRIPTION | REF_FILTER | FILE_FILTER => colors.field,
+        SEQUENCE_LABEL => colors.inactive_selection,
         OLD_LABEL | NEW_LABEL | DIFF_HEADER => colors.canvas,
         _ => colors.panel,
     };
@@ -800,6 +805,11 @@ impl Window {
             ] {
                 self.visible(id, local_changes);
             }
+            let sequence = surface.sequence_can_skip.filter(|_| local_changes);
+            for id in [SEQUENCE_LABEL, CONTINUE_SEQUENCE, ABORT_SEQUENCE] {
+                self.visible(id, sequence.is_some());
+            }
+            self.visible(SKIP_SEQUENCE, sequence == Some(true));
             for id in [STAGED_LABEL, STAGED, UNSTAGE] {
                 self.visible(id, local_changes && surface.shows_staging_area());
             }
@@ -831,8 +841,18 @@ impl Window {
                 self.visible(id, !commit_summary && split);
             }
             let (diff_left, diff_top, diff_bottom) = if local_changes {
-                let header_top = content_top + FILE_HEADER_HEIGHT - 30;
-                place(FILE_FILTER, side + 8, content_top + 5, files_edge - side - 16, 23);
+                let banner = if sequence.is_some() { SEQUENCE_BANNER_HEIGHT } else { 0 };
+                let mut button_right = files_edge - 8;
+                for (id, width) in [(ABORT_SEQUENCE, 62), (SKIP_SEQUENCE, 52), (CONTINUE_SEQUENCE, 72)] {
+                    if id != SKIP_SEQUENCE || sequence == Some(true) {
+                        place(id, button_right - width, content_top + 5, width, 22);
+                        button_right -= width + 4;
+                    }
+                }
+                place(SEQUENCE_LABEL, side + 9, content_top + 8, button_right - side - 13, 18);
+                let files_top = content_top + banner;
+                let header_top = files_top + FILE_HEADER_HEIGHT - 30;
+                place(FILE_FILTER, side + 8, files_top + 5, files_edge - side - 16, 23);
                 place(
                     CHANGES_LABEL,
                     side + 9,
@@ -845,13 +865,13 @@ impl Window {
                 place(
                     CHANGES,
                     side,
-                    content_top + FILE_HEADER_HEIGHT,
+                    files_top + FILE_HEADER_HEIGHT,
                     files_edge - side - 1,
                     if surface.shows_staging_area() {
-                        staged_top - content_top - FILE_HEADER_HEIGHT
+                        staged_top - files_top - FILE_HEADER_HEIGHT
                     }
                     else {
-                        height - content_top - FILE_HEADER_HEIGHT
+                        height - files_top - FILE_HEADER_HEIGHT
                     },
                 );
                 place(
