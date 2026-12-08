@@ -41,7 +41,7 @@ impl Window {
         self.handle as usize
     }
 
-    fn client_point(&self, control: i32, (x, y): (i32, i32)) -> POINT {
+    pub(super) fn client_point(&self, control: i32, (x, y): (i32, i32)) -> POINT {
         let mut point = POINT { x, y };
         unsafe {
             ScreenToClient(self.control(control), &mut point);

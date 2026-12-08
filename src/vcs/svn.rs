@@ -183,6 +183,40 @@ impl Provider for Subversion {
         }
         .into())
     }
+
+    fn apply_patch(
+        &self,
+        repository: &Repository,
+        keys: &[PathBuf],
+        action: Action,
+        patch: &str,
+        temporary_directory: &Path,
+    ) -> Outcome<String> {
+        if action != Action::Revert {
+            return Err("Unsupported SVN operation.".into());
+        }
+        fs::create_dir_all(temporary_directory).map_err(|error| error.to_string())?;
+        let mut file = tempfile::NamedTempFile::new_in(temporary_directory).map_err(|error| error.to_string())?;
+        file.write_all(patch.as_bytes()).map_err(|error| error.to_string())?;
+        let patch_path = file.into_temp_path();
+        let patch_path = patch_path.to_string_lossy();
+        let run_patch = |extra: &[&str]| {
+            client(&repository.root, keys)
+                .args(&["patch", "--reverse-diff"])
+                .args(extra)
+                .args(&["--", patch_path.as_ref(), "."])
+                .output()
+        };
+        // svn patch reports rejected or fuzzy hunks but still succeeds and leaves .rej files behind.
+        let report = String::from_utf8_lossy(&run_patch(&["--dry-run"])?).into_owned();
+        if report.lines().any(|line| {
+            line.contains("rejected") || line.contains("fuzz") || line.starts_with('C') || line.starts_with("Skipped")
+        }) {
+            return Err(format!("The file changed since the diff was shown. Refresh and try again.\n{}", report.trim()));
+        }
+        run_patch(&[])?;
+        Ok("Discarded the selected changes.".into())
+    }
 }
 
 fn ignore_file(repository: &Repository, keys: &[PathBuf], path: &str) -> Outcome<String> {

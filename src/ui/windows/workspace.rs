@@ -695,6 +695,9 @@ impl Window {
             self.send(id, WM_USER + 53, 0, 2 * 1024 * 1024);
             SetWindowSubclass(self.control(id), Some(themed_when_disabled), 1, 0);
         }
+        for id in [DIFF, SPLIT_OLD, SPLIT_NEW] {
+            SetWindowSubclass(self.control(id), Some(patch::diff_pointer), 2, 0);
+        }
         SetWindowSubclass(self.control(REPOSITORIES), Some(repository_tab_strip), 1, 0);
         SetWindowSubclass(self.control(WORKSPACE), Some(workspace_selector), 1, 0);
         SetWindowSubclass(self.control(DESCRIPTION), Some(description_hint), 1, 0);

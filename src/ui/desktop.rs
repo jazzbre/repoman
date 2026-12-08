@@ -74,9 +74,16 @@ impl KeyScope {
     }
 }
 
+struct PatchRequest {
+    repository: Repository,
+    action: Action,
+    patch: String,
+}
+
 enum DialogTarget {
     ForgetPassphrase,
     Context(ContextRequest),
+    Patch(PatchRequest),
     Font(i32),
     NewWorkspace,
     RenameWorkspace(String),
@@ -309,6 +316,25 @@ impl RepositoryView {
         }
     }
 
+    // Partial patches are built from the shown diff, so it must be current for the single selected file.
+    fn patch_actions(&self, kind: ProviderKind) -> [Option<Action>; 2] {
+        let current = self.cached_diff.as_ref().filter(|cached| {
+            cached.error.is_none()
+                && cached.generation == self.generation
+                && self.selection.len() == 1
+                && self.selected().next() == Some(&cached.change)
+        });
+        if !self.ready_for_command() || self.error.is_some() || self.browser.page != Page::Local {
+            return [None; 2];
+        }
+        match (kind, current.map(|cached| cached.change.area)) {
+            (ProviderKind::Git, Some(Area::Working)) => [Some(Action::Stage), Some(Action::Discard)],
+            (ProviderKind::Git, Some(Area::Staged)) => [Some(Action::Unstage), None],
+            (ProviderKind::Svn, Some(Area::Versioned)) => [None, Some(Action::Revert)],
+            _ => [None; 2],
+        }
+    }
+
     fn prepare_action(&self, features: ProviderFeatures) -> Action {
         if features.commit_source == CommitSource::Index {
             Action::Stage
@@ -410,6 +436,7 @@ pub(super) fn run(window: Window, library_directory: PathBuf) {
             Event::SessionLayoutChanged => desktop.save_layout_if_changed(),
             Event::ToggleReferenceGroup { row, expand } => desktop.window.toggle_reference_group(row, expand),
             Event::RenderDiff => desktop.window.render_diff_batch(),
+            Event::DiffPointer => desktop.window.update_patch_buttons(),
             Event::Selection(id) => desktop.selection_changed(id),
             Event::ToggleFolder(files, group, folder) => {
                 if let Some(repository) = desktop.active() {
@@ -774,6 +801,13 @@ impl Desktop {
         ] {
             self.window.enable(id, browsing);
         }
+        self.window.set_patch_actions(
+            active
+                .as_ref()
+                .filter(|_| self.dialog.is_none())
+                .and_then(|repository| Some(self.views.get(&repository.root)?.patch_actions(repository.kind)))
+                .unwrap_or([None; 2]),
+        );
         let Some(repository) = active else {
             for id in [REFRESH, PREPARE, UNSTAGE, COMMIT]
                 .into_iter()
@@ -950,6 +984,7 @@ impl Desktop {
                 }
                 DialogTarget::RemoveRepository(..)
                 | DialogTarget::RemoveWorkspace(_)
+                | DialogTarget::Patch(_)
                 | DialogTarget::Close => "Waiting for confirmation",
             };
             lines.push(description.into());
@@ -1254,6 +1289,10 @@ impl Desktop {
             self.close_confirmed = false;
         }
         match id {
+            id if matches!(
+                ContextCommand::from_id(id),
+                Some(ContextCommand::PrimaryLines | ContextCommand::DiscardLines)
+            ) => self.apply_lines(id == ContextCommand::DiscardLines as i32),
             id if ContextCommand::from_id(id).is_some() => {
                 if let Some(selection) = self.context.take() {
                     self.context_command(selection, ContextCommand::from_id(id).unwrap());
@@ -1544,6 +1583,10 @@ impl Desktop {
                 self.run_context(request, value);
                 return;
             }
+            DialogTarget::Patch(request) => {
+                self.run_patch(request);
+                return;
+            }
             DialogTarget::Font(_) | DialogTarget::AddFromUrl { .. } => return,
             DialogTarget::OpenRepository(workspace) => {
                 let folder = PathBuf::from(value.trim().trim_matches('"'));
@@ -1720,6 +1763,52 @@ impl Desktop {
                 &message,
                 &temporary_directory,
             );
+            Reply::Applied(repository, action, result)
+        });
+        self.controls();
+    }
+
+    fn apply_lines(&mut self, discard: bool) {
+        let Some(repository) = self.active() else {
+            return;
+        };
+        let Some((document, lines)) = self.window.patch_target() else {
+            return;
+        };
+        let view = &self.views[&repository.root];
+        let Some(action) = view.patch_actions(repository.kind)[usize::from(discard)] else {
+            return;
+        };
+        let Some(change) = view.cached_diff.as_ref().filter(|cached| Arc::ptr_eq(&cached.document, &document))
+            .map(|cached| cached.change.path.clone())
+        else {
+            return;
+        };
+        let Some(patch) = document.partial_patch(lines, action != Action::Stage) else {
+            return;
+        };
+        let request = PatchRequest { repository, action, patch };
+        if discard {
+            self.prompt(
+                DialogTarget::Patch(request),
+                Prompt::Confirm(format!("Discard the selected changes in {change}? This cannot be undone.")),
+            );
+        }
+        else {
+            self.run_patch(request);
+        }
+    }
+
+    fn run_patch(&mut self, request: PatchRequest) {
+        let PatchRequest { repository, action, patch } = request;
+        let Some(view) = self.views.get_mut(&repository.root).filter(|view| view.ready_for_command()) else {
+            return;
+        };
+        view.operation = Operation::Writing(action);
+        let keys = self.settings.effective_keys(&repository.root).to_owned();
+        let temporary_directory = self.store.as_ref().unwrap().temporary_directory();
+        self.background(move || {
+            let result = repository.kind.provider().apply_patch(&repository, &keys, action, &patch, &temporary_directory);
             Reply::Applied(repository, action, result)
         });
         self.controls();
@@ -1997,6 +2086,7 @@ impl Desktop {
                 }
                 if active.as_ref() == Some(&root) {
                     self.update_preview();
+                    self.controls();
                 }
             }
             Reply::Applied(repository, action, result) => {

@@ -188,6 +188,26 @@ impl Desktop {
             return;
         }
         let ready = view.ready_for_command() && view.error.is_none();
+        if matches!(control, DIFF | SPLIT_OLD | SPLIT_NEW) {
+            let [primary, discard] = view.patch_actions(repository.kind);
+            if shortcut.is_some() || (primary, discard) == (None, None) || self.dialog.is_some() {
+                return;
+            }
+            let Some((selected_lines, point)) = self.window.patch_context(control, point) else {
+                return;
+            };
+            let scope = if selected_lines { "Selected Lines" } else { "Block" };
+            let mut entries = Vec::new();
+            if let Some(action) = primary {
+                let verb = if action == Action::Unstage { "Unstage" } else { "Stage" };
+                entries.push((ContextCommand::PrimaryLines, format!("{verb} {scope}"), true));
+            }
+            if discard.is_some() {
+                entries.push((ContextCommand::DiscardLines, format!("Discard {scope}…"), true));
+            }
+            self.window.show_context_menu(point, &entries);
+            return;
+        }
         let (target, point) = if control == REFS {
             let Some((branch, point)) = self.window.context_branch(point) else {
                 return;

@@ -178,6 +178,27 @@ impl Provider for Git {
             _ => Err("Unsupported Git operation.".into()),
         }
     }
+
+    fn apply_patch(
+        &self,
+        repository: &Repository,
+        keys: &[PathBuf],
+        action: Action,
+        patch: &str,
+        _temporary_directory: &Path,
+    ) -> Outcome<String> {
+        let (arguments, message): (&[&str], &str) = match action {
+            Action::Stage => (&["apply", "--cached"], "Staged the selected changes."),
+            Action::Unstage => (&["apply", "--cached", "--reverse"], "Unstaged the selected changes."),
+            Action::Discard => (&["apply", "--reverse"], "Discarded the selected changes."),
+            _ => return Err("Unsupported Git operation.".into()),
+        };
+        client(&repository.root, keys)
+            .args(arguments)
+            .args(&["--whitespace=nowarn", "-"])
+            .with_input(patch.as_bytes())?;
+        Ok(message.into())
+    }
 }
 
 fn parse_status(bytes: &[u8], includes_ignored: bool) -> Outcome<Snapshot> {

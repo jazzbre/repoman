@@ -93,6 +93,8 @@ pub const REMOTE_BUTTONS: [(i32, Action); 4] = [
 pub enum ContextCommand {
     Open = 240, Reveal, History, Prepare, Unstage, Ignore, Restore, CopyPath, CopyFullPath,
     Switch, Track, Create, Merge, Pull, Push, Rename, Delete, CopyBranch,
+    // These ids are also the windows.rc ids of the floating diff buttons.
+    PrimaryLines, DiscardLines,
 }
 
 impl ContextCommand {
@@ -101,8 +103,8 @@ impl ContextCommand {
         match self {
             Open | Reveal | Switch | Track => 0,
             History | Pull | Push => 1,
-            Prepare | Unstage | Restore | Create | Merge => 2,
-            Ignore | Rename | Delete => 3,
+            Prepare | Unstage | Restore | Create | Merge | PrimaryLines => 2,
+            Ignore | Rename | Delete | DiscardLines => 3,
             CopyPath | CopyFullPath | CopyBranch => 4,
         }
     }
@@ -110,7 +112,7 @@ impl ContextCommand {
     pub fn from_id(id: i32) -> Option<Self> {
         use ContextCommand::*;
         [Open, Reveal, History, Prepare, Unstage, Ignore, Restore, CopyPath, CopyFullPath,
-            Switch, Track, Create, Merge, Pull, Push, Rename, Delete, CopyBranch]
+            Switch, Track, Create, Merge, Pull, Push, Rename, Delete, CopyBranch, PrimaryLines, DiscardLines]
             .into_iter().find(|command| *command as i32 == id)
     }
 }
@@ -150,5 +152,6 @@ pub enum Event {
     Close,
     Wake,
     RenderDiff,
+    DiffPointer,
     ToggleReferenceGroup { row: usize, expand: Option<bool> },
 }

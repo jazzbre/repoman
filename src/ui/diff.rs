@@ -1,3 +1,6 @@
+use std::fmt::Write;
+use std::ops::Range;
+
 pub fn hunk_start(header: &str) -> (usize, usize) {
     let mut ranges = header.split_whitespace();
     let mut next = || {
@@ -7,6 +10,165 @@ pub fn hunk_start(header: &str) -> (usize, usize) {
             .unwrap_or(1)
     };
     (next(), next())
+}
+
+fn hunk_ranges(header: &str) -> Option<[(usize, usize); 2]> {
+    let mut ranges = header.strip_prefix("@@ ")?.split_whitespace();
+    let mut next = |sign| -> Option<(usize, usize)> {
+        let range = ranges.next()?.strip_prefix(sign)?;
+        let (start, count) = range.split_once(',').unwrap_or((range, "1"));
+        Some((start.parse().ok()?, count.parse().ok()?))
+    };
+    Some([next('-')?, next('+')?])
+}
+
+#[derive(PartialEq, Eq)]
+struct Hunk {
+    header: usize,
+    old_start: usize,
+    new_start: usize,
+    end: usize,
+}
+
+#[derive(PartialEq, Eq)]
+pub struct Hunks {
+    lines: Vec<String>,
+    hunks: Vec<Hunk>,
+    blocks: Vec<Range<usize>>,
+}
+
+impl Hunks {
+    // A partial patch must reproduce the file exactly, so only complete, lossless, plain content diffs qualify.
+    pub fn parse(patch: &str) -> Option<Self> {
+        if patch.starts_with("+++ ") || patch.contains('\u{FFFD}') || patch.ends_with("\n[Preview truncated]") {
+            return None;
+        }
+        let lines: Vec<String> = patch.split_inclusive('\n').map(str::to_owned).collect();
+        let first_hunk = lines.iter().position(|line| line.starts_with("@@ "))?;
+        let whole_file_only = ["new file mode", "deleted file mode", "rename from", "copy from", "old mode", "Binary files"];
+        if lines[..first_hunk].iter().any(|line| {
+            whole_file_only.iter().any(|prefix| line.starts_with(prefix)) || line.trim_end().ends_with("(nonexistent)")
+        }) {
+            return None;
+        }
+        let mut hunks = Vec::new();
+        let mut blocks = Vec::new();
+        let mut index = first_hunk;
+        while lines.get(index).is_some_and(|line| line.starts_with("@@ ")) {
+            let [(old_start, mut old_left), (new_start, mut new_left)] = hunk_ranges(&lines[index])?;
+            let header = index;
+            index += 1;
+            let mut block_start = None;
+            while old_left + new_left > 0 || lines.get(index).is_some_and(|line| line.starts_with('\\')) {
+                let marker = lines.get(index)?.as_bytes()[0];
+                match marker {
+                    b' ' if old_left > 0 && new_left > 0 => {
+                        old_left -= 1;
+                        new_left -= 1;
+                        if let Some(start) = block_start.take() {
+                            blocks.push(start..index);
+                        }
+                    }
+                    b'-' if old_left > 0 => {
+                        old_left -= 1;
+                        block_start.get_or_insert(index);
+                    }
+                    b'+' if new_left > 0 => {
+                        new_left -= 1;
+                        block_start.get_or_insert(index);
+                    }
+                    b'\\' => {}
+                    _ => return None,
+                }
+                index += 1;
+            }
+            if let Some(start) = block_start {
+                blocks.push(start..index);
+            }
+            hunks.push(Hunk { header, old_start, new_start, end: index });
+        }
+        (!blocks.is_empty()).then_some(Self { lines, hunks, blocks })
+    }
+
+    pub fn block_at(&self, line: usize) -> Option<Range<usize>> {
+        self.blocks.iter().find(|block| block.contains(&line)).cloned()
+    }
+
+    pub fn has_changes(&self, lines: &Range<usize>) -> bool {
+        self.blocks.iter().any(|block| {
+            (block.start.max(lines.start)..block.end.min(lines.end)).any(|index| !self.lines[index].starts_with('\\'))
+        })
+    }
+
+    // Unselected changes become context on the side the patch applies to and disappear from the other.
+    // Reverse patches apply to the new side, so their removed and added lines swap roles.
+    pub fn partial(&self, selected: Range<usize>, reverse: bool) -> Option<String> {
+        if !self.has_changes(&selected) {
+            return None;
+        }
+        let first_hunk = self.hunks.first()?.header;
+        let mut output = self.lines[..first_hunk].concat();
+        let mut body = String::new();
+        let mut line_delta = 0isize;
+        for hunk in &self.hunks {
+            body.clear();
+            let mut counts = [0usize; 2];
+            let mut changed = false;
+            let mut kept_previous = false;
+            for index in hunk.header + 1..hunk.end {
+                let line = &self.lines[index];
+                let (marker, text) = line.split_at(1);
+                let chosen = selected.contains(&index);
+                let kept_as = match (marker, chosen, reverse) {
+                    ("\\", ..) => {
+                        if kept_previous {
+                            body.push_str(line);
+                        }
+                        continue;
+                    }
+                    (" ", ..) | ("-", false, false) | ("+", false, true) => Some(' '),
+                    ("-", true, _) => Some('-'),
+                    ("+", true, _) => Some('+'),
+                    _ => None,
+                };
+                kept_previous = kept_as.is_some();
+                if let Some(kept_as) = kept_as {
+                    changed |= kept_as != ' ';
+                    counts[0] += usize::from(kept_as != '+');
+                    counts[1] += usize::from(kept_as != '-');
+                    body.push(kept_as);
+                    body.push_str(text);
+                }
+            }
+            if !changed {
+                continue;
+            }
+            let [old_count, new_count] = counts;
+            let (anchor_start, anchor_count, other_count, shift) = if reverse {
+                (hunk.new_start, new_count, old_count, -line_delta)
+            }
+            else {
+                (hunk.old_start, old_count, new_count, line_delta)
+            };
+            let anchor_before = if anchor_count == 0 { anchor_start } else { anchor_start.saturating_sub(1) };
+            let other_start = (anchor_before as isize + shift).max(0) as usize + usize::from(other_count > 0);
+            let (old_start, new_start) = if reverse {
+                (other_start, anchor_start)
+            }
+            else {
+                (anchor_start, other_start)
+            };
+            let header = &self.lines[hunk.header];
+            let tail = header[2..].find("@@").map_or("\n", |position| &header[position + 4..]);
+            let _ = write!(output, "@@ -{old_start},{old_count} +{new_start},{new_count} @@{tail}");
+            output.push_str(&body);
+            line_delta += new_count as isize - old_count as isize;
+        }
+        if !output.ends_with('\n') {
+            output.push('\n');
+        }
+        Some(output)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,15 +185,21 @@ pub struct DiffLine {
     pub number: Option<usize>,
     pub text: String,
     pub kind: LineKind,
+    pub source: Option<usize>,
 }
 
 impl DiffLine {
-    fn new(number: Option<usize>, text: &str, kind: LineKind) -> Self {
+    fn new(number: Option<usize>, text: &str, kind: LineKind, source: Option<usize>) -> Self {
         Self {
             number,
             text: text.into(),
             kind,
+            source,
         }
+    }
+
+    fn padding() -> Self {
+        Self::new(None, "", LineKind::Padding, None)
     }
 }
 
@@ -58,26 +226,24 @@ impl SplitDiff {
             let mut right = added.drain(..);
             for _ in 0..count {
                 rows.push([
-                    left.next()
-                        .unwrap_or_else(|| DiffLine::new(None, "", LineKind::Padding)),
-                    right
-                        .next()
-                        .unwrap_or_else(|| DiffLine::new(None, "", LineKind::Padding)),
+                    left.next().unwrap_or_else(DiffLine::padding),
+                    right.next().unwrap_or_else(DiffLine::padding),
                 ]);
             }
         };
-        let mut lines = patch.lines();
+        let mut lines = patch.lines().enumerate();
         if patch.starts_with("+++ ") {
             lines.next();
             in_hunk = true;
         }
-        for line in lines {
+        for (index, line) in lines {
+            let source = Some(index);
             if let Some(header) = line.strip_prefix("@@ ") {
                 flush(&mut rows, &mut removed, &mut added);
                 (old, new) = hunk_start(header);
                 rows.push([
-                    DiffLine::new(None, line, LineKind::Hunk),
-                    DiffLine::new(None, line, LineKind::Hunk),
+                    DiffLine::new(None, line, LineKind::Hunk, source),
+                    DiffLine::new(None, line, LineKind::Hunk, source),
                 ]);
                 in_hunk = true;
             }
@@ -93,30 +259,30 @@ impl SplitDiff {
             }
             else if (in_hunk || saw_header) && line.starts_with('+') {
                 in_hunk = true;
-                added.push(DiffLine::new(Some(new), &line[1..], LineKind::Added));
+                added.push(DiffLine::new(Some(new), &line[1..], LineKind::Added, source));
                 new += 1;
             }
             else if in_hunk && line.starts_with('-') {
                 if !added.is_empty() {
                     flush(&mut rows, &mut removed, &mut added);
                 }
-                removed.push(DiffLine::new(Some(old), &line[1..], LineKind::Removed));
+                removed.push(DiffLine::new(Some(old), &line[1..], LineKind::Removed, source));
                 old += 1;
             }
             else {
                 flush(&mut rows, &mut removed, &mut added);
                 if let Some(context) = line.strip_prefix(' ').filter(|_| in_hunk) {
                     rows.push([
-                        DiffLine::new(Some(old), context, LineKind::Context),
-                        DiffLine::new(Some(new), context, LineKind::Context),
+                        DiffLine::new(Some(old), context, LineKind::Context, source),
+                        DiffLine::new(Some(new), context, LineKind::Context, source),
                     ]);
                     old += 1;
                     new += 1;
                 }
                 else {
                     rows.push([
-                        DiffLine::new(None, line, LineKind::Hunk),
-                        DiffLine::new(None, line, LineKind::Hunk),
+                        DiffLine::new(None, line, LineKind::Hunk, source),
+                        DiffLine::new(None, line, LineKind::Hunk, source),
                     ]);
                 }
             }
@@ -124,8 +290,8 @@ impl SplitDiff {
         flush(&mut rows, &mut removed, &mut added);
         if rows.is_empty() {
             rows.push([
-                DiffLine::new(None, "", LineKind::Padding),
-                DiffLine::new(None, "Empty file.", LineKind::Hunk),
+                DiffLine::padding(),
+                DiffLine::new(None, "Empty file.", LineKind::Hunk, None),
             ]);
         }
         let mut widths = [0; 2];

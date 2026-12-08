@@ -225,6 +225,14 @@ pub trait Provider: Sync + history::RevisionReader {
         message: &str,
         temporary_directory: &Path,
     ) -> Outcome<String>;
+    fn apply_patch(
+        &self,
+        repository: &Repository,
+        keys: &[PathBuf],
+        action: Action,
+        patch: &str,
+        temporary_directory: &Path,
+    ) -> Outcome<String>;
 }
 
 fn checked_root(output: Vec<u8>) -> Outcome<PathBuf> {

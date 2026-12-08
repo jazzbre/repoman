@@ -18,6 +18,8 @@ mod palette;
 mod placement;
 #[path = "splash.rs"]
 mod splash;
+#[path = "patch.rs"]
+mod patch;
 #[path = "workspace.rs"]
 mod workspace;
 use super::controls::*;
@@ -26,7 +28,7 @@ use crate::settings::{FileListOptions, FileSort};
 use crate::ui::working_files::{filename, WorkingFiles};
 use crate::settings::{Appearance, ColorScheme, FontChoice, PaneDividers, SavedWindow, SessionLayout};
 use crate::ui::browser::{Browser, Inspector, Page};
-use crate::ui::diff::SplitDiff;
+use crate::ui::diff::{Hunks, SplitDiff};
 use crate::vcs::{Action, Area, ProviderKind, RemoteCheckout};
 use drawing::*;
 use palette::*;
@@ -73,7 +75,7 @@ fn queue(window: HWND, event: Event) {
         }
         if matches!(
             (&event, events.back()),
-            (Event::Resize, Some(Event::Resize))
+            (Event::Resize, Some(Event::Resize)) | (Event::DiffPointer, Some(Event::DiffPointer))
         ) {
             return;
         }
@@ -111,7 +113,7 @@ unsafe extern "system" fn main_proc(
     match message {
         WM_CONTEXTMENU => {
             let control = GetDlgCtrlID(parameter as HWND);
-            if matches!(control, CHANGES | STAGED | REFS) {
+            if matches!(control, CHANGES | STAGED | REFS | DIFF | SPLIT_OLD | SPLIT_NEW) {
                 let point = (data != -1).then_some((data as i16 as i32, (data >> 16) as i16 as i32));
                 queue(window, Event::Context { control, point, shortcut: None });
                 return 1;
@@ -182,6 +184,11 @@ unsafe extern "system" fn main_proc(
                 _ => notification == BN_CLICKED,
             };
             if relevant {
+                let floating_diff_button = data != 0
+                    && matches!(ContextCommand::from_id(id), Some(ContextCommand::PrimaryLines | ContextCommand::DiscardLines));
+                if let Some(surface) = surface(window).filter(|_| floating_diff_button) {
+                    surface.borrow_mut().menu_patch_target = None;
+                }
                 queue(window, Event::Command(id));
             }
             1
@@ -384,6 +391,7 @@ pub struct FormattedDiff {
     // Chunks contain indexed RTF runs. The active colors and fonts are attached when displayed.
     chunks: Vec<Vec<u8>>,
     split: SplitDiff,
+    hunks: Option<Hunks>,
 }
 
 fn font_table(appearance: &Appearance) -> String {
@@ -511,7 +519,12 @@ impl FormattedDiff {
             else {
                 SplitDiff::parse(text)
             },
+            hunks: (kind == DocumentKind::WorkingPatch).then(|| Hunks::parse(text)).flatten(),
         }
+    }
+
+    pub fn partial_patch(&self, lines: std::ops::Range<usize>, reverse: bool) -> Option<String> {
+        self.hunks.as_ref()?.partial(lines, reverse)
     }
 }
 
@@ -533,6 +546,8 @@ pub struct Window {
     summary_key: Option<(usize, usize)>,
 
     displayed_diff: Option<Arc<FormattedDiff>>,
+    patch_actions: Cell<[Option<Action>; 2]>,
+    patch_target: Cell<Option<(usize, usize)>>,
     next_diff_chunk: usize,
     restore_diff_position: Option<TextPosition>,
 }
@@ -601,6 +616,8 @@ impl Window {
                 refs_initialized: false,
                 summary_key: None,
                 displayed_diff: None,
+                patch_actions: Cell::new([None; 2]),
+                patch_target: Cell::new(None),
                 next_diff_chunk: 0,
                 restore_diff_position: None,
             };
@@ -702,6 +719,12 @@ impl Window {
     }
     pub fn command_enabled(&self, id: i32) -> bool {
         unsafe {
+            if let Some(slot) = [ContextCommand::PrimaryLines, ContextCommand::DiscardLines]
+                .iter()
+                .position(|command| *command as i32 == id)
+            {
+                return self.patch_actions.get()[slot].is_some();
+            }
             if ContextCommand::from_id(id).is_some() {
                 return GetMenuState(self.context_menu, id as u32, MF_BYCOMMAND) & (MF_DISABLED | MF_GRAYED) == 0;
             }
@@ -995,10 +1018,12 @@ impl Window {
             }
         }
         self.displayed_diff = None;
+        self.hide_patch_buttons();
         self.next_diff_chunk = 0;
         {
             let mut data = self.surface.borrow_mut();
             data.diff = None;
+            data.menu_patch_target = None;
             data.message = text.to_owned();
         }
         for id in [SPLIT_OLD, SPLIT_NEW] {
@@ -1027,7 +1052,11 @@ impl Window {
         }
         let split = self.surface.borrow().split();
         self.restore_diff_position = (keep_position && !split).then(|| self.text_position(DIFF));
-        self.surface.borrow_mut().diff = Some(document.clone());
+        {
+            let mut surface = self.surface.borrow_mut();
+            surface.diff = Some(document.clone());
+            surface.menu_patch_target = None;
+        }
         self.size_diff_columns(&document);
         for id in [SPLIT_OLD, SPLIT_NEW] {
             self.set_rows(id, document.split.rows.len(), &[]);
@@ -1036,6 +1065,7 @@ impl Window {
             }
         }
         self.displayed_diff = Some(document);
+        self.hide_patch_buttons();
         if split {
             self.next_diff_chunk = self.displayed_diff.as_ref().unwrap().chunks.len();
             unsafe {
