@@ -1790,6 +1790,7 @@ impl Desktop {
                     }
                 }
                 self.controls();
+                self.window.reveal();
             }
             Reply::Saved(revision, saved_library, result) => {
                 if result.is_err() {

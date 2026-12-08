@@ -42,6 +42,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_sys::w;
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Com::*;
 use windows_sys::Win32::System::LibraryLoader::*;
@@ -149,6 +150,10 @@ unsafe extern "system" fn main_proc(
         WM_TIMER if parameter == SESSION_LAYOUT_TIMER => {
             KillTimer(window, SESSION_LAYOUT_TIMER);
             queue(window, Event::SessionLayoutChanged);
+            1
+        }
+        WM_TIMER if parameter == REVEAL_TIMER => {
+            reveal(window);
             1
         }
         WM_TIMER if parameter == DIFF_RENDER_TIMER => {
@@ -355,6 +360,20 @@ unsafe extern "system" fn main_proc(
 
 const DIFF_RENDER_TIMER: usize = 1;
 const SESSION_LAYOUT_TIMER: usize = 3;
+const REVEAL_TIMER: usize = 4;
+
+unsafe fn set_cloaked(window: HWND, cloaked: bool) {
+    let value: BOOL = cloaked as BOOL;
+    DwmSetWindowAttribute(window, DWMWA_CLOAK as u32, (&value as *const BOOL).cast(), size_of::<BOOL>() as u32);
+}
+
+// Child controls paint late while startup work runs, so a visible window would show its
+// blank white surface. The window stays cloaked until every control has painted once.
+unsafe fn reveal(window: HWND) {
+    KillTimer(window, REVEAL_TIMER);
+    RedrawWindow(window, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    set_cloaked(window, false);
+}
 
 unsafe fn schedule_layout_snapshot(window: HWND) {
     SetTimer(window, SESSION_LAYOUT_TIMER, 350, None);
@@ -615,8 +634,13 @@ impl Window {
 
     pub fn show(&self) {
         unsafe {
+            set_cloaked(self.handle, true);
             ShowWindow(self.handle, SW_SHOW);
+            SetTimer(self.handle, REVEAL_TIMER, 1500, None);
         }
+    }
+    pub fn reveal(&self) {
+        unsafe { reveal(self.handle) };
     }
     pub fn dialog_owner(&self) -> usize {
         self.handle as usize
