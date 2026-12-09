@@ -1,4 +1,4 @@
-use crate::vcs::{branches::{BranchAction, BranchOptions, MergeKind}, Action, RemoteCheckout};
+use crate::vcs::{branches::BranchAction, Action, RemoteCheckout};
 
 pub const WORKSPACE: i32 = 101;
 pub const REPOSITORIES: i32 = 102;
@@ -149,7 +149,6 @@ impl ContextCommand {
 pub enum Prompt {
     RemoteCheckout { workspace: String },
     ForgetPassphrase(Vec<std::path::PathBuf>),
-    BranchName { title: String, description: String, initial: String, options: Option<BranchOptions> },
     ReviewFiles {
         title: String,
         description: String,
@@ -166,32 +165,42 @@ pub enum Prompt {
     OpenPatch,
     Confirm(String),
     Details(String),
-    Pull(PullForm),
-    Merge(MergeForm),
+    Form(Form),
 }
 
-pub struct MergeForm {
-    pub source: String,
-    pub into: String,
-    pub kind: MergeKind,
-    pub preview: String,
+pub struct Form {
+    pub title: String,
+    pub intro: String,
+    pub confirm: &'static str,
+    pub fields: Vec<Field>,
 }
 
-pub struct PullForm {
-    pub remotes: Vec<String>,
-    pub branches: Vec<String>,
-    pub branch: String,
-    pub into: String,
-    pub rebase: bool,
-    pub autostash: bool,
+pub enum Field {
+    Text { label: &'static str, value: String, lines: u8, required: Option<&'static str> },
+    Check { label: &'static str, checked: bool, enabled_by: Option<usize> },
+    Choice { label: &'static str, options: Vec<String>, selected: String, filtered_by: Option<usize>, required: Option<&'static str> },
+    Value { label: &'static str, value: String },
+    Note(String),
+}
+
+impl Form {
+    pub fn text(&self, index: usize) -> &str {
+        match &self.fields[index] {
+            Field::Text { value, .. } | Field::Value { value, .. } | Field::Note(value) => value,
+            Field::Choice { selected, .. } => selected,
+            Field::Check { .. } => "",
+        }
+    }
+
+    pub fn checked(&self, index: usize) -> bool {
+        matches!(self.fields[index], Field::Check { checked: true, .. })
+    }
 }
 
 pub enum PromptAnswer {
     Text(String),
     RemoteCheckout(RemoteCheckout),
-    Pull(crate::vcs::branches::PullRequest),
-    Branch(String, BranchOptions),
-    Merge(MergeKind),
+    Form(Form),
 }
 
 pub enum Event {

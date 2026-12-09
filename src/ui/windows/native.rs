@@ -1,5 +1,6 @@
 #[path = "dialog.rs"]
 mod dialog;
+mod form;
 #[path = "unlock.rs"]
 mod unlock;
 #[path = "drawing.rs"]
@@ -35,7 +36,7 @@ use crate::ui::browser::{Browser, Inspector, Page};
 use crate::ui::conflicts::{ConflictBlock, LineRole};
 use crate::ui::diff::{Hunks, SplitDiff};
 use crate::vcs::history::HistoryOptions;
-use crate::vcs::{branches::{BranchOptions, MergeKind, MERGE_KINDS}, Action, Area, ProviderKind, RemoteCheckout};
+use crate::vcs::{Action, Area, ProviderKind, RemoteCheckout};
 use drawing::*;
 use palette::*;
 use std::cell::{Cell, RefCell};
@@ -1401,14 +1402,23 @@ struct Editor<'a> {
     description: Option<&'a str>,
     initial: &'a str,
     suggested_folder: String,
-    pull: Option<&'a PullForm>,
-    merge: Option<&'a MergeForm>,
-    branch_options: Option<BranchOptions>,
     result: Option<PromptAnswer>,
 }
 
-const BRANCH_CHECKOUT: i32 = 316;
-const BRANCH_AUTOSTASH: i32 = 317;
+unsafe fn attach_to_owner(window: HWND, owner: usize) {
+    if owner == 0 {
+        return;
+    }
+    // Assign ownership after creation so the main window stays enabled.
+    let owner = owner as HWND;
+    SetWindowLongPtrW(window, GWLP_HWNDPARENT, owner as isize);
+    let mut parent: RECT = zeroed();
+    let mut bounds: RECT = zeroed();
+    GetWindowRect(owner, &mut parent);
+    GetWindowRect(window, &mut bounds);
+    SetWindowPos(window, HWND_TOP, (parent.left + parent.right - bounds.right + bounds.left) / 2,
+        (parent.top + parent.bottom - bounds.bottom + bounds.top) / 2, 0, 0, SWP_NOSIZE);
+}
 
 unsafe fn set_checked(window: HWND, id: i32, checked: bool) {
     CheckDlgButton(window, id, if checked { BST_CHECKED } else { BST_UNCHECKED });
@@ -1417,16 +1427,6 @@ unsafe fn set_checked(window: HWND, id: i32, checked: bool) {
 unsafe fn is_checked(window: HWND, id: i32) -> bool {
     IsDlgButtonChecked(window, id) == BST_CHECKED
 }
-
-const MERGE_SOURCE: i32 = 318;
-const MERGE_INTO: i32 = 319;
-const MERGE_KIND: i32 = 320;
-const MERGE_PREVIEW: i32 = 321;
-const PULL_REMOTE: i32 = 311;
-const PULL_BRANCH: i32 = 312;
-const PULL_INTO: i32 = 313;
-const PULL_REBASE: i32 = 314;
-const PULL_AUTOSTASH: i32 = 315;
 
 unsafe fn combo_text(window: HWND, id: i32) -> String {
     let index = SendDlgItemMessageW(window, id, CB_GETCURSEL, 0, 0);
@@ -1437,45 +1437,6 @@ unsafe fn combo_text(window: HWND, id: i32) -> String {
     let mut buffer = vec![0u16; length + 1];
     SendDlgItemMessageW(window, id, CB_GETLBTEXT, index as usize, buffer.as_mut_ptr() as isize);
     String::from_utf16_lossy(&buffer[..length])
-}
-
-unsafe fn fill_pull_branches(window: HWND, form: &PullForm, preferred: &str) {
-    let prefix = format!("{}/", combo_text(window, PULL_REMOTE));
-    SendDlgItemMessageW(window, PULL_BRANCH, CB_RESETCONTENT, 0, 0);
-    let mut selected = 0;
-    for (position, branch) in form.branches.iter().filter(|branch| branch.starts_with(&prefix)).enumerate() {
-        SendDlgItemMessageW(window, PULL_BRANCH, CB_ADDSTRING, 0, wide(branch).as_ptr() as isize);
-        if branch == preferred {
-            selected = position;
-        }
-    }
-    SendDlgItemMessageW(window, PULL_BRANCH, CB_SETCURSEL, selected, 0);
-}
-
-unsafe fn fill_pull_form(window: HWND, form: &PullForm) {
-    for remote in &form.remotes {
-        SendDlgItemMessageW(window, PULL_REMOTE, CB_ADDSTRING, 0, wide(remote).as_ptr() as isize);
-    }
-    let remote = form
-        .remotes
-        .iter()
-        .position(|remote| form.branch.strip_prefix(remote.as_str()).is_some_and(|rest| rest.starts_with('/')))
-        .unwrap_or(0);
-    SendDlgItemMessageW(window, PULL_REMOTE, CB_SETCURSEL, remote, 0);
-    fill_pull_branches(window, form, &form.branch);
-    SetDlgItemTextW(window, PULL_INTO, wide(&form.into).as_ptr());
-    CheckDlgButton(window, PULL_REBASE, if form.rebase { BST_CHECKED } else { BST_UNCHECKED });
-    CheckDlgButton(window, PULL_AUTOSTASH, if form.autostash { BST_CHECKED } else { BST_UNCHECKED });
-}
-
-unsafe fn read_pull_form(window: HWND) -> Option<crate::vcs::branches::PullRequest> {
-    let branch = combo_text(window, PULL_BRANCH);
-    (!branch.is_empty()).then(|| crate::vcs::branches::PullRequest {
-        remote: combo_text(window, PULL_REMOTE),
-        branch,
-        rebase: IsDlgButtonChecked(window, PULL_REBASE) == BST_CHECKED,
-        autostash: IsDlgButtonChecked(window, PULL_AUTOSTASH) == BST_CHECKED,
-    })
 }
 
 const CHECKOUT_PROVIDER: i32 = 308;
@@ -1522,37 +1483,8 @@ unsafe extern "system" fn editor_proc(
         WM_INITDIALOG => {
             dialog::apply(window);
             let fields = &*(data as *const Editor);
-            if fields.owner != 0 {
-                // Assign ownership after creation so the main window stays enabled.
-                let owner = fields.owner as HWND;
-                SetWindowLongPtrW(window, GWLP_HWNDPARENT, owner as isize);
-                let mut parent: RECT = zeroed();
-                let mut bounds: RECT = zeroed();
-                GetWindowRect(owner, &mut parent);
-                GetWindowRect(window, &mut bounds);
-                SetWindowPos(window, HWND_TOP, (parent.left + parent.right - bounds.right + bounds.left) / 2,
-                    (parent.top + parent.bottom - bounds.bottom + bounds.top) / 2, 0, 0, SWP_NOSIZE);
-            }
+            attach_to_owner(window, fields.owner);
             SetWindowTextW(window, wide(fields.title).as_ptr());
-            if let Some(form) = fields.pull {
-                fill_pull_form(window, form);
-            }
-            if let Some(form) = fields.merge {
-                SetDlgItemTextW(window, MERGE_SOURCE, wide(&form.source).as_ptr());
-                SetDlgItemTextW(window, MERGE_INTO, wide(&form.into).as_ptr());
-                SetDlgItemTextW(window, MERGE_PREVIEW, wide(&form.preview).as_ptr());
-                for (position, (kind, label, _)) in MERGE_KINDS.iter().enumerate() {
-                    SendDlgItemMessageW(window, MERGE_KIND, CB_ADDSTRING, 0, wide(label).as_ptr() as isize);
-                    if *kind == form.kind {
-                        SendDlgItemMessageW(window, MERGE_KIND, CB_SETCURSEL, position, 0);
-                    }
-                }
-            }
-            if let Some(options) = fields.branch_options {
-                set_checked(window, BRANCH_CHECKOUT, options.checkout);
-                set_checked(window, BRANCH_AUTOSTASH, options.autostash);
-                EnableWindow(GetDlgItem(window, BRANCH_AUTOSTASH), options.checkout as i32);
-            }
             if !GetDlgItem(window, CHECKOUT_PROVIDER).is_null() {
                 for provider in CHECKOUT_PROVIDERS {
                     SendDlgItemMessageW(window, CHECKOUT_PROVIDER, CB_ADDSTRING, 0, wide(provider.name()).as_ptr() as isize);
@@ -1584,38 +1516,6 @@ unsafe extern "system" fn editor_proc(
             match (parameter & 0xffff) as i32 {
                 IDOK => {
                     let fields = &mut *(GetWindowLongPtrW(window, GWLP_USERDATA) as *mut Editor);
-                    if fields.merge.is_some() {
-                        let position = SendDlgItemMessageW(window, MERGE_KIND, CB_GETCURSEL, 0, 0);
-                        let kind = MERGE_KINDS.get(position as usize).map_or(MergeKind::Default, |(kind, ..)| *kind);
-                        fields.result = Some(PromptAnswer::Merge(kind));
-                        EndDialog(window, IDOK as isize);
-                        return 1;
-                    }
-                    if fields.pull.is_some() {
-                        match read_pull_form(window) {
-                            Some(request) => {
-                                fields.result = Some(PromptAnswer::Pull(request));
-                                EndDialog(window, IDOK as isize);
-                            }
-                            None => alert(window, "Choose a remote branch to pull."),
-                        }
-                        return 1;
-                    }
-                    if fields.branch_options.is_some() {
-                        let name = handle_text(GetDlgItem(window, 301)).trim().to_owned();
-                        if name.is_empty() {
-                            alert(window, "Enter a branch name.");
-                            return 1;
-                        }
-                        let options = BranchOptions {
-                            checkout: is_checked(window, BRANCH_CHECKOUT),
-                            autostash: is_checked(window, BRANCH_AUTOSTASH),
-                            merge: fields.branch_options.map_or(MergeKind::Default, |options| options.merge),
-                        };
-                        fields.result = Some(PromptAnswer::Branch(name, options));
-                        EndDialog(window, IDOK as isize);
-                        return 1;
-                    }
                     if !GetDlgItem(window, CHECKOUT_PROVIDER).is_null() {
                         match read_checkout(window) {
                             Ok(source) => {
@@ -1652,16 +1552,6 @@ unsafe extern "system" fn editor_proc(
                 }
                 IDCANCEL => {
                     EndDialog(window, IDCANCEL as isize);
-                }
-                BRANCH_CHECKOUT => {
-                    EnableWindow(GetDlgItem(window, BRANCH_AUTOSTASH), is_checked(window, BRANCH_CHECKOUT) as i32);
-                }
-                PULL_REMOTE if parameter >> 16 == CBN_SELCHANGE as usize => {
-                    let editor = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Editor;
-                    if let Some(form) = editor.as_ref().and_then(|fields| fields.pull) {
-                        let preferred = format!("{}/{}", combo_text(window, PULL_REMOTE), form.into);
-                        fill_pull_branches(window, form, &preferred);
-                    }
                 }
                 CHECKOUT_PROVIDER if parameter >> 16 == CBN_SELCHANGE as usize => {
                     SetDlgItemTextW(window, IDOK, wide(checkout_provider(window).checkout_label()).as_ptr());
@@ -1777,29 +1667,15 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
         }
         Prompt::SavePatch { name } => Ok(unsafe { choose_patch_file(Some(&name)) }.map(PromptAnswer::Text)),
         Prompt::OpenPatch => Ok(unsafe { choose_patch_file(None) }.map(PromptAnswer::Text)),
+        Prompt::Form(form) => form::ask(form, owner),
         prompt => {
             let mut remembered_keys = Vec::new();
-            let mut pull_form = None;
-            let mut merge_form = None;
-            let mut branch_options = None;
             let (template, title, description, initial) = match prompt {
-                Prompt::Pull(form) => {
-                    pull_form = Some(form);
-                    (128, String::from("Pull"), None, String::new())
-                }
-                Prompt::Merge(form) => {
-                    merge_form = Some(form);
-                    (130, String::from("Merge"), None, String::new())
-                }
                 Prompt::RemoteCheckout { workspace } =>
                     (127, format!("Add from URL — {workspace}"), None, String::new()),
                 Prompt::ForgetPassphrase(keys) => {
                     remembered_keys = keys;
                     (126, "Forget SSH passphrase".into(), None, String::new())
-                }
-                Prompt::BranchName { title, description, initial, options } => {
-                    branch_options = options;
-                    (if options.is_some() { 129 } else { 123 }, title, Some(description), initial)
                 }
                 Prompt::ReviewFiles { title, description, files, indices } => {
                     let paths = indices.iter().map(|&index| files.status.changes[index].path.as_str())
@@ -1837,9 +1713,6 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
                 description: description.as_deref(),
                 initial: &initial,
                 suggested_folder: String::new(),
-                pull: pull_form.as_ref(),
-                merge: merge_form.as_ref(),
-                branch_options,
                 result: None,
             };
             let result = unsafe {

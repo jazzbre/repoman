@@ -1,7 +1,10 @@
 use super::*;
-use crate::vcs::branches::{self, BranchAction, BranchOptions, MergeKind};
+use crate::vcs::branches::{self, BranchAction, BranchOptions, MergeKind, MERGE_KINDS};
 use crate::vcs::history::Reference;
 use crate::vcs::{can_save_as_patch, Change, PatchSource, Resolution};
+
+const MERGE_OPTION_FIELD: usize = 2;
+const MERGE_PREVIEW_FIELD: usize = 3;
 
 #[derive(Clone)]
 enum Target {
@@ -416,12 +419,23 @@ impl Desktop {
                                     .map_or(name.as_str(), |(_, local)| local),
                             ),
                         };
-                        Some(Prompt::BranchName {
+                        let mut fields = vec![Field::Text {
+                            label: "&Name:",
+                            value: initial.into(),
+                            lines: 1,
+                            required: Some("Enter a branch name."),
+                        }];
+                        if command == Create {
+                            let options = self.settings.branch;
+                            fields.push(Field::Check { label: "&Check out after creating", checked: options.checkout, enabled_by: None });
+                            fields.push(Field::Check { label: "&Stash and reapply local changes", checked: options.autostash, enabled_by: Some(1) });
+                        }
+                        Some(Prompt::Form(Form {
                             title: title.into(),
-                            description: format!("Local branch name for {name} in {repo}"),
-                            initial: initial.into(),
-                            options: (command == Create).then_some(self.settings.branch),
-                        })
+                            intro: format!("Local branch name for {name} in {repo}"),
+                            confirm: if command == Create { "Create" } else { "OK" },
+                            fields,
+                        }))
                     }
                     Delete => Some(Prompt::Confirm(format!(
                         "Delete local branch {name} in {repo}?"
@@ -667,14 +681,29 @@ fn validate_file_action(
 }
 
 impl Desktop {
-    pub(super) fn answer_new_branch(&mut self, mut request: ContextRequest, name: String, options: BranchOptions) {
-        if options != self.settings.branch {
-            let mut settings = (*self.settings).clone();
-            settings.branch = options;
+    pub(super) fn answer_form(&mut self, mut request: ContextRequest, form: Form) {
+        let mut settings = (*self.settings).clone();
+        let value = match request.command {
+            ContextCommand::Merge => {
+                settings.branch.merge = MERGE_KINDS
+                    .iter()
+                    .find(|(_, label, _)| *label == form.text(MERGE_OPTION_FIELD))
+                    .map_or(MergeKind::Default, |(kind, ..)| *kind);
+                request.options.merge = settings.branch.merge;
+                String::new()
+            }
+            ContextCommand::Create => {
+                settings.branch.checkout = form.checked(1);
+                settings.branch.autostash = form.checked(2);
+                request.options = settings.branch;
+                form.text(0).trim().to_owned()
+            }
+            _ => form.text(0).trim().to_owned(),
+        };
+        if settings.branch != self.settings.branch {
             self.save_settings(settings, true);
         }
-        request.options = options;
-        self.run_context(request, name);
+        self.run_context(request, value);
     }
 
     fn check_merge(&mut self, request: ContextRequest) {
@@ -686,39 +715,41 @@ impl Desktop {
             return;
         }
         view.file_task = Some("Checking the merge for conflicts");
-        let target = branch.target.clone();
-        let form = MergeForm {
-            source: branch.name.clone(),
-            into: current.as_deref().unwrap_or("").trim_start_matches("refs/heads/").to_owned(),
-            kind: request.options.merge,
-            preview: String::new(),
+        let form = Form {
+            title: "Merge".into(),
+            intro: "Merge a branch into the current branch".into(),
+            confirm: "Merge",
+            fields: vec![
+                Field::Value { label: "Merge:", value: branch.name.clone() },
+                Field::Value { label: "Into:", value: current.as_deref().unwrap_or("").trim_start_matches("refs/heads/").to_owned() },
+                Field::Choice {
+                    label: "&Option:",
+                    options: MERGE_KINDS.iter().map(|(_, label, _)| (*label).to_owned()).collect(),
+                    selected: MERGE_KINDS.iter().find(|(kind, ..)| *kind == request.options.merge).map_or("", |(_, label, _)| label).to_owned(),
+                    filtered_by: None,
+                    required: None,
+                },
+                Field::Note(String::new()),
+            ],
         };
+        let target = branch.target.clone();
         let repository = request.selection.repository.clone();
         let keys = request.selection.keys.clone();
         self.background(move || {
-            let preview = branches::merge_preview(&repository, &keys, &target);
-            Reply::MergeChecked(request, MergeForm { preview, ..form })
+            let mut form = form;
+            form.fields[MERGE_PREVIEW_FIELD] = Field::Note(branches::merge_preview(&repository, &keys, &target));
+            Reply::MergeChecked(request, form)
         });
         self.controls();
     }
 
-    pub(super) fn merge_checked(&mut self, request: ContextRequest, form: MergeForm) {
+    pub(super) fn merge_checked(&mut self, request: ContextRequest, form: Form) {
         if let Some(view) = self.views.get_mut(&request.selection.repository.root) {
             view.file_task = None;
         }
         if self.active().as_ref() == Some(&request.selection.repository) {
-            self.prompt(DialogTarget::Context(request), Prompt::Merge(form));
+            self.prompt(DialogTarget::Context(request), Prompt::Form(form));
         }
-    }
-
-    pub(super) fn answer_merge(&mut self, mut request: ContextRequest, kind: MergeKind) {
-        if kind != self.settings.branch.merge {
-            let mut settings = (*self.settings).clone();
-            settings.branch.merge = kind;
-            self.save_settings(settings, true);
-        }
-        request.options.merge = kind;
-        self.run_context(request, String::new());
     }
 
     pub(super) fn retry_with_stash(&mut self, request: ContextRequest, name: String) {

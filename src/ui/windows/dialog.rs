@@ -47,13 +47,34 @@ pub(super) unsafe fn apply(window: HWND) {
         GetWindowLongW(window, GWL_STYLE) | WS_CLIPCHILDREN as i32,
     );
     SetWindowSubclass(window, Some(dialog_colors), 1, 0);
-    for id in [301, CHECKOUT_PARENT, CHECKOUT_FOLDER] {
-        let edit = GetDlgItem(window, id);
-        if !edit.is_null() {
-            style_edit(edit);
-            let margin = workspace::units(edit, 4) as isize;
-            SendMessageW(edit, EM_SETMARGINS, 3, (margin << 16) | margin);
+    let mut control = GetWindow(window, GW_CHILD);
+    while !control.is_null() {
+        if has_class(control, "Edit") {
+            style_edit(control);
+            let margin = workspace::units(control, 4) as isize;
+            SendMessageW(control, EM_SETMARGINS, 3, (margin << 16) | margin);
         }
+        else if has_class(control, "ComboBox") {
+            SetWindowTheme(control, combo_theme(), null());
+            SendMessageW(control, CB_SETITEMHEIGHT, usize::MAX, workspace::units(control, 18) as isize);
+            SendMessageW(control, CB_SETITEMHEIGHT, 0, workspace::units(control, 20) as isize);
+        }
+        control = GetWindow(control, GW_HWNDNEXT);
+    }
+}
+
+unsafe fn has_class(window: HWND, name: &str) -> bool {
+    let mut class = [0u16; 16];
+    let length = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
+    class[..length as usize].iter().copied().eq(name.encode_utf16())
+}
+
+fn combo_theme() -> *const u16 {
+    if std::ptr::eq(palette(), &LIGHT) {
+        w!("Explorer")
+    }
+    else {
+        w!("DarkMode_CFD")
     }
 }
 
@@ -121,7 +142,7 @@ unsafe extern "system" fn dialog_colors(
         WM_CTLCOLORDLG | WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
             let dc = parameter as HDC;
             let control = data as HWND;
-            let background = if matches!(message, WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX) || GetDlgCtrlID(control) == 301 {
+            let background = if matches!(message, WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX) || has_class(control, "Edit") {
                 colors.field
             }
             else {
@@ -140,21 +161,22 @@ unsafe extern "system" fn dialog_colors(
             );
             GetStockObject(DC_BRUSH) as isize
         }
+        WM_DRAWITEM if data != 0 && (*(data as *const DRAWITEMSTRUCT)).CtlType == ODT_COMBOBOX => {
+            draw_choice(&*(data as *const DRAWITEMSTRUCT));
+            1
+        }
         WM_NOTIFY if data != 0 && (*(data as *const NMHDR)).code == NM_CUSTOMDRAW => {
             let draw = &*(data as *const NMCUSTOMDRAW);
-            let mut class = [0; 16];
-            let length = GetClassNameW(draw.hdr.hwndFrom, class.as_mut_ptr(), class.len() as i32);
-            if draw.dwDrawStage == CDDS_PREPAINT
-                && class[..length as usize]
-                    .iter()
-                    .copied()
-                    .eq("Button".encode_utf16())
-                && GetWindowLongW(draw.hdr.hwndFrom, GWL_STYLE) & BS_TYPEMASK != BS_AUTOCHECKBOX
-            {
-                draw_button(window, draw);
-                return CDRF_SKIPDEFAULT as isize;
+            if draw.dwDrawStage != CDDS_PREPAINT || !has_class(draw.hdr.hwndFrom, "Button") {
+                return DefSubclassProc(window, message, parameter, data);
             }
-            DefSubclassProc(window, message, parameter, data)
+            if GetWindowLongW(draw.hdr.hwndFrom, GWL_STYLE) & BS_TYPEMASK == BS_AUTOCHECKBOX {
+                draw_checkbox(draw);
+            }
+            else {
+                draw_button(window, draw);
+            }
+            CDRF_SKIPDEFAULT as isize
         }
         _ => DefSubclassProc(window, message, parameter, data),
     }
@@ -215,6 +237,74 @@ unsafe fn draw_button(dialog: HWND, draw: &NMCUSTOMDRAW) {
         &mut bounds,
         flags,
     );
+    RestoreDC(dc, saved);
+}
+
+unsafe fn draw_choice(item: &DRAWITEMSTRUCT) {
+    let colors = palette();
+    let highlighted = item.itemState & ODS_SELECTED != 0 && item.itemState & ODS_COMBOBOXEDIT == 0;
+    fill(item.hDC, item.rcItem, if highlighted { colors.selected } else { colors.field });
+    if item.itemState & (ODS_COMBOBOXEDIT | ODS_FOCUS) == ODS_COMBOBOXEDIT | ODS_FOCUS {
+        outline(item.hDC, &item.rcItem, colors.accent);
+    }
+    if (item.itemID as i32) < 0 {
+        return;
+    }
+    let length = SendMessageW(item.hwndItem, CB_GETLBTEXTLEN, item.itemID as usize, 0).max(0) as usize;
+    let mut buffer = vec![0u16; length + 1];
+    SendMessageW(item.hwndItem, CB_GETLBTEXT, item.itemID as usize, buffer.as_mut_ptr() as isize);
+    let mut bounds = item.rcItem;
+    bounds.left += workspace::units(item.hwndItem, 5);
+    let ink = if item.itemState & ODS_DISABLED != 0 { colors.disabled } else { colors.ink };
+    label(item.hDC, SendMessageW(item.hwndItem, WM_GETFONT, 0, 0) as HFONT, ink, &String::from_utf16_lossy(&buffer[..length]), bounds, 0);
+}
+
+unsafe fn draw_checkbox(draw: &NMCUSTOMDRAW) {
+    let colors = palette();
+    let button = draw.hdr.hwndFrom;
+    let dc = draw.hdc;
+    let saved = SaveDC(dc);
+    let disabled = draw.uItemState & CDIS_DISABLED != 0;
+    let hot = draw.uItemState & CDIS_HOT != 0;
+    let checked = SendMessageW(button, BM_GETCHECK, 0, 0) == BST_CHECKED as isize;
+    fill(dc, draw.rc, colors.panel);
+    SelectObject(dc, SendMessageW(button, WM_GETFONT, 0, 0) as HFONT);
+    let mut metrics: TEXTMETRICW = zeroed();
+    GetTextMetricsW(dc, &mut metrics);
+    let size = metrics.tmAscent;
+    let top = (draw.rc.top + draw.rc.bottom - size) / 2;
+    let check_box = rect(draw.rc.left, top, draw.rc.left + size, top + size);
+    let mark = if disabled { colors.disabled } else { colors.accent };
+    if checked {
+        fill(dc, check_box, mark);
+        let pen = CreatePen(PS_SOLID, (size / 7).max(2), colors.panel);
+        let previous = SelectObject(dc, pen);
+        let point = |x: i32, y: i32| POINT { x: check_box.left + size * x / 100, y: check_box.top + size * y / 100 };
+        let points = [point(22, 52), point(42, 72), point(78, 30)];
+        Polyline(dc, points.as_ptr(), points.len() as i32);
+        SelectObject(dc, previous);
+        DeleteObject(pen);
+    }
+    else {
+        fill(dc, check_box, colors.field);
+        outline(dc, &check_box, if hot && !disabled { colors.accent } else { colors.edge });
+    }
+    SetTextColor(dc, if disabled { colors.disabled } else { colors.ink });
+    SetBkMode(dc, TRANSPARENT as i32);
+    let ui_state = SendMessageW(button, WM_QUERYUISTATE, 0, 0) as u32;
+    let mut flags = DT_SINGLELINE | DT_VCENTER;
+    if ui_state & UISF_HIDEACCEL != 0 {
+        flags |= DT_HIDEPREFIX;
+    }
+    let text = wide(&handle_text(button));
+    let mut bounds = draw.rc;
+    bounds.left = check_box.right + size / 2;
+    DrawTextW(dc, text.as_ptr(), -1, &mut bounds, flags);
+    if GetFocus() == button && ui_state & UISF_HIDEFOCUS == 0 {
+        DrawTextW(dc, text.as_ptr(), -1, &mut bounds, flags | DT_CALCRECT);
+        let focus = rect(bounds.left - 2, top - 1, bounds.right + 2, top + size + 1);
+        DrawFocusRect(dc, &focus);
+    }
     RestoreDC(dc, saved);
 }
 

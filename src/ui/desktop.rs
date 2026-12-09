@@ -42,7 +42,7 @@ enum Reply {
     FileTool(Repository, Outcome<String>),
     SwitchBlocked(ContextRequest, String, String),
     PatchRead(Repository, PathBuf, Outcome<(Vec<u8>, Vec<String>)>),
-    MergeChecked(ContextRequest, MergeForm),
+    MergeChecked(ContextRequest, Form),
 }
 
 enum LibraryState {
@@ -1189,20 +1189,35 @@ impl Desktop {
         let branch = preferred
             .or_else(|| current.upstream.as_ref().map(|upstream| upstream.name.clone()))
             .unwrap_or_else(|| branches[0].clone());
-        let form = PullForm {
-            remotes,
-            branches,
-            branch,
-            into: current.name.clone(),
-            rebase: self.settings.pull.rebase,
-            autostash: self.settings.pull.autostash,
+        let remote = remotes
+            .iter()
+            .find(|remote| branch.strip_prefix(remote.as_str()).is_some_and(|rest| rest.starts_with('/')))
+            .unwrap_or(&remotes[0])
+            .clone();
+        let form = Form {
+            title: "Pull".into(),
+            intro: "Pull a remote branch into your local branch".into(),
+            confirm: "Pull",
+            fields: vec![
+                Field::Choice { label: "&Remote:", options: remotes, selected: remote, filtered_by: None, required: None },
+                Field::Choice {
+                    label: "&Branch:",
+                    options: branches,
+                    selected: branch,
+                    filtered_by: Some(0),
+                    required: Some("Choose a remote branch to pull."),
+                },
+                Field::Value { label: "Into:", value: current.name.clone() },
+                Field::Check { label: "R&ebase instead of merge", checked: self.settings.pull.rebase, enabled_by: None },
+                Field::Check { label: "&Stash and reapply local changes", checked: self.settings.pull.autostash, enabled_by: None },
+            ],
         };
         let target = DialogTarget::Pull {
             keys: self.settings.effective_keys(&repository.root).to_owned(),
             current: current.target.clone(),
             repository,
         };
-        self.prompt(target, Prompt::Pull(form));
+        self.prompt(target, Prompt::Form(form));
     }
 
     fn run_pull(&mut self, repository: Repository, keys: Vec<PathBuf>, current: String, request: PullRequest) {
@@ -2362,14 +2377,17 @@ impl Desktop {
                     (DialogTarget::AddFromUrl { workspace, keys }, Ok(Some(PromptAnswer::RemoteCheckout(source)))) => {
                         self.start_checkout(workspace, keys, source);
                     }
-                    (DialogTarget::Pull { repository, keys, current }, Ok(Some(PromptAnswer::Pull(request)))) => {
+                    (DialogTarget::Pull { repository, keys, current }, Ok(Some(PromptAnswer::Form(form)))) => {
+                        let request = PullRequest {
+                            remote: form.text(0).to_owned(),
+                            branch: form.text(1).to_owned(),
+                            rebase: form.checked(3),
+                            autostash: form.checked(4),
+                        };
                         self.run_pull(repository, keys, current, request);
                     }
-                    (DialogTarget::Context(request), Ok(Some(PromptAnswer::Branch(name, options)))) => {
-                        self.answer_new_branch(request, name, options);
-                    }
-                    (DialogTarget::Context(request), Ok(Some(PromptAnswer::Merge(kind)))) => {
-                        self.answer_merge(request, kind);
+                    (DialogTarget::Context(request), Ok(Some(PromptAnswer::Form(form)))) => {
+                        self.answer_form(request, form);
                     }
                     (target, Ok(Some(PromptAnswer::Text(value)))) => self.answered(target, value),
                     (_, Err(error)) => self.notice = error,
