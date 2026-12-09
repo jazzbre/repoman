@@ -8,8 +8,9 @@ use crate::vcs::history::History;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReferenceRow {
     Group(&'static str),
-    Folder { index: usize, depth: u8, end: u16, expanded: bool },
+    Folder { group: &'static str, index: usize, depth: u8, end: u16, expanded: bool },
     Reference { index: usize, depth: u8 },
+    Submodule { index: usize, depth: u8 },
     ProjectUrl,
 }
 
@@ -127,11 +128,10 @@ impl Surface {
                 .map_or("", |pair| &pair[(control == SPLIT_NEW) as usize].text),
             REFS => match self.reference_rows.get(row) {
                 Some(ReferenceRow::Group(name)) => name,
-                Some(ReferenceRow::Folder { index, end, .. }) => self
+                Some(ReferenceRow::Folder { group, index, end, .. }) => self
                     .reference_log
                     .as_ref()
-                    .and_then(|log| log.references.get(*index))
-                    .and_then(|reference| reference.name.get(..*end as usize))
+                    .and_then(|log| log.tree_name(group, *index).get(..*end as usize))
                     .map_or("", |folder| folder.rsplit('/').next().unwrap_or(folder)),
                 Some(ReferenceRow::Reference { index, depth }) => self
                     .reference_log
@@ -145,6 +145,11 @@ impl Surface {
                             reference.name.rsplit('/').next().unwrap_or(&reference.name)
                         }
                     }),
+                Some(ReferenceRow::Submodule { index, .. }) => self
+                    .reference_log
+                    .as_ref()
+                    .and_then(|log| log.submodules.get(*index))
+                    .map_or("", |submodule| submodule.path.rsplit('/').next().unwrap_or(&submodule.path)),
                 Some(ReferenceRow::ProjectUrl) => self.reference_log.as_ref().map_or("", |log| &log.project_url),
                 None => "",
             },
@@ -614,6 +619,18 @@ pub(super) unsafe fn draw_row(window: HWND, control: i32, draw: &NMLVCUSTOMDRAW,
                     let indent = x + scale(14) * (*depth as i32 + 1);
                     label(dc, font, ink, marker, rect(indent, top, indent + scale(10), bottom), 0);
                     label(dc, font, ink, text, rect(indent + scale(10), top, counts_left - scale(4), bottom), 0);
+                }
+                Some(ReferenceRow::Submodule { index, depth }) => {
+                    let state = data
+                        .reference_log
+                        .as_ref()
+                        .and_then(|log| log.submodules.get(*index))
+                        .map_or("", |submodule| submodule.state.label());
+                    let state_left = bounds.right - scale(6) - measure(dc, data.fonts.normal, state);
+                    label(dc, data.fonts.normal, colors.accent, state, rect(state_left, top, bounds.right - scale(6), bottom), 0);
+                    let indent = x + scale(14) * (*depth as i32 + 1);
+                    label(dc, data.fonts.normal, secondary_ink, "·", rect(indent, top, indent + scale(10), bottom), 0);
+                    label(dc, data.fonts.normal, colors.ink, text, rect(indent + scale(10), top, state_left - scale(4), bottom), 0);
                 }
                 Some(ReferenceRow::ProjectUrl) => {
                     label(dc, data.fonts.normal, secondary_ink, text, rect(x + scale(14), top, bounds.right, bottom), 0);

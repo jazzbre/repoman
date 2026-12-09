@@ -1,6 +1,7 @@
 use super::*;
 use crate::vcs::branches::{self, BranchAction, BranchOptions, MergeKind, MERGE_KINDS};
 use crate::vcs::history::Reference;
+use crate::vcs::submodules::{self, Addition, Submodule, SubmoduleAction, SubmoduleState};
 use crate::vcs::{can_save_as_patch, Change, PatchSource, Resolution};
 
 const MERGE_OPTION_FIELD: usize = 2;
@@ -20,6 +21,7 @@ enum Target {
     Revisions {
         ids: Vec<String>,
     },
+    Submodule(Option<Submodule>),
     FileList,
 }
 
@@ -35,6 +37,7 @@ pub(super) struct ContextRequest {
     selection: ContextSelection,
     command: ContextCommand,
     options: BranchOptions,
+    addition: Option<Addition>,
 }
 
 impl ContextCommand {
@@ -58,7 +61,7 @@ impl ContextSelection {
     pub(super) fn update_menu(&self, window: &Window, view: &RepositoryView, dialog_open: bool) {
         let current = match &self.target {
             Target::Files { files, .. } => window.shows_files(files),
-            Target::Branch { .. } | Target::Revisions { .. } | Target::FileList => true,
+            Target::Branch { .. } | Target::Revisions { .. } | Target::Submodule(_) | Target::FileList => true,
         };
         let browsing = current && !dialog_open && view.operation.allows_browsing();
         let ready = browsing && view.ready_for_command() && view.error.is_none();
@@ -72,6 +75,12 @@ impl ContextSelection {
         }
         if command == ApplyPatch {
             return Some(Action::ApplyPatch);
+        }
+        match command {
+            UpdateSubmodule => return Some(Action::Submodule(SubmoduleAction::Update)),
+            SyncSubmodule => return Some(Action::Submodule(SubmoduleAction::Sync)),
+            AddSubmodule => return Some(Action::Submodule(SubmoduleAction::Add)),
+            _ => {}
         }
         let Target::Files { areas, .. } = &self.target else {
             return None;
@@ -163,6 +172,23 @@ impl ContextSelection {
                 add(SavePatch, save);
                 add(CopyPatch, copy);
                 add(CopyRevision, format!("{copy_label}\tCtrl+C"));
+            }
+            Target::Submodule(Some(submodule)) => {
+                let path = &submodule.path;
+                add(OpenSubmodule, "Open as Tab".into());
+                add(UpdateSubmodule, format!("Update {path}"));
+                add(SyncSubmodule, "Sync URL".into());
+                add(CopySubmodulePath, "Copy Path\tCtrl+C".into());
+                if submodule.state == SubmoduleState::NotInitialized {
+                    if let Some(entry) = entries.iter_mut().find(|(command, ..)| *command == OpenSubmodule) {
+                        entry.2 = false;
+                    }
+                }
+            }
+            Target::Submodule(None) => {
+                add(UpdateSubmodule, "Update All Submodules".into());
+                add(SyncSubmodule, "Sync All Submodule URLs".into());
+                add(AddSubmodule, "Add Submodule…".into());
             }
             Target::FileList => add(ApplyPatch, "Apply Patch…".into()),
             Target::Files {
@@ -300,14 +326,19 @@ impl Desktop {
             return;
         }
         let (target, point) = if control == REFS {
-            let Some((branch, point)) = self.window.context_branch(point) else {
-                return;
-            };
             let Some(log) = &view.browser.log else {
                 return;
             };
-            let current = log.current_branch().map(|branch| branch.target.clone());
-            (Target::Branch { branch, current }, point)
+            if let Some((branch, point)) = self.window.context_branch(point) {
+                let current = log.current_branch().map(|branch| branch.target.clone());
+                (Target::Branch { branch, current }, point)
+            }
+            else if let Some((submodule, point)) = self.window.context_submodule(point) {
+                (Target::Submodule(submodule), point)
+            }
+            else {
+                return;
+            }
         }
         else if control == HISTORY_LIST {
             if view.browser.page != Page::History {
@@ -365,6 +396,10 @@ impl Desktop {
                 }
                 None => (Target::FileList, point.unwrap_or_else(|| self.window.control_origin(control))),
             }
+        };
+        let shortcut = match (&target, shortcut) {
+            (Target::Submodule(_), Some(ContextCommand::CopyBranch)) => Some(ContextCommand::CopySubmodulePath),
+            (_, shortcut) => shortcut,
         };
         let selection = ContextSelection {
             keys: self.settings.effective_keys(&repository.root).to_owned(),
@@ -437,8 +472,33 @@ impl Desktop {
             self.prompt(DialogTarget::ChoosePatch(selection.repository), Prompt::OpenPatch);
             return;
         }
+        if command == OpenSubmodule {
+            if let Target::Submodule(Some(submodule)) = &selection.target {
+                let root = submodules::working_directory(&selection.repository, &submodule.path);
+                let workspace = self.settings.workspace().name.clone();
+                self.add_repositories_to_workspace(&workspace, vec![Repository { root, kind: ProviderKind::Git }]);
+            }
+            return;
+        }
         let prompt = match &selection.target {
             _ if command == SavePatch => Some(Prompt::SavePatch { name: selection.patch_name() }),
+            Target::Submodule(None) if command == AddSubmodule => Some(Prompt::Form(Form {
+                title: "Add submodule".into(),
+                intro: format!("Add a Git repository as a submodule of {}", selection.repository.name()),
+                confirm: "Add",
+                fields: vec![
+                    Field::Text { label: "&URL:", value: String::new(), lines: 1, required: Some("Enter the submodule URL."), suggested_from: None },
+                    Field::Text {
+                        label: "&Path:",
+                        value: String::new(),
+                        lines: 1,
+                        required: Some("Enter the folder for the submodule."),
+                        suggested_from: Some((0, submodules::suggested_path)),
+                    },
+                    Field::Text { label: "&Branch:", value: String::new(), lines: 1, required: None, suggested_from: None },
+                    Field::Check { label: "&Update nested submodules after adding", checked: true, enabled_by: None },
+                ],
+            })),
             Target::Branch { branch, .. } => {
                 let name = &branch.name;
                 let repo = selection.repository.name();
@@ -462,6 +522,7 @@ impl Desktop {
                             value: initial.into(),
                             lines: 1,
                             required: Some("Enter a branch name."),
+                            suggested_from: None,
                         }];
                         if command == Create {
                             let options = self.settings.branch;
@@ -517,7 +578,7 @@ impl Desktop {
             _ => None,
         };
         let options = BranchOptions { checkout: true, autostash: false, merge: self.settings.branch.merge };
-        let request = ContextRequest { selection, command, options };
+        let request = ContextRequest { selection, command, options, addition: None };
         if command == Merge {
             self.check_merge(request);
             return;
@@ -535,7 +596,7 @@ impl Desktop {
         let stash_retry = (!request.options.autostash
             && request.command.branch_action().is_some_and(|action| request.options.switches(action)))
         .then(|| (request.clone(), value.clone()));
-        let ContextRequest { selection, command, options } = request;
+        let ContextRequest { selection, command, options, addition } = request;
         let action = selection.action(command);
         let ContextSelection {
             repository,
@@ -564,6 +625,13 @@ impl Desktop {
                         value.trim(),
                         options,
                     ),
+                    Target::Submodule(submodule) => {
+                        let Action::Submodule(submodule_action) = action else {
+                            unreachable!()
+                        };
+                        let paths: Vec<String> = submodule.into_iter().map(|submodule| submodule.path).collect();
+                        submodules::apply(&repository, &keys, submodule_action, &paths, addition.as_ref())
+                    }
                     Target::Revisions { .. } | Target::FileList => Err("Unsupported repository operation.".into()),
                     Target::Files { files, indices, .. } => {
                         let changes: Vec<_> = indices
@@ -634,6 +702,7 @@ impl Desktop {
                     }
                     Target::Branch { branch, .. } => platform::copy_text(owner, &branch.name),
                     Target::Revisions { ids } => platform::copy_text(owner, &ids.join("\r\n")),
+                    Target::Submodule(submodule) => platform::copy_text(owner, submodule.as_ref().map_or("", |submodule| &submodule.path)),
                     Target::FileList => Ok(()),
                     Target::Files { files, indices, .. } => {
                         if command == MergeTool {
@@ -741,6 +810,15 @@ impl Desktop {
                 settings.branch.autostash = form.checked(2);
                 request.options = settings.branch;
                 form.text(0).trim().to_owned()
+            }
+            ContextCommand::AddSubmodule => {
+                request.addition = Some(Addition {
+                    url: form.text(0).trim().to_owned(),
+                    path: form.text(1).trim().to_owned(),
+                    branch: form.text(2).trim().to_owned(),
+                    update: form.checked(3),
+                });
+                String::new()
             }
             _ => form.text(0).trim().to_owned(),
         };

@@ -348,6 +348,15 @@ unsafe extern "system" fn main_proc(
                             queue(window, Event::ToggleReferenceGroup { row: hit.iItem as usize, expand: None });
                         }
                     }
+                    NM_DBLCLK if id == REFS => {
+                        let hit = &*(data as *const NMITEMACTIVATE);
+                        let on_submodule = surface(window).is_some_and(|surface| {
+                            matches!(surface.borrow().reference_rows.get(hit.iItem.max(0) as usize), Some(ReferenceRow::Submodule { .. }))
+                        });
+                        if on_submodule {
+                            queue(window, Event::Context { control: REFS, point: None, shortcut: Some(ContextCommand::OpenSubmodule) });
+                        }
+                    }
                     NM_DBLCLK if id == REVISION_FILES => {
                         queue(window, Event::Command(FILE_OPEN));
                     }

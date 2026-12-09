@@ -21,6 +21,7 @@ struct FormDialog {
     owner: usize,
     form: Form,
     confirmed: bool,
+    suggestions: Vec<String>,
 }
 
 fn field_id(index: usize) -> i32 {
@@ -158,6 +159,23 @@ unsafe fn update_dependents(window: HWND, form: &Form, changed: usize) {
     }
 }
 
+unsafe fn suggest_values(window: HWND, state: &mut FormDialog, changed: usize) {
+    for (index, field) in state.form.fields.iter().enumerate() {
+        let Field::Text { suggested_from: Some((source, suggest)), .. } = field else {
+            continue;
+        };
+        if *source != changed {
+            continue;
+        }
+        let suggestion = suggest(&handle_text(GetDlgItem(window, field_id(changed))));
+        let current = handle_text(GetDlgItem(window, field_id(index)));
+        let previous = std::mem::replace(&mut state.suggestions[index], suggestion);
+        if current.is_empty() || current == previous {
+            SetDlgItemTextW(window, field_id(index), wide(&state.suggestions[index]).as_ptr());
+        }
+    }
+}
+
 unsafe fn read_fields(window: HWND, form: &mut Form) -> Result<(), (usize, &'static str)> {
     for (index, field) in form.fields.iter_mut().enumerate() {
         let id = field_id(index);
@@ -227,6 +245,9 @@ unsafe extern "system" fn form_proc(window: HWND, message: u32, parameter: WPARA
                 _ if id >= FIRST_FIELD_ID && matches!(notification, BN_CLICKED | CBN_SELCHANGE) => {
                     update_dependents(window, &state.form, (id - FIRST_FIELD_ID) as usize);
                 }
+                _ if id >= FIRST_FIELD_ID && notification == EN_CHANGE => {
+                    suggest_values(window, state, (id - FIRST_FIELD_ID) as usize);
+                }
                 _ => return 0,
             }
             1
@@ -237,7 +258,8 @@ unsafe extern "system" fn form_proc(window: HWND, message: u32, parameter: WPARA
 
 pub(super) fn ask(form: Form, owner: usize) -> Result<Option<PromptAnswer>, String> {
     let template = template(&form);
-    let mut state = FormDialog { owner, form, confirmed: false };
+    let suggestions = vec![String::new(); form.fields.len()];
+    let mut state = FormDialog { owner, form, confirmed: false, suggestions };
     let result = unsafe {
         DialogBoxIndirectParamW(
             GetModuleHandleW(null()),

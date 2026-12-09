@@ -15,7 +15,7 @@ fn layout_dpi(window: HWND) -> i32 {
     unsafe { GetDpiForWindow(window).max(96) as i32 * interface_points() / 9 }
 }
 
-const REFERENCE_GROUPS: [&str; 4] = ["Branches", "Remotes", "Tags", "Stashes"];
+const REFERENCE_GROUPS: [&str; 5] = ["Branches", "Remotes", "Tags", "Stashes", "Submodules"];
 const TOOLBAR_BUTTON_START: i32 = 141;
 const TOOLBAR_BUTTON_WIDTH: i32 = 52;
 const FILE_HEADER_HEIGHT: i32 = 62;
@@ -1190,8 +1190,8 @@ impl Window {
             }
         }
         let selected_reference = match &browser.scope {
-            HistoryScope::Reference(reference) => Some(reference.as_str()),
-            _ => None,
+            HistoryScope::Reference(reference) | HistoryScope::File(reference) => Some(reference.as_str()),
+            HistoryScope::All => None,
         };
         self.update_references(browser.log.as_ref(), git, selected_reference, &browser.reference_toggles);
         if layout_changed {
@@ -1427,6 +1427,7 @@ impl Window {
             && *toggles == self.reference_toggles
             && match (self.surface.borrow().reference_log.as_ref(), log) {
                 (Some(previous), Some(next)) => Arc::ptr_eq(&previous.references, &next.references)
+                    && Arc::ptr_eq(&previous.submodules, &next.submodules)
                     && previous.project_url == next.project_url,
                 (None, None) => true,
                 _ => false,
@@ -1452,11 +1453,10 @@ impl Window {
             let Surface { reference_rows: rows, reference_log, collapsed_reference_groups: collapsed, .. } = &mut *surface;
             rows.clear();
             if let Some(log) = reference_log.as_ref() {
-                let groups: &[&'static str] = if self.reference_git {
-                    &REFERENCE_GROUPS
-                }
-                else {
-                    &["Working copy"]
+                let groups: &[&'static str] = match (self.reference_git, log.submodules.is_empty()) {
+                    (true, true) => &REFERENCE_GROUPS[..4],
+                    (true, false) => &REFERENCE_GROUPS,
+                    (false, _) => &["Working copy"],
                 };
                 for group in groups {
                     rows.push(ReferenceRow::Group(group));
@@ -1470,17 +1470,18 @@ impl Window {
                         continue;
                     }
                     let references = &log.references;
-                    let mut members: Vec<usize> = (0..references.len())
+                    let member_count = if *group == "Submodules" { log.submodules.len() } else { references.len() };
+                    let mut members: Vec<usize> = (0..member_count)
                         .filter(|&index| {
-                            references[index].group == *group
-                                && (self.ref_filter.is_empty() || references[index].name.to_lowercase().contains(&self.ref_filter))
+                            (*group == "Submodules" || references[index].group == *group)
+                                && (self.ref_filter.is_empty() || log.tree_name(group, index).to_lowercase().contains(&self.ref_filter))
                         })
                         .collect();
                     if *group == "Stashes" {
                         members.iter().for_each(|&index| rows.push(ReferenceRow::Reference { index, depth: 0 }));
                         continue;
                     }
-                    members.sort_by(|&left, &right| reference_order(&references[left].name, &references[right].name));
+                    members.sort_by(|&left, &right| reference_order(log.tree_name(group, left), log.tree_name(group, right)));
                     let filtering = !self.ref_filter.is_empty();
                     let toggles = &self.reference_toggles;
                     let current_branch = references
@@ -1493,7 +1494,7 @@ impl Window {
                             .is_some_and(|rest| rest.starts_with('/'));
                         filtering || toggles.contains(&format!("{group}/{folder}")) != opened_by_default
                     };
-                    push_reference_tree(rows, references, &members, expanded);
+                    push_reference_tree(rows, log, group, &members, expanded);
                 }
             }
         }
@@ -1516,6 +1517,9 @@ impl Window {
                     ReferenceRow::Reference { index, .. } => log
                         .and_then(|log| log.references.get(*index))
                         .is_some_and(|reference| reference.target == target),
+                    ReferenceRow::Submodule { index, .. } => log
+                        .and_then(|log| log.submodules.get(*index))
+                        .is_some_and(|submodule| submodule.path == target),
                     _ => false,
                 })
             })
@@ -1547,13 +1551,12 @@ impl Window {
                     collapsed.push(group);
                 }
             }
-            Some(ReferenceRow::Folder { index, end, expanded, .. }) if self.ref_filter.is_empty() => {
+            Some(ReferenceRow::Folder { group, index, end, expanded, .. }) if self.ref_filter.is_empty() => {
                 if expand.is_some_and(|expand| expand == expanded) {
                     return None;
                 }
                 let surface = self.surface.borrow();
-                let reference = surface.reference_log.as_ref()?.references.get(index)?;
-                let key = format!("{}/{}", reference.group, reference.name.get(..end as usize)?);
+                let key = format!("{group}/{}", surface.reference_log.as_ref()?.tree_name(group, index).get(..end as usize)?);
                 if !self.reference_toggles.remove(&key) {
                     self.reference_toggles.insert(key.clone());
                 }
@@ -1596,13 +1599,14 @@ fn reference_order(left: &str, right: &str) -> std::cmp::Ordering {
 
 fn push_reference_tree(
     rows: &mut Vec<ReferenceRow>,
-    references: &[crate::vcs::history::Reference],
+    log: &crate::vcs::history::History,
+    group: &'static str,
     members: &[usize],
     expanded: impl Fn(&str) -> bool,
 ) {
     let mut open_folders: Vec<(&str, bool)> = Vec::new();
     for &index in members {
-        let name = references[index].name.as_str();
+        let name = log.tree_name(group, index);
         let segments: Vec<&str> = name.split('/').collect();
         let folders = &segments[..segments.len() - 1];
         let shared = open_folders
@@ -1616,13 +1620,14 @@ fn push_reference_tree(
             end += folder.len();
             let folder_expanded = expanded(&name[..end]);
             if open_folders.iter().all(|(_, open)| *open) {
-                rows.push(ReferenceRow::Folder { index, depth: depth as u8, end: end as u16, expanded: folder_expanded });
+                rows.push(ReferenceRow::Folder { group, index, depth: depth as u8, end: end as u16, expanded: folder_expanded });
             }
             open_folders.push((folder, folder_expanded));
             end += 1;
         }
         if open_folders.iter().all(|(_, open)| *open) {
-            rows.push(ReferenceRow::Reference { index, depth: folders.len() as u8 });
+            let depth = folders.len() as u8;
+            rows.push(if group == "Submodules" { ReferenceRow::Submodule { index, depth } } else { ReferenceRow::Reference { index, depth } });
         }
     }
 }

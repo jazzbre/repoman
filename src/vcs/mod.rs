@@ -1,6 +1,7 @@
 mod git;
 pub mod branches;
 pub mod history;
+pub mod submodules;
 mod process;
 pub use process::activity_report;
 mod svn;
@@ -271,6 +272,7 @@ pub enum Action {
     Resolve(Resolution),
     Sequence(SequenceStep),
     Branch(branches::BranchAction),
+    Submodule(submodules::SubmoduleAction),
     ApplyPatch,
 }
 
@@ -292,6 +294,7 @@ impl Action {
             Self::Sequence(SequenceStep::Skip) => "Skipping commit",
             Self::Sequence(SequenceStep::Abort) => "Aborting",
             Self::Branch(action) => action.progress(),
+            Self::Submodule(action) => action.progress(),
             Self::ApplyPatch => "Applying patch",
         }
     }

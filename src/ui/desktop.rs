@@ -7,6 +7,7 @@ use crate::settings::{Appearance, ColorScheme, FileListOptions, FileSort, FontCh
 use crate::vcs::branches::PullRequest;
 use crate::vcs::history::{HistoryScope, HISTORY_PAGE};
 use crate::vcs::branches::BranchAction;
+use crate::vcs::submodules::SubmoduleAction;
 use crate::vcs::ProviderKind;
 use crate::vcs::{SequenceKind, SequenceStep};
 use crate::vcs::{
@@ -1000,6 +1001,7 @@ impl Desktop {
     fn waiting_for_keys(&self, repository: &Repository, action: Action) -> bool {
         let network = (repository.kind.provider().features().toolbar_actions.contains(&action)
             && action != Action::Branch(BranchAction::Create))
+            || matches!(action, Action::Submodule(SubmoduleAction::Update | SubmoduleAction::Add))
             || (action == Action::Commit
                 && repository.kind.provider().features().commit_source == CommitSource::Selection);
         let pending = self.checking_keys.as_ref().or(match &self.dialog {
@@ -1445,10 +1447,24 @@ impl Desktop {
             LOCAL_PAGE => browser.page = Page::Local,
             HISTORY_PAGE_BUTTON | REFS => {
                 let reference = if id == REFS {
-                    let Some(reference) = self.window.reference_selection() else {
-                        return;
-                    };
-                    HistoryScope::Reference(reference)
+                    if let Some(submodule) = self.window.submodule_selection() {
+                        let short = |id: &str| id.get(..8).unwrap_or(id).to_owned();
+                        let checked_out = if submodule.checked_out.is_empty() { "nothing".to_owned() } else { short(&submodule.checked_out) };
+                        self.notice = format!(
+                            "{} · {} · recorded {} · checked out {}",
+                            submodule.path,
+                            if submodule.url.is_empty() { "no URL" } else { &submodule.url },
+                            short(&submodule.recorded),
+                            checked_out
+                        );
+                        HistoryScope::File(submodule.path)
+                    }
+                    else {
+                        let Some(reference) = self.window.reference_selection() else {
+                            return;
+                        };
+                        HistoryScope::Reference(reference)
+                    }
                 }
                 else {
                     HistoryScope::All
@@ -2637,7 +2653,7 @@ This runs: git config --global --add safe.directory {}",
                 )) && matches!(view.browser.scope, HistoryScope::Reference(_)) {
                     view.browser.scope = HistoryScope::All;
                 }
-                if matches!(action, Action::Commit | Action::Fetch | Action::Update | Action::Branch(_) | Action::Sequence(_)) {
+                if matches!(action, Action::Commit | Action::Fetch | Action::Update | Action::Branch(_) | Action::Submodule(_) | Action::Sequence(_)) {
                     view.browser.reload_history();
                 }
                 let refresh_browser = active.as_ref() == Some(&repository.root);

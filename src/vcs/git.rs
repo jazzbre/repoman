@@ -65,6 +65,7 @@ impl Provider for Git {
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
+            "--submodule=log",
         ]);
         if change.area == Area::Staged {
             command = command.args(&["--cached"]);

@@ -1,5 +1,6 @@
 use super::*;
 use crate::vcs::history::Reference;
+use crate::vcs::submodules::Submodule;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use windows_sys::Win32::System::DataExchange::*;
@@ -141,7 +142,7 @@ impl Window {
         }
     }
 
-    pub fn context_branch(&self, point: Option<(i32, i32)>) -> Option<(Reference, (i32, i32))> {
+    fn reference_context_row(&self, point: Option<(i32, i32)>) -> Option<(usize, (i32, i32))> {
         unsafe {
             let row = if let Some(point) = point {
                 let mut hit = LVHITTESTINFO {
@@ -154,21 +155,45 @@ impl Window {
                 self.send(REFS, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize)
             };
             let row = usize::try_from(row).ok()?;
-            let surface = self.surface.borrow();
-            let ReferenceRow::Reference { index, .. } = *surface.reference_rows.get(row)? else {
-                return None;
-            };
-            let branch = surface.reference_log.as_ref()?.references.get(index)?;
-            if branch.symbolic || !matches!(branch.group, "Branches" | "Remotes") {
-                return None;
-            }
             let anchor = point.unwrap_or_else(|| {
                 let mut bounds: RECT = zeroed();
                 self.send(REFS, LVM_GETITEMRECT, row, &mut bounds as *mut _ as isize);
                 self.row_anchor(REFS, bounds)
             });
-            Some((branch.clone(), anchor))
+            Some((row, anchor))
         }
+    }
+
+    pub fn context_submodule(&self, point: Option<(i32, i32)>) -> Option<(Option<Submodule>, (i32, i32))> {
+        let (row, anchor) = self.reference_context_row(point)?;
+        let surface = self.surface.borrow();
+        match *surface.reference_rows.get(row)? {
+            ReferenceRow::Submodule { index, .. } => Some((Some(surface.reference_log.as_ref()?.submodules.get(index)?.clone()), anchor)),
+            ReferenceRow::Group("Submodules") => Some((None, anchor)),
+            _ => None,
+        }
+    }
+
+    pub fn submodule_selection(&self) -> Option<Submodule> {
+        let row = *self.selected_rows(REFS).first()?;
+        let surface = self.surface.borrow();
+        let ReferenceRow::Submodule { index, .. } = *surface.reference_rows.get(row)? else {
+            return None;
+        };
+        surface.reference_log.as_ref()?.submodules.get(index).cloned()
+    }
+
+    pub fn context_branch(&self, point: Option<(i32, i32)>) -> Option<(Reference, (i32, i32))> {
+        let (row, anchor) = self.reference_context_row(point)?;
+        let surface = self.surface.borrow();
+        let ReferenceRow::Reference { index, .. } = *surface.reference_rows.get(row)? else {
+            return None;
+        };
+        let branch = surface.reference_log.as_ref()?.references.get(index)?;
+        if branch.symbolic || !matches!(branch.group, "Branches" | "Remotes") {
+            return None;
+        }
+        Some((branch.clone(), anchor))
     }
 }
 

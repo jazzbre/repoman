@@ -118,17 +118,18 @@ pub enum ContextCommand {
     // TakeOurs, TakeTheirs and TakeBoth are also the windows.rc ids of the floating conflict buttons.
     TakeOurs, TakeTheirs, TakeBoth, TakeBothTheirsFirst,
     SavePatch, CopyPatch, ApplyPatch, FastForward, CopyRevision,
+    UpdateSubmodule, OpenSubmodule, SyncSubmodule, CopySubmodulePath, AddSubmodule,
 }
 
 impl ContextCommand {
     pub fn menu_group(self) -> u8 {
         use ContextCommand::*;
         match self {
-            Open | Reveal | Switch | Track => 0,
-            History | Pull | Push | FastForward => 1,
-            Prepare | Unstage | Restore | Create | Merge | PrimaryLines => 2,
+            Open | Reveal | Switch | Track | OpenSubmodule => 0,
+            History | Pull | Push | FastForward | UpdateSubmodule | SyncSubmodule => 1,
+            Prepare | Unstage | Restore | Create | Merge | PrimaryLines | AddSubmodule => 2,
             Ignore | Rename | Delete | DiscardLines => 3,
-            CopyPath | CopyFullPath | CopyBranch | CopyRevision => 4,
+            CopyPath | CopyFullPath | CopyBranch | CopyRevision | CopySubmodulePath => 4,
             CopyLines | CopyLinesAsDiff | SelectAllLines => 5,
             UseMine | UseTheirs | MergeTool => 6,
             MarkResolved | KeepFile | DeleteFile => 7,
@@ -142,7 +143,8 @@ impl ContextCommand {
         [Open, Reveal, History, Prepare, Unstage, Ignore, Restore, CopyPath, CopyFullPath,
             Switch, Track, Create, Merge, Pull, Push, Rename, Delete, CopyBranch, PrimaryLines, DiscardLines,
             CopyLines, CopyLinesAsDiff, SelectAllLines, UseMine, UseTheirs, MarkResolved, KeepFile, DeleteFile, MergeTool,
-            TakeOurs, TakeTheirs, TakeBoth, TakeBothTheirsFirst, SavePatch, CopyPatch, ApplyPatch, FastForward, CopyRevision]
+            TakeOurs, TakeTheirs, TakeBoth, TakeBothTheirsFirst, SavePatch, CopyPatch, ApplyPatch, FastForward, CopyRevision,
+            UpdateSubmodule, OpenSubmodule, SyncSubmodule, CopySubmodulePath, AddSubmodule]
             .into_iter().find(|command| *command as i32 == id)
     }
 }
@@ -176,7 +178,7 @@ pub struct Form {
 }
 
 pub enum Field {
-    Text { label: &'static str, value: String, lines: u8, required: Option<&'static str> },
+    Text { label: &'static str, value: String, lines: u8, required: Option<&'static str>, suggested_from: Option<(usize, fn(&str) -> String)> },
     Check { label: &'static str, checked: bool, enabled_by: Option<usize> },
     Choice { label: &'static str, options: Vec<String>, selected: String, filtered_by: Option<usize>, required: Option<&'static str> },
     Value { label: &'static str, value: String },
