@@ -1,0 +1,114 @@
+from harness import *
+
+REMOTE, BRANCH, INTO, REBASE, AUTOSTASH = range(ID.FIRST_FIELD_ID, ID.FIRST_FIELD_ID + 5)
+origin = fixture / "origin.git"
+local = fixture / "local"
+other = fixture / "other"
+
+
+def pull(rebase):
+    wait(lambda: enable(ID.PULL) and count(ID.HISTORY_LIST) >= 1, "pull enabled and history loaded")
+    time.sleep(0.5)
+    box = open_dialog(ID.PULL, "Pull")
+    remotes, _ = combo_items(box, REMOTE)
+    branches, branch = combo_items(box, BRANCH)
+    assert remotes == ["origin"], remotes
+    assert branches[branch] == "origin/master", branches
+    assert text(child(box, INTO)) == "master", text(child(box, INTO))
+    set_checked(box, REBASE, rebase)
+    set_checked(box, AUTOSTASH, False)
+    answer(box)
+
+
+def select_first():
+    settled()
+    time.sleep(0.5)
+    select(0)
+
+
+def banner():
+    return label(ID.SEQUENCE_LABEL) if visible(ID.SEQUENCE_LABEL) else None
+
+
+def diverge(content_local, content_remote):
+    git_commit(other, "remote change", {"conflict.txt": content_remote})
+    g("push", "-q", "origin", "master", cwd=other)
+    git_commit(local, "local change", {"conflict.txt": content_local})
+    command(ID.REFRESH)
+
+
+def conflict_text():
+    return (local / "conflict.txt").read_bytes().replace(b"\r", b"")
+
+
+def merge_conflict_resolved_with_theirs():
+    diverge("one\nlocal two\nthree\n", "one\nremote two\nthree\n")
+    pull(rebase=False)
+    wait(lambda: (banner() or "").startswith("1 conflict"), "merge banner")
+    assert not enable(ID.CONTINUE_SEQUENCE) and not visible(ID.SKIP_SEQUENCE)
+    select_first()
+    wait(lambda: "<<<<<<< HEAD" in diff_text() and visible(ID.DIFF), "conflict view")
+    wait(lambda: not visible(ID.SPLIT_NEW), "unified diff forced")
+    shot(main, "conflict-merge.png", [ID.SEQUENCE_LABEL, ID.CHANGES, ID.DIFF])
+    click(diff_menu_at_line(line_of("local two")), MENU.TakeTheirs)
+    wait(lambda: conflict_text() == b"one\nremote two\nthree\n", "took theirs")
+    wait(lambda: "<<<<<<<" not in diff_text(), "diff refreshed")
+    select_first()
+    click(menu_at(ID.CHANGES), MENU.MarkResolved)
+    wait(lambda: (banner() or "").startswith("Ready to continue") and enable(ID.CONTINUE_SEQUENCE), "ready to continue")
+    shot(main, "conflict-ready.png", [ID.SEQUENCE_LABEL, ID.CHANGES, ID.DIFF])
+    press(ID.CONTINUE_SEQUENCE)
+    wait(lambda: banner() is None, "merge finished")
+    assert g("log", "-1", "--format=%P", cwd=local).count(" ") == 1, "merge commit"
+
+
+def rebase_conflict_resolved_with_mine():
+    g("push", "-q", "origin", "master", cwd=local)
+    g("pull", "-q", "--no-edit", "--no-rebase", "origin", "master", cwd=other)
+    diverge("one\nmine again\nthree\n", "one\ntheirs again\nthree\n")
+    pull(rebase=True)
+    wait(lambda: "Rebasing master" in (banner() or "") and visible(ID.SKIP_SEQUENCE), "rebase banner")
+    shot(main, "conflict-rebase.png", [ID.SEQUENCE_LABEL, ID.CHANGES, ID.DIFF])
+    select_first()
+    wait(lambda: "<<<<<<<" in diff_text(), "rebase conflict view")
+    click(menu_at(ID.CHANGES), MENU.UseMine)
+    confirm("Resolve using mine", IDOK)
+    wait(lambda: enable(ID.CONTINUE_SEQUENCE), "mine resolved")
+    assert conflict_text() == b"one\nmine again\nthree\n", "use mine during a rebase keeps the local commit's version"
+    press(ID.CONTINUE_SEQUENCE)
+    wait(lambda: banner() is None, "rebase finished")
+    assert g("log", "-1", "--format=%s", cwd=local) == "local change"
+
+
+def abort_restores_the_branch():
+    g("push", "-q", "-f", "origin", "master", cwd=local)
+    g("fetch", "-q", "origin", cwd=other)
+    g("reset", "-q", "--hard", "origin/master", cwd=other)
+    diverge("one\nabort mine\nthree\n", "one\nabort theirs\nthree\n")
+    before = g("rev-parse", "HEAD", cwd=local)
+    pull(rebase=False)
+    wait(lambda: (banner() or "").startswith("1 conflict"), "second merge banner")
+    press(ID.ABORT_SEQUENCE)
+    confirm("RepoMan", IDYES)
+    wait(lambda: banner() is None, "aborted")
+    assert g("rev-parse", "HEAD", cwd=local) == before and g("status", "--porcelain", cwd=local) == ""
+
+
+def body():
+    run("git", "init", "-q", "--bare", "-b", "master", str(origin))
+    seed = git_repository(fixture / "seed", {"conflict.txt": "one\ntwo\nthree\n"}, "base", branch="master")
+    g("push", "-q", str(origin), "HEAD:master", cwd=seed)
+    for clone in (local, other):
+        run("git", "clone", "-q", str(origin), str(clone))
+        g("config", "user.name", "T", cwd=clone)
+        g("config", "user.email", "t@t", cwd=clone)
+    library.write_text(json.dumps({"workspaces": [{"name": "W", "repositories": [{"kind": "Git", "root": str(local)}]}]}), encoding="utf8")
+    session.write_text(json.dumps({"active_workspace": "W", "active_repositories": {"W": str(local)}}), encoding="utf8")
+    start_at(local)
+    unified_diff()
+    merge_conflict_resolved_with_theirs()
+    rebase_conflict_resolved_with_mine()
+    abort_restores_the_branch()
+
+
+test(body)
