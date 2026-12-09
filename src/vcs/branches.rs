@@ -329,18 +329,26 @@ pub fn apply(
     if !(options.autostash && options.switches(action)) {
         return command.output().map(summarize);
     }
+    with_stash(&git, "RepoMan: switching branches", || command.output().map(summarize))
+}
+
+pub(super) fn with_stash(
+    git: &impl Fn() -> Client,
+    stash_message: &str,
+    operation: impl FnOnce() -> Outcome<String>,
+) -> Outcome<String> {
     let stash_top = || git().args(&["rev-parse", "-q", "--verify", "refs/stash"]).output().ok();
     let previous_stash = stash_top();
-    git().args(&["stash", "push", "--include-untracked", "-m", "RepoMan: switching branches"]).output()?;
+    git().args(&["stash", "push", "--include-untracked", "-m", stash_message]).output()?;
     let stashed = stash_top() != previous_stash;
-    let switched = command.output().map(summarize);
+    let finished = operation();
     if !stashed {
-        return switched;
+        return finished;
     }
     let reapplied = git().args(&["stash", "pop"]).output();
-    match (switched, reapplied) {
+    match (finished, reapplied) {
         (Ok(summary), Ok(_)) => Ok(summary),
-        (Ok(_), Err(_)) => Err("Switched branches, but your local changes conflict with this branch. Resolve the conflicts. Your changes are also kept in the stash.".into()),
+        (Ok(_), Err(_)) => Err("Done, but your local changes conflict with the new checkout. Resolve the conflicts. Your changes are also kept in the stash.".into()),
         (Err(error), Ok(_)) => Err(error),
         (Err(error), Err(_)) => Err(format!("{error} Your local changes are kept in the stash.")),
     }

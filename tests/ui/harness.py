@@ -926,7 +926,7 @@ def remove_fixture():
         try:
             shutil.rmtree(fixture, onerror=lambda function, path, error: (os.chmod(path, stat.S_IWRITE), function(path)))
             return
-        except PermissionError:
+        except OSError:
             time.sleep(0.25)
 
 

@@ -1,11 +1,18 @@
 use super::*;
 use crate::vcs::branches::{self, BranchAction, BranchOptions, MergeKind, MERGE_KINDS};
 use crate::vcs::history::Reference;
+use crate::vcs::revisions::{self, Replay, ResetMode, RevisionAction, RevisionRequest, MAINLINE_PARENTS, RESET_MODES};
 use crate::vcs::submodules::{self, Addition, Submodule, SubmoduleAction, SubmoduleState};
 use crate::vcs::{can_save_as_patch, Change, PatchSource, Resolution};
 
 const MERGE_OPTION_FIELD: usize = 2;
 const MERGE_PREVIEW_FIELD: usize = 3;
+const RESET_MODE_FIELD: usize = 2;
+const CHECKOUT_AUTOSTASH_FIELD: usize = 2;
+const REPLAY_NO_COMMIT_FIELD: usize = 1;
+const REPLAY_PARENT_FIELD: usize = 2;
+const COPY_DESTINATION_FIELD: usize = 1;
+const COPY_MESSAGE_FIELD: usize = 2;
 
 #[derive(Clone)]
 enum Target {
@@ -20,6 +27,9 @@ enum Target {
     },
     Revisions {
         ids: Vec<String>,
+        summary: String,
+        has_merge: bool,
+        branch: Option<String>,
     },
     Submodule(Option<Submodule>),
     FileList,
@@ -38,6 +48,7 @@ pub(super) struct ContextRequest {
     command: ContextCommand,
     options: BranchOptions,
     addition: Option<Addition>,
+    revision: Option<RevisionRequest>,
 }
 
 impl ContextCommand {
@@ -52,6 +63,17 @@ impl ContextCommand {
             Self::Rename => BranchAction::Rename,
             Self::Delete => BranchAction::Delete,
             Self::FastForward => BranchAction::FastForward,
+            _ => return None,
+        })
+    }
+
+    fn revision_action(self) -> Option<RevisionAction> {
+        Some(match self {
+            Self::ResetToHere => RevisionAction::Reset,
+            Self::CheckoutRevision => RevisionAction::Checkout,
+            Self::CherryPick => RevisionAction::CherryPick,
+            Self::RevertRevision => RevisionAction::Revert,
+            Self::BranchFromRevision => RevisionAction::Copy,
             _ => return None,
         })
     }
@@ -72,6 +94,9 @@ impl ContextSelection {
         use ContextCommand::*;
         if let Some(action) = command.branch_action() {
             return Some(Action::Branch(action));
+        }
+        if let Some(action) = command.revision_action() {
+            return Some(Action::Revision(action));
         }
         if command == ApplyPatch {
             return Some(Action::ApplyPatch);
@@ -155,7 +180,25 @@ impl ContextSelection {
                     }
                 }
             }
-            Target::Revisions { ids } => {
+            Target::Revisions { ids, branch, .. } => {
+                let single = ids.len() == 1;
+                let count = ids.len();
+                if self.repository.kind == ProviderKind::Git {
+                    if single {
+                        add(CheckoutRevision, "Checkout Commit…".into());
+                        add(ResetToHere, format!("Reset '{}' to Here…", branch.as_deref().unwrap_or("HEAD")));
+                    }
+                    add(CherryPick, if single { "Cherry-pick Commit…".into() } else { format!("Cherry-pick {count} Commits…") });
+                    add(RevertRevision, if single { "Revert Commit…".into() } else { format!("Revert {count} Commits…") });
+                }
+                else {
+                    if single {
+                        add(BranchFromRevision, "Create Branch/Tag from Revision…".into());
+                        add(CheckoutRevision, "Update Working Copy to Revision…".into());
+                        add(ResetToHere, "Revert to This Revision…".into());
+                    }
+                    add(RevertRevision, if single { "Revert Changes from This Revision…".into() } else { format!("Revert Changes from {count} Revisions…") });
+                }
                 let (one, many, items) = if self.repository.kind == ProviderKind::Git {
                     ("Copy SHA", "SHAs", "Commits")
                 }
@@ -352,17 +395,25 @@ impl Desktop {
             };
             self.selection_changed(HISTORY_LIST);
             let view = &self.views[&repository.root];
-            let ids: Vec<String> = view
-                .browser
-                .selected_revisions
-                .iter()
-                .filter_map(|&row| log.revisions.get(row))
-                .map(|revision| revision.id.clone())
-                .collect();
-            if ids.is_empty() {
+            let mut rows = view.browser.selected_revisions.clone();
+            rows.sort_unstable();
+            let selected: Vec<_> = rows.iter().filter_map(|&row| log.revisions.get(row)).collect();
+            let Some(first) = selected.first() else {
                 return;
+            };
+            let summary = if selected.len() == 1 {
+                format!("{}  {}", revisions::short(&first.id), first.subject)
             }
-            (Target::Revisions { ids }, point)
+            else {
+                format!("{} revisions", selected.len())
+            };
+            let target = Target::Revisions {
+                ids: selected.iter().map(|revision| revision.id.clone()).collect(),
+                summary,
+                has_merge: selected.iter().any(|revision| revision.parents.len() > 1),
+                branch: log.current_branch().map(|branch| branch.name.clone()),
+            };
+            (target, point)
         }
         else {
             let Some(files) = view
@@ -578,7 +629,9 @@ impl Desktop {
             _ => None,
         };
         let options = BranchOptions { checkout: true, autostash: false, merge: self.settings.branch.merge };
-        let request = ContextRequest { selection, command, options, addition: None };
+        let revision = command.revision_action().map(|action| default_revision_request(action, self.settings.branch.autostash));
+        let prompt = prompt.or_else(|| revision_prompt(&selection, command, self.settings.branch.autostash));
+        let request = ContextRequest { selection, command, options, addition: None, revision };
         if command == Merge {
             self.check_merge(request);
             return;
@@ -596,7 +649,7 @@ impl Desktop {
         let stash_retry = (!request.options.autostash
             && request.command.branch_action().is_some_and(|action| request.options.switches(action)))
         .then(|| (request.clone(), value.clone()));
-        let ContextRequest { selection, command, options, addition } = request;
+        let ContextRequest { selection, command, options, addition, revision } = request;
         let action = selection.action(command);
         let ContextSelection {
             repository,
@@ -632,7 +685,11 @@ impl Desktop {
                         let paths: Vec<String> = submodule.into_iter().map(|submodule| submodule.path).collect();
                         submodules::apply(&repository, &keys, submodule_action, &paths, addition.as_ref())
                     }
-                    Target::Revisions { .. } | Target::FileList => Err("Unsupported repository operation.".into()),
+                    Target::Revisions { ids, .. } => match &revision {
+                        Some(request) => revisions::apply(&repository, &keys, &ids, request),
+                        None => Err("Unsupported repository operation.".into()),
+                    },
+                    Target::FileList => Err("Unsupported repository operation.".into()),
                     Target::Files { files, indices, .. } => {
                         let changes: Vec<_> = indices
                             .iter()
@@ -688,7 +745,7 @@ impl Desktop {
                             _ => Vec::new(),
                         };
                         let source = match &target {
-                            Target::Revisions { ids } => PatchSource::Revisions(ids),
+                            Target::Revisions { ids, .. } => PatchSource::Revisions(ids),
                             _ => PatchSource::Changes(&changes),
                         };
                         repository.kind.provider().create_patch(&repository, &keys, source).and_then(|patch| {
@@ -701,7 +758,7 @@ impl Desktop {
                         })
                     }
                     Target::Branch { branch, .. } => platform::copy_text(owner, &branch.name),
-                    Target::Revisions { ids } => platform::copy_text(owner, &ids.join("\r\n")),
+                    Target::Revisions { ids, .. } => platform::copy_text(owner, &ids.join("\r\n")),
                     Target::Submodule(submodule) => platform::copy_text(owner, submodule.as_ref().map_or("", |submodule| &submodule.path)),
                     Target::FileList => Ok(()),
                     Target::Files { files, indices, .. } => {
@@ -751,8 +808,8 @@ impl ContextSelection {
     fn patch_name(&self) -> String {
         let repository = self.repository.name();
         let subject = match &self.target {
-            Target::Revisions { ids } if ids.len() == 1 => ids[0].chars().take(10).collect(),
-            Target::Revisions { ids } => format!(
+            Target::Revisions { ids, .. } if ids.len() == 1 => ids[0].chars().take(10).collect(),
+            Target::Revisions { ids, .. } => format!(
                 "{}..{}",
                 ids[ids.len() - 1].chars().take(10).collect::<String>(),
                 ids[0].chars().take(10).collect::<String>()
@@ -817,6 +874,38 @@ impl Desktop {
                     path: form.text(1).trim().to_owned(),
                     branch: form.text(2).trim().to_owned(),
                     update: form.checked(3),
+                });
+                String::new()
+            }
+            ContextCommand::ResetToHere => {
+                let selected = form.text(RESET_MODE_FIELD);
+                let mode = RESET_MODES.iter().find(|(_, label, _)| *label == selected).map_or(ResetMode::Mixed, |(mode, ..)| *mode);
+                request.revision = Some(RevisionRequest::Reset(mode));
+                String::new()
+            }
+            ContextCommand::CheckoutRevision => {
+                settings.branch.autostash = form.checked(CHECKOUT_AUTOSTASH_FIELD);
+                request.revision = Some(RevisionRequest::Checkout { autostash: settings.branch.autostash });
+                String::new()
+            }
+            ContextCommand::CherryPick | ContextCommand::RevertRevision => {
+                let mainline = (form.fields.len() > REPLAY_PARENT_FIELD).then(|| {
+                    let selected = form.text(REPLAY_PARENT_FIELD);
+                    MAINLINE_PARENTS.iter().position(|label| *label == selected).map_or(1, |index| index as u8 + 1)
+                });
+                let replay = Replay { no_commit: form.checked(REPLAY_NO_COMMIT_FIELD), mainline };
+                request.revision = Some(if request.command == ContextCommand::CherryPick {
+                    RevisionRequest::CherryPick(replay)
+                }
+                else {
+                    RevisionRequest::Revert(replay)
+                });
+                String::new()
+            }
+            ContextCommand::BranchFromRevision => {
+                request.revision = Some(RevisionRequest::Copy {
+                    destination: form.text(COPY_DESTINATION_FIELD).trim().to_owned(),
+                    message: form.text(COPY_MESSAGE_FIELD).trim().to_owned(),
                 });
                 String::new()
             }
@@ -902,4 +991,108 @@ impl Desktop {
         );
         self.prompt(DialogTarget::StashAndRetry(request, value), Prompt::Confirm(question));
     }
+}
+
+fn default_revision_request(action: RevisionAction, autostash: bool) -> RevisionRequest {
+    match action {
+        RevisionAction::Reset => RevisionRequest::Reset(ResetMode::Mixed),
+        RevisionAction::Checkout => RevisionRequest::Checkout { autostash },
+        RevisionAction::CherryPick => RevisionRequest::CherryPick(Replay::default()),
+        RevisionAction::Revert => RevisionRequest::Revert(Replay::default()),
+        RevisionAction::Copy => RevisionRequest::Copy { destination: String::new(), message: String::new() },
+    }
+}
+
+fn revision_prompt(selection: &ContextSelection, command: ContextCommand, autostash: bool) -> Option<Prompt> {
+    let Target::Revisions { ids, summary, has_merge, branch } = &selection.target else {
+        return None;
+    };
+    let repository = selection.repository.name();
+    let revision = Field::Value { label: if ids.len() == 1 { "Revision:" } else { "Revisions:" }, value: summary.clone() };
+    if selection.repository.kind == ProviderKind::Svn {
+        let first = &ids[0];
+        return Some(match command {
+            ContextCommand::BranchFromRevision => Prompt::Form(Form {
+                title: "Create branch or tag".into(),
+                intro: format!("Copy r{first} of {repository} to a new branch or tag in the repository"),
+                confirm: "Create",
+                fields: vec![
+                    revision,
+                    Field::Text { label: "&To URL:", value: "^/branches/".into(), lines: 1, required: Some("Enter the URL of the new branch or tag."), suggested_from: None },
+                    Field::Text { label: "&Message:", value: format!("Create branch from r{first}"), lines: 3, required: Some("Enter a log message."), suggested_from: None },
+                ],
+            }),
+            ContextCommand::CheckoutRevision => Prompt::Confirm(format!("Update the working copy of {repository} to r{first}?")),
+            ContextCommand::ResetToHere => Prompt::Confirm(format!(
+                "Revert the working copy of {repository} to r{first}?\n\nThe changes stay local until you commit them."
+            )),
+            ContextCommand::RevertRevision => Prompt::Confirm(format!(
+                "Revert the changes from {summary} in {repository}?\n\nThe changes stay local until you commit them."
+            )),
+            _ => return None,
+        });
+    }
+    let branch_name = branch.as_deref().unwrap_or("HEAD");
+    let parent_choice = || Field::Choice {
+        label: "&Parent:",
+        options: MAINLINE_PARENTS.iter().map(|label| (*label).to_owned()).collect(),
+        selected: MAINLINE_PARENTS[0].to_owned(),
+        filtered_by: None,
+        required: None,
+    };
+    Some(Prompt::Form(match command {
+        ContextCommand::ResetToHere => Form {
+            title: "Reset".into(),
+            intro: format!("Move {branch_name} in {repository} to another commit"),
+            confirm: "Reset",
+            fields: vec![
+                Field::Value { label: "Branch:", value: branch_name.to_owned() },
+                Field::Value { label: "To:", value: summary.clone() },
+                Field::Choice {
+                    label: "&Mode:",
+                    options: RESET_MODES.iter().map(|(_, label, _)| (*label).to_owned()).collect(),
+                    selected: RESET_MODES[1].1.to_owned(),
+                    filtered_by: None,
+                    required: None,
+                },
+                Field::Note("Hard discards every uncommitted change in the working copy.".into()),
+            ],
+        },
+        ContextCommand::CheckoutRevision => Form {
+            title: "Checkout commit".into(),
+            intro: format!("Check out a commit in {repository} without a branch"),
+            confirm: "Checkout",
+            fields: vec![
+                revision,
+                Field::Note("You will be on a detached HEAD. Create a branch to keep any commits you make there.".into()),
+                Field::Check { label: "&Stash and reapply local changes", checked: autostash, enabled_by: None },
+            ],
+        },
+        ContextCommand::CherryPick | ContextCommand::RevertRevision => {
+            let cherry_pick = command == ContextCommand::CherryPick;
+            let mut fields = vec![
+                revision,
+                Field::Check {
+                    label: if cherry_pick { "&Apply the changes without committing" } else { "&Revert the changes without committing" },
+                    checked: false,
+                    enabled_by: None,
+                },
+            ];
+            if *has_merge {
+                fields.push(parent_choice());
+            }
+            Form {
+                title: if cherry_pick { "Cherry-pick".into() } else { "Revert".into() },
+                intro: if cherry_pick {
+                    format!("Apply the changes from these commits onto {branch_name}")
+                }
+                else {
+                    format!("Create commits on {branch_name} that undo these commits")
+                },
+                confirm: if cherry_pick { "Cherry-pick" } else { "Revert" },
+                fields,
+            }
+        }
+        _ => return None,
+    }))
 }

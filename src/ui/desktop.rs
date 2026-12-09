@@ -1002,6 +1002,7 @@ impl Desktop {
         let network = (repository.kind.provider().features().toolbar_actions.contains(&action)
             && action != Action::Branch(BranchAction::Create))
             || matches!(action, Action::Submodule(SubmoduleAction::Update | SubmoduleAction::Add))
+            || (matches!(action, Action::Revision(_)) && repository.kind == ProviderKind::Svn)
             || (action == Action::Commit
                 && repository.kind.provider().features().commit_source == CommitSource::Selection);
         let pending = self.checking_keys.as_ref().or(match &self.dialog {
@@ -2653,7 +2654,7 @@ This runs: git config --global --add safe.directory {}",
                 )) && matches!(view.browser.scope, HistoryScope::Reference(_)) {
                     view.browser.scope = HistoryScope::All;
                 }
-                if matches!(action, Action::Commit | Action::Fetch | Action::Update | Action::Branch(_) | Action::Submodule(_) | Action::Sequence(_)) {
+                if matches!(action, Action::Commit | Action::Fetch | Action::Update | Action::Branch(_) | Action::Submodule(_) | Action::Sequence(_) | Action::Revision(_)) {
                     view.browser.reload_history();
                 }
                 let refresh_browser = active.as_ref() == Some(&repository.root);

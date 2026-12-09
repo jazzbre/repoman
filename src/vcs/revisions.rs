@@ -1,0 +1,140 @@
+use super::process::Client;
+use super::{Outcome, ProviderKind, Repository};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RevisionAction {
+    Reset,
+    Checkout,
+    CherryPick,
+    Revert,
+    Copy,
+}
+
+impl RevisionAction {
+    pub fn progress(self) -> &'static str {
+        match self {
+            Self::Reset => "Resetting",
+            Self::Checkout => "Checking out revision",
+            Self::CherryPick => "Cherry-picking",
+            Self::Revert => "Reverting commits",
+            Self::Copy => "Creating branch or tag",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetMode {
+    Soft,
+    Mixed,
+    Hard,
+}
+
+pub const RESET_MODES: [(ResetMode, &str, &str); 3] = [
+    (ResetMode::Soft, "Soft: keep all changes staged", "--soft"),
+    (ResetMode::Mixed, "Mixed: keep changes in the working copy", "--mixed"),
+    (ResetMode::Hard, "Hard: discard all changes", "--hard"),
+];
+
+pub const MAINLINE_PARENTS: [&str; 2] = ["1: the branch merged into", "2: the merged branch"];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Replay {
+    pub no_commit: bool,
+    pub mainline: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RevisionRequest {
+    Reset(ResetMode),
+    Checkout { autostash: bool },
+    CherryPick(Replay),
+    Revert(Replay),
+    Copy { destination: String, message: String },
+}
+
+pub fn short(id: &str) -> &str {
+    &id[..id.len().min(8)]
+}
+
+pub fn apply(repository: &Repository, keys: &[PathBuf], newest_first: &[String], request: &RevisionRequest) -> Outcome<String> {
+    let first = newest_first.first().ok_or("Select a revision first.")?;
+    if repository.kind == ProviderKind::Svn {
+        return apply_svn(repository, keys, newest_first, request);
+    }
+    let git = || Client::new(ProviderKind::Git, &repository.root, keys);
+    match request {
+        RevisionRequest::Reset(mode) => {
+            let (.., argument) = RESET_MODES.iter().find(|(candidate, ..)| candidate == mode).ok_or("Choose a reset mode.")?;
+            git().args(&["reset", argument, first, "--"]).output()?;
+            Ok(format!("Reset to {}.", short(first)))
+        }
+        RevisionRequest::Checkout { autostash } => {
+            let checkout = || git().args(&["switch", "--detach", first]).output().map(|_| format!("Checked out {} on a detached HEAD.", short(first)));
+            if *autostash {
+                super::branches::with_stash(&git, "RepoMan: checking out a commit", checkout)
+            }
+            else {
+                checkout()
+            }
+        }
+        RevisionRequest::CherryPick(replay) | RevisionRequest::Revert(replay) => {
+            let reverting = matches!(request, RevisionRequest::Revert(_));
+            let mut arguments = vec![if reverting { "revert" } else { "cherry-pick" }];
+            if reverting {
+                arguments.push("--no-edit");
+            }
+            if replay.no_commit {
+                arguments.push("--no-commit");
+            }
+            let mainline = replay.mainline.map(|parent| parent.to_string());
+            if let Some(parent) = &mainline {
+                arguments.extend(["-m", parent]);
+            }
+            let ordered: Vec<&str> = if reverting {
+                newest_first.iter().map(String::as_str).collect()
+            }
+            else {
+                newest_first.iter().rev().map(String::as_str).collect()
+            };
+            arguments.extend(ordered);
+            let count = newest_first.len();
+            let noun = if count == 1 { format!("commit {}", short(first)) } else { format!("{count} commits") };
+            match (git().args(&arguments).output(), super::git::sequence_in_progress(&repository.root)) {
+                (Err(_), Some(state)) => Ok(format!("{} stopped on conflicts. Resolve them, then continue.", state.description)),
+                (Err(error), None) => Err(error),
+                (Ok(_), _) if replay.no_commit => Ok(format!("Applied {noun} without committing. Review and commit the changes.")),
+                (Ok(_), _) if reverting => Ok(format!("Reverted {noun}.")),
+                (Ok(_), _) => Ok(format!("Cherry-picked {noun}.")),
+            }
+        }
+        RevisionRequest::Copy { .. } => Err("Create branches from commits with New Branch.".into()),
+    }
+}
+
+fn apply_svn(repository: &Repository, keys: &[PathBuf], newest_first: &[String], request: &RevisionRequest) -> Outcome<String> {
+    let svn = || Client::new(ProviderKind::Svn, &repository.root, keys);
+    let first = &newest_first[0];
+    match request {
+        RevisionRequest::Checkout { .. } => {
+            svn().args(&["update", "--non-interactive", "-r", first, "."]).output()?;
+            Ok(format!("Updated the working copy to r{first}."))
+        }
+        RevisionRequest::Reset(_) => {
+            svn().args(&["merge", "--non-interactive", "-r", &format!("HEAD:{first}"), "."]).output()?;
+            Ok(format!("Reverted the working copy to r{first}. Commit the changes to keep them."))
+        }
+        RevisionRequest::Revert(_) => {
+            let changes = newest_first.iter().map(|id| format!("-{id}")).collect::<Vec<_>>().join(",");
+            svn().args(&["merge", "--non-interactive", "-c", &changes, "."]).output()?;
+            Ok(format!("Reverted the changes from {} revision(s). Commit them to keep them.", newest_first.len()))
+        }
+        RevisionRequest::Copy { destination, message } => {
+            let url = svn().args(&["info", "--show-item", "url", "."]).output()?;
+            let source = format!("{}@{first}", String::from_utf8_lossy(&url).trim());
+            svn().args(&["copy", "--non-interactive", "--parents", "-m", message, &source, destination]).output()?;
+            Ok(format!("Copied r{first} to {destination}."))
+        }
+        RevisionRequest::CherryPick(_) => Err("Cherry-pick needs Git.".into()),
+    }
+}

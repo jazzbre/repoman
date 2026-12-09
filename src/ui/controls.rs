@@ -119,16 +119,18 @@ pub enum ContextCommand {
     TakeOurs, TakeTheirs, TakeBoth, TakeBothTheirsFirst,
     SavePatch, CopyPatch, ApplyPatch, FastForward, CopyRevision,
     UpdateSubmodule, OpenSubmodule, SyncSubmodule, CopySubmodulePath, AddSubmodule,
+    CheckoutRevision, ResetToHere, CherryPick, RevertRevision, BranchFromRevision,
 }
 
 impl ContextCommand {
     pub fn menu_group(self) -> u8 {
         use ContextCommand::*;
         match self {
-            Open | Reveal | Switch | Track | OpenSubmodule => 0,
+            Open | Reveal | Switch | Track | OpenSubmodule | CheckoutRevision => 0,
             History | Pull | Push | FastForward | UpdateSubmodule | SyncSubmodule => 1,
-            Prepare | Unstage | Restore | Create | Merge | PrimaryLines | AddSubmodule => 2,
-            Ignore | Rename | Delete | DiscardLines => 3,
+            Prepare | Unstage | Restore | Create | Merge | PrimaryLines | AddSubmodule | BranchFromRevision => 2,
+            CherryPick | RevertRevision => 10,
+            Ignore | Rename | Delete | DiscardLines | ResetToHere => 3,
             CopyPath | CopyFullPath | CopyBranch | CopyRevision | CopySubmodulePath => 4,
             CopyLines | CopyLinesAsDiff | SelectAllLines => 5,
             UseMine | UseTheirs | MergeTool => 6,
@@ -144,7 +146,8 @@ impl ContextCommand {
             Switch, Track, Create, Merge, Pull, Push, Rename, Delete, CopyBranch, PrimaryLines, DiscardLines,
             CopyLines, CopyLinesAsDiff, SelectAllLines, UseMine, UseTheirs, MarkResolved, KeepFile, DeleteFile, MergeTool,
             TakeOurs, TakeTheirs, TakeBoth, TakeBothTheirsFirst, SavePatch, CopyPatch, ApplyPatch, FastForward, CopyRevision,
-            UpdateSubmodule, OpenSubmodule, SyncSubmodule, CopySubmodulePath, AddSubmodule]
+            UpdateSubmodule, OpenSubmodule, SyncSubmodule, CopySubmodulePath, AddSubmodule,
+            CheckoutRevision, ResetToHere, CherryPick, RevertRevision, BranchFromRevision]
             .into_iter().find(|command| *command as i32 == id)
     }
 }
