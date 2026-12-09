@@ -16,6 +16,12 @@ pub struct Upstream {
     pub behind: u32,
 }
 
+impl Upstream {
+    fn location(&self) -> (&str, &str, &str, &str) {
+        (&self.name, &self.remote, &self.destination, &self.reference)
+    }
+}
+
 fn track_count(track: &str, direction: &str) -> u32 {
     track
         .split(", ")
@@ -244,7 +250,8 @@ pub fn apply(
     let current = current.starts_with("refs/heads/").then_some(current);
     if !action.available(&selected, current)
         || expected_current != current
-        || (action == BranchAction::Push && selected.upstream != branch.upstream)
+        || (action == BranchAction::Push
+            && selected.upstream.as_ref().map(Upstream::location) != branch.upstream.as_ref().map(Upstream::location))
     {
         return Err("The branch or its upstream has changed. Refresh and try again.".into());
     }
