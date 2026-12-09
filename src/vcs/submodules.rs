@@ -143,7 +143,7 @@ pub fn list(repository: &Repository, keys: &[PathBuf]) -> Outcome<Vec<Submodule>
         submodules.push(Submodule { path: path.to_owned(), url, recorded: object.to_owned(), checked_out, state });
     }
     let changed = git()
-        .args(&["status", "--porcelain=v2", "--untracked-files=no", "--ignore-submodules=none", "--"])
+        .args(&["--no-optional-locks", "status", "--porcelain=v2", "--untracked-files=no", "--ignore-submodules=none", "--"])
         .args(&paths)
         .output()
         .unwrap_or_default();
@@ -202,4 +202,66 @@ pub fn apply(
             Ok(format!("Added submodule {}. Commit .gitmodules and the new path to record it.", addition.path.trim()))
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InsideChanges {
+    pub path: String,
+    pub modified: usize,
+    pub untracked: usize,
+}
+
+pub fn among(repository: &Repository, keys: &[PathBuf], paths: &[&str]) -> Outcome<Vec<String>> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let staged = Client::new(ProviderKind::Git, &repository.root, keys)
+        .args(&["ls-files", "--stage", "-z", "--"])
+        .args(paths)
+        .output()?;
+    Ok(String::from_utf8_lossy(&staged)
+        .split('\0')
+        .filter_map(|entry| entry.strip_prefix("160000 ")?.split_once('\t').map(|(_, path)| path.to_owned()))
+        .collect())
+}
+
+pub fn changes_inside(repository: &Repository, keys: &[PathBuf], submodule_paths: &[String]) -> Outcome<Vec<InsideChanges>> {
+    let mut changed = Vec::new();
+    for path in submodule_paths {
+        let directory = working_directory(repository, path);
+        if !directory.join(".git").exists() {
+            continue;
+        }
+        let status = Client::new(ProviderKind::Git, &directory, keys)
+            .args(&["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=none"])
+            .output()?;
+        let status = String::from_utf8_lossy(&status);
+        let entries: Vec<&str> = status.split('\0').filter(|entry| entry.len() > 3).collect();
+        let untracked = entries.iter().filter(|entry| entry.starts_with("??")).count();
+        let modified = entries.len() - untracked;
+        if modified + untracked > 0 {
+            changed.push(InsideChanges { path: path.clone(), modified, untracked });
+        }
+    }
+    Ok(changed)
+}
+
+pub fn reset_to_recorded(repository: &Repository, keys: &[PathBuf], submodule_paths: &[String], wipe_inside: bool) -> Outcome<()> {
+    if wipe_inside {
+        for path in submodule_paths {
+            let directory = working_directory(repository, path);
+            if !directory.join(".git").exists() {
+                continue;
+            }
+            let inside = || Client::new(ProviderKind::Git, &directory, keys);
+            inside().args(&["reset", "-q", "--hard"]).output()?;
+            inside().args(&["clean", "-q", "-fd"]).output()?;
+        }
+    }
+    let paths: Vec<&str> = submodule_paths.iter().map(String::as_str).collect();
+    Client::new(ProviderKind::Git, &repository.root, keys)
+        .args(&["submodule", "update", "--init", "--checkout", "--recursive", "--"])
+        .args(&paths)
+        .output()?;
+    Ok(())
 }

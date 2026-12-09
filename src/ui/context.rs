@@ -2,7 +2,7 @@ use super::*;
 use crate::vcs::branches::{self, BranchAction, BranchOptions, MergeKind, MERGE_KINDS};
 use crate::vcs::history::Reference;
 use crate::vcs::revisions::{self, Replay, ResetMode, RevisionAction, RevisionRequest, MAINLINE_PARENTS, RESET_MODES};
-use crate::vcs::submodules::{self, Addition, Submodule, SubmoduleAction, SubmoduleState};
+use crate::vcs::submodules::{self, Addition, InsideChanges, Submodule, SubmoduleAction, SubmoduleState};
 use crate::vcs::{can_save_as_patch, Change, PatchSource, Resolution};
 
 const MERGE_OPTION_FIELD: usize = 2;
@@ -49,6 +49,13 @@ pub(super) struct ContextRequest {
     options: BranchOptions,
     addition: Option<Addition>,
     revision: Option<RevisionRequest>,
+    submodule_discard: SubmoduleDiscard,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum SubmoduleDiscard {
+    Unchecked,
+    Reset { paths: Vec<String>, wipe_inside: bool },
 }
 
 impl ContextCommand {
@@ -631,7 +638,7 @@ impl Desktop {
         let options = BranchOptions { checkout: true, autostash: false, merge: self.settings.branch.merge };
         let revision = command.revision_action().map(|action| default_revision_request(action, self.settings.branch.autostash));
         let prompt = prompt.or_else(|| revision_prompt(&selection, command, self.settings.branch.autostash));
-        let request = ContextRequest { selection, command, options, addition: None, revision };
+        let request = ContextRequest { selection, command, options, addition: None, revision, submodule_discard: SubmoduleDiscard::Unchecked };
         if command == Merge {
             self.check_merge(request);
             return;
@@ -646,10 +653,24 @@ impl Desktop {
 
     pub(super) fn run_context(&mut self, request: ContextRequest, value: String) {
         use ContextCommand::*;
+        if request.submodule_discard == SubmoduleDiscard::Unchecked
+            && request.selection.action(request.command) == Some(Action::Discard)
+        {
+            self.check_discard_submodules(request, value);
+            return;
+        }
+        if let Some(view) = self.views.get_mut(&request.selection.repository.root) {
+            if request.selection.action(request.command).is_some() && view.busy_reading() {
+                self.notice = format!("Starts when {} finishes refreshing.", request.selection.repository.name());
+                view.queued_write = Some(QueuedWrite::Context(request, value));
+                self.controls();
+                return;
+            }
+        }
         let stash_retry = (!request.options.autostash
             && request.command.branch_action().is_some_and(|action| request.options.switches(action)))
         .then(|| (request.clone(), value.clone()));
-        let ContextRequest { selection, command, options, addition, revision } = request;
+        let ContextRequest { selection, command, options, addition, revision, submodule_discard } = request;
         let action = selection.action(command);
         let ContextSelection {
             repository,
@@ -691,19 +712,35 @@ impl Desktop {
                     },
                     Target::FileList => Err("Unsupported repository operation.".into()),
                     Target::Files { files, indices, .. } => {
+                        let (submodule_paths, wipe_inside) = match submodule_discard {
+                            SubmoduleDiscard::Reset { paths, wipe_inside } => (paths, wipe_inside),
+                            SubmoduleDiscard::Unchecked => (Vec::new(), false),
+                        };
                         let changes: Vec<_> = indices
                             .iter()
                             .map(|&index| files.status.changes[index].clone())
+                            .filter(|change| !submodule_paths.contains(&change.path))
                             .collect();
-                        validate_file_action(&repository, &keys, &changes).and_then(|()| {
-                            repository.kind.provider().apply(
-                                &repository,
-                                &keys,
-                                action,
-                                &changes,
-                                "",
-                                &temporary_directory,
-                            )
+                        let submodules_reset = if submodule_paths.is_empty() {
+                            Ok(())
+                        }
+                        else {
+                            submodules::reset_to_recorded(&repository, &keys, &submodule_paths, wipe_inside)
+                        };
+                        submodules_reset.and_then(|()| {
+                            if changes.is_empty() {
+                                return Ok("Reset the submodules to their recorded commits.".into());
+                            }
+                            validate_file_action(&repository, &keys, &changes).and_then(|()| {
+                                repository.kind.provider().apply(
+                                    &repository,
+                                    &keys,
+                                    action,
+                                    &changes,
+                                    "",
+                                    &temporary_directory,
+                                )
+                            })
                         })
                     }
                 };
@@ -954,6 +991,69 @@ impl Desktop {
         self.controls();
     }
 
+    fn check_discard_submodules(&mut self, request: ContextRequest, value: String) {
+        let Target::Files { files, indices, .. } = &request.selection.target else {
+            return;
+        };
+        let paths: Vec<String> = indices.iter().map(|&index| files.status.changes[index].path.clone()).collect();
+        let view = self.views.get_mut(&request.selection.repository.root).unwrap();
+        if view.file_task.is_some() {
+            self.notice = format!("{} is busy. Reopen the menu when it is ready.", request.selection.repository.name());
+            return;
+        }
+        view.file_task = Some("Checking submodules");
+        let repository = request.selection.repository.clone();
+        let keys = request.selection.keys.clone();
+        self.background(move || {
+            let path_names: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let result = submodules::among(&repository, &keys, &path_names).and_then(|submodule_paths| {
+                let inside = submodules::changes_inside(&repository, &keys, &submodule_paths)?;
+                Ok((submodule_paths, inside))
+            });
+            Reply::DiscardChecked(request, value, result)
+        });
+        self.controls();
+    }
+
+    pub(super) fn discard_checked(
+        &mut self,
+        mut request: ContextRequest,
+        value: String,
+        result: Outcome<(Vec<String>, Vec<InsideChanges>)>,
+    ) {
+        if let Some(view) = self.views.get_mut(&request.selection.repository.root) {
+            view.file_task = None;
+        }
+        let (paths, inside) = match result {
+            Ok(checked) => checked,
+            Err(error) => {
+                self.notice = error;
+                return;
+            }
+        };
+        let wipe_inside = !inside.is_empty();
+        request.submodule_discard = SubmoduleDiscard::Reset { paths, wipe_inside };
+        if !wipe_inside {
+            self.run_context(request, value);
+            return;
+        }
+        if self.active().as_ref() != Some(&request.selection.repository) {
+            self.notice = "Discard cancelled: switch back to the repository and try again.".into();
+            return;
+        }
+        let listing: Vec<String> = inside
+            .iter()
+            .map(|changes| format!("{}: {} modified, {} untracked", changes.path, changes.modified, changes.untracked))
+            .collect();
+        self.prompt(
+            DialogTarget::Context(request),
+            Prompt::Confirm(format!(
+                "These submodules have their own uncommitted changes:\n\n{}\n\nDelete those changes and untracked files, then check out the recorded commits? This cannot be undone.",
+                listing.join("\n")
+            )),
+        );
+    }
+
     pub(super) fn merge_checked(&mut self, request: ContextRequest, form: Form) {
         if let Some(view) = self.views.get_mut(&request.selection.repository.root) {
             view.file_task = None;
@@ -971,7 +1071,7 @@ impl Desktop {
             self.run_context(request, name);
         }
         else {
-            view.queued_switch = Some((request, name));
+            view.queued_write = Some(QueuedWrite::Context(request, name));
         }
     }
 

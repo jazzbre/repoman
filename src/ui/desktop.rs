@@ -44,6 +44,7 @@ enum Reply {
     SwitchBlocked(ContextRequest, String, String),
     PatchRead(Repository, PathBuf, Outcome<(Vec<u8>, Vec<String>)>),
     MergeChecked(ContextRequest, Form),
+    DiscardChecked(ContextRequest, String, Outcome<(Vec<String>, Vec<crate::vcs::submodules::InsideChanges>)>),
 }
 
 enum LibraryState {
@@ -186,6 +187,11 @@ struct WorkingPreview {
     error: Option<String>,
 }
 
+enum QueuedWrite {
+    Context(ContextRequest, String),
+    Pull { keys: Vec<PathBuf>, current: String, request: crate::vcs::branches::PullRequest },
+}
+
 impl Operation {
     fn allows_browsing(self) -> bool {
         !matches!(self, Self::Writing(_))
@@ -215,7 +221,7 @@ struct RepositoryView {
     notice: String,
     error: Option<String>,
     trust_asked: bool,
-    queued_switch: Option<(ContextRequest, String)>,
+    queued_write: Option<QueuedWrite>,
 }
 
 impl Default for RepositoryView {
@@ -243,7 +249,7 @@ impl Default for RepositoryView {
             notice: String::new(),
             error: None,
             trust_asked: false,
-            queued_switch: None,
+            queued_write: None,
         }
     }
 }
@@ -251,6 +257,10 @@ impl Default for RepositoryView {
 impl RepositoryView {
     fn ready_for_command(&self) -> bool {
         !self.fetching && matches!(self.operation, Operation::Ready)
+    }
+
+    pub(super) fn busy_reading(&self) -> bool {
+        !self.ready_for_command() && self.error.is_none() && !matches!(self.operation, Operation::Writing(_))
     }
 
     fn has_pending_write(&self) -> bool {
@@ -1223,6 +1233,24 @@ impl Desktop {
         self.prompt(target, Prompt::Form(form));
     }
 
+    fn run_queued_write(&mut self, repository: &Repository) {
+        let Some(view) = self.views.get_mut(&repository.root) else {
+            return;
+        };
+        if view.error.is_some() && view.queued_write.take().is_some() {
+            self.notice = format!("Cancelled the queued action because {} could not refresh.", repository.name());
+            return;
+        }
+        if !view.ready_for_command() {
+            return;
+        }
+        match view.queued_write.take() {
+            Some(QueuedWrite::Context(request, value)) => self.run_context(request, value),
+            Some(QueuedWrite::Pull { keys, current, request }) => self.run_pull(repository.clone(), keys, current, request),
+            None => {}
+        }
+    }
+
     fn run_pull(&mut self, repository: Repository, keys: Vec<PathBuf>, current: String, request: PullRequest) {
         let options = PullOptions { rebase: request.rebase, autostash: request.autostash };
         if options != self.settings.pull {
@@ -1232,6 +1260,12 @@ impl Desktop {
         }
         let action = Action::Branch(BranchAction::Pull);
         let view = self.views.get_mut(&repository.root).unwrap();
+        if view.busy_reading() {
+            view.queued_write = Some(QueuedWrite::Pull { keys, current, request });
+            self.notice = format!("Pull starts when {} finishes refreshing.", repository.name());
+            self.controls();
+            return;
+        }
         if !view.ready_for_command() || view.error.is_some() {
             self.notice = format!("{} is busy. Try pulling again when it is ready.", repository.name());
             return;
@@ -2298,6 +2332,10 @@ impl Desktop {
                 self.merge_checked(request, form);
                 self.controls();
             }
+            Reply::DiscardChecked(request, value, result) => {
+                self.discard_checked(request, value, result);
+                self.controls();
+            }
             Reply::PatchRead(repository, path, result) => {
                 self.confirm_patch(repository, path, result);
                 self.controls();
@@ -2539,12 +2577,7 @@ This runs: git config --global --add safe.directory {}",
                     self.controls();
                     self.update_preview();
                 }
-                let view = self.views.get_mut(&repository.root).unwrap();
-                if view.ready_for_command() && view.error.is_none() {
-                    if let Some((request, name)) = view.queued_switch.take() {
-                        self.run_context(request, name);
-                    }
-                }
+                self.run_queued_write(&repository);
             }
             Reply::History(repository, generation, read, result) => {
                 let browser = &mut self.views.get_mut(&repository.root).unwrap().browser;
