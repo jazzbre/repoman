@@ -155,6 +155,7 @@ pub struct Browser {
     pub tab: Inspector,
     pub log: Option<Arc<History>>,
     pub revision: Option<usize>,
+    pub selected_revisions: Vec<usize>,
     pub files: Option<Arc<FilePage>>,
     pub file: Option<usize>,
     pub preview: Option<Arc<FormattedDiff>>,
@@ -179,6 +180,7 @@ impl Default for Browser {
             tab: Inspector::Commit,
             log: None,
             revision: None,
+            selected_revisions: Vec::new(),
             files: None,
             file: None,
             preview: None,
@@ -306,6 +308,16 @@ impl Browser {
                 }
                 else {
                     self.select_revision(selection);
+                }
+                self.selected_revisions.retain_mut(|row| match previous_rows.get(*row).copied().flatten() {
+                    Some(moved) => {
+                        *row = moved;
+                        true
+                    }
+                    None => false,
+                });
+                if let Some(revision) = self.revision.filter(|revision| !self.selected_revisions.contains(revision)) {
+                    self.selected_revisions = vec![revision];
                 }
                 self.log = Some(log);
             }

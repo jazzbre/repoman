@@ -327,7 +327,7 @@ pub trait Provider: Sync + history::RevisionReader {
 #[derive(Clone, Copy)]
 pub enum PatchSource<'a> {
     Changes(&'a [Change]),
-    Revision(&'a str),
+    Revisions(&'a [String]),
 }
 
 pub fn can_save_as_patch(kind: ProviderKind, area: Area) -> bool {

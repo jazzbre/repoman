@@ -111,7 +111,7 @@ impl Window {
         }
     }
 
-    pub fn context_revision(&self, point: Option<(i32, i32)>) -> Option<(usize, (i32, i32))> {
+    pub fn context_revision(&self, point: Option<(i32, i32)>) -> Option<(i32, i32)> {
         unsafe {
             let row = if let Some(point) = point {
                 let mut hit = LVHITTESTINFO {
@@ -137,7 +137,7 @@ impl Window {
                 self.send(HISTORY_LIST, LVM_GETITEMRECT, row, &mut bounds as *mut _ as isize);
                 self.row_anchor(HISTORY_LIST, bounds)
             });
-            Some((row, anchor))
+            Some(anchor)
         }
     }
 

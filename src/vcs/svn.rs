@@ -253,9 +253,13 @@ impl Provider for Subversion {
 
     fn create_patch(&self, repository: &Repository, keys: &[PathBuf], source: PatchSource) -> Outcome<Vec<u8>> {
         let patch = match source {
-            PatchSource::Revision(revision) => client(&repository.root, keys)
-                .args(&["diff", "--git", "-c", revision])
-                .output()?,
+            PatchSource::Revisions(revisions) => {
+                let mut patch = Vec::new();
+                for revision in revisions.iter().rev() {
+                    patch.extend(client(&repository.root, keys).args(&["diff", "--git", "-c", revision]).output()?);
+                }
+                patch
+            }
             PatchSource::Changes(changes) => {
                 let targets: Vec<String> = changes.iter().map(|change| target(&change.path)).collect();
                 let targets: Vec<&str> = targets.iter().map(String::as_str).collect();

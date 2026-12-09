@@ -17,8 +17,8 @@ enum Target {
         branch: Reference,
         current: Option<String>,
     },
-    Revision {
-        id: String,
+    Revisions {
+        ids: Vec<String>,
     },
     FileList,
 }
@@ -58,7 +58,7 @@ impl ContextSelection {
     pub(super) fn update_menu(&self, window: &Window, view: &RepositoryView, dialog_open: bool) {
         let current = match &self.target {
             Target::Files { files, .. } => window.shows_files(files),
-            Target::Branch { .. } | Target::Revision { .. } | Target::FileList => true,
+            Target::Branch { .. } | Target::Revisions { .. } | Target::FileList => true,
         };
         let browsing = current && !dialog_open && view.operation.allows_browsing();
         let ready = browsing && view.ready_for_command() && view.error.is_none();
@@ -146,9 +146,23 @@ impl ContextSelection {
                     }
                 }
             }
-            Target::Revision { .. } => {
-                add(SavePatch, "Save as Patch…".into());
-                add(CopyPatch, "Copy as Patch".into());
+            Target::Revisions { ids } => {
+                let (one, many, items) = if self.repository.kind == ProviderKind::Git {
+                    ("Copy SHA", "SHAs", "Commits")
+                }
+                else {
+                    ("Copy Revision Number", "Revision Numbers", "Revisions")
+                };
+                let copy_label = if ids.len() == 1 { one.to_owned() } else { format!("Copy {} {many}", ids.len()) };
+                let (save, copy) = if ids.len() == 1 {
+                    ("Save as Patch…".to_owned(), "Copy as Patch".to_owned())
+                }
+                else {
+                    (format!("Save {} {items} as One Patch…", ids.len()), format!("Copy {} {items} as One Patch", ids.len()))
+                };
+                add(SavePatch, save);
+                add(CopyPatch, copy);
+                add(CopyRevision, format!("{copy_label}\tCtrl+C"));
             }
             Target::FileList => add(ApplyPatch, "Apply Patch…".into()),
             Target::Files {
@@ -302,14 +316,22 @@ impl Desktop {
             let Some(log) = view.browser.log.clone() else {
                 return;
             };
-            let Some((row, point)) = self.window.context_revision(point) else {
-                return;
-            };
-            let Some(revision) = log.revisions.get(row) else {
+            let Some(point) = self.window.context_revision(point) else {
                 return;
             };
             self.selection_changed(HISTORY_LIST);
-            (Target::Revision { id: revision.id.clone() }, point)
+            let view = &self.views[&repository.root];
+            let ids: Vec<String> = view
+                .browser
+                .selected_revisions
+                .iter()
+                .filter_map(|&row| log.revisions.get(row))
+                .map(|revision| revision.id.clone())
+                .collect();
+            if ids.is_empty() {
+                return;
+            }
+            (Target::Revisions { ids }, point)
         }
         else {
             let Some(files) = view
@@ -542,7 +564,7 @@ impl Desktop {
                         value.trim(),
                         options,
                     ),
-                    Target::Revision { .. } | Target::FileList => Err("Unsupported repository operation.".into()),
+                    Target::Revisions { .. } | Target::FileList => Err("Unsupported repository operation.".into()),
                     Target::Files { files, indices, .. } => {
                         let changes: Vec<_> = indices
                             .iter()
@@ -598,7 +620,7 @@ impl Desktop {
                             _ => Vec::new(),
                         };
                         let source = match &target {
-                            Target::Revision { id } => PatchSource::Revision(id),
+                            Target::Revisions { ids } => PatchSource::Revisions(ids),
                             _ => PatchSource::Changes(&changes),
                         };
                         repository.kind.provider().create_patch(&repository, &keys, source).and_then(|patch| {
@@ -611,7 +633,8 @@ impl Desktop {
                         })
                     }
                     Target::Branch { branch, .. } => platform::copy_text(owner, &branch.name),
-                    Target::Revision { .. } | Target::FileList => Ok(()),
+                    Target::Revisions { ids } => platform::copy_text(owner, &ids.join("\r\n")),
+                    Target::FileList => Ok(()),
                     Target::Files { files, indices, .. } => {
                         if command == MergeTool {
                             crate::vcs::open_merge_tool(&repository, &keys, &files.status.changes[indices[0]].path)
@@ -659,7 +682,12 @@ impl ContextSelection {
     fn patch_name(&self) -> String {
         let repository = self.repository.name();
         let subject = match &self.target {
-            Target::Revision { id } => id.chars().take(10).collect(),
+            Target::Revisions { ids } if ids.len() == 1 => ids[0].chars().take(10).collect(),
+            Target::Revisions { ids } => format!(
+                "{}..{}",
+                ids[ids.len() - 1].chars().take(10).collect::<String>(),
+                ids[0].chars().take(10).collect::<String>()
+            ),
             Target::Files { files, indices, .. } if indices.len() == 1 => {
                 let path = Path::new(&files.status.changes[indices[0]].path);
                 path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()

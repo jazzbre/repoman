@@ -289,12 +289,16 @@ impl Provider for Git {
     fn create_patch(&self, repository: &Repository, keys: &[PathBuf], source: PatchSource) -> Outcome<Vec<u8>> {
         const DIFF: [&str; 5] = ["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv"];
         let changes = match source {
-            PatchSource::Revision(revision) => {
-                let patch = client(&repository.root, keys)
-                    .args(&["format-patch", "-1", "--stdout", "--binary", "--no-color", revision])
-                    .output()?;
-                if patch.is_empty() {
-                    return Err("Merge commits cannot be saved as a patch.".into());
+            PatchSource::Revisions(revisions) => {
+                let mut patch = Vec::new();
+                for revision in revisions.iter().rev() {
+                    let commit = client(&repository.root, keys)
+                        .args(&["format-patch", "-1", "--stdout", "--binary", "--no-color", revision])
+                        .output()?;
+                    if commit.is_empty() {
+                        return Err("Merge commits cannot be saved as a patch.".into());
+                    }
+                    patch.extend(commit);
                 }
                 return Ok(patch);
             }

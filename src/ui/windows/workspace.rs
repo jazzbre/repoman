@@ -1156,10 +1156,21 @@ impl Window {
             self.set_text(LOAD_MORE, older);
         }
         if log_changed || layout_changed
-            || (revision_changed && self.revision_selection() != browser.revision)
+            || (revision_changed && self.history_selection().0 != browser.revision)
         {
             let count = browser.log.as_ref().map_or(0, |log| log.revisions.len());
-            self.set_rows(HISTORY_LIST, count, browser.revision.as_slice());
+            let selected = if browser.selected_revisions.is_empty() {
+                browser.revision.as_slice()
+            }
+            else {
+                browser.selected_revisions.as_slice()
+            };
+            self.set_rows(HISTORY_LIST, count, selected);
+            if let Some(revision) = browser.revision {
+                let focus = LVITEMW { stateMask: LVIS_FOCUSED, state: LVIS_FOCUSED, ..unsafe { zeroed() } };
+                self.send(HISTORY_LIST, LVM_SETITEMSTATE, revision, &focus as *const _ as isize);
+                self.send(HISTORY_LIST, LVM_ENSUREVISIBLE, revision, 0);
+            }
         }
         if files_changed || layout_changed || file_selection_changed {
             let (count, selected) = {
@@ -1383,8 +1394,11 @@ impl Window {
             self.show_diff(document);
         }
     }
-    pub fn revision_selection(&self) -> Option<usize> {
-        self.selected_rows(HISTORY_LIST).first().copied()
+    pub fn history_selection(&self) -> (Option<usize>, Vec<usize>) {
+        let rows = self.selected_rows(HISTORY_LIST);
+        let focused = usize::try_from(self.send(HISTORY_LIST, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize)).ok();
+        let detail = focused.filter(|row| rows.contains(row)).or_else(|| rows.first().copied());
+        (detail, rows)
     }
     pub fn file_selection(&self) -> Option<usize> {
         self.selected_rows(REVISION_FILES)

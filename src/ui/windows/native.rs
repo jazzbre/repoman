@@ -1305,10 +1305,13 @@ impl Window {
                             self.select_all_diff(diff_focus.unwrap());
                             continue;
                         }
-                        0x43 if control && [self.control(CHANGES), self.control(STAGED), self.control(REFS)].contains(&GetFocus()) => {
+                        0x43 if control && [self.control(CHANGES), self.control(STAGED), self.control(REFS), self.control(HISTORY_LIST)].contains(&GetFocus()) => {
                             let id = GetDlgCtrlID(GetFocus());
                             let shortcut = if id == REFS {
                                 ContextCommand::CopyBranch
+                            }
+                            else if id == HISTORY_LIST {
+                                ContextCommand::CopyRevision
                             }
                             else if GetKeyState(VK_SHIFT as i32) < 0 {
                                 ContextCommand::CopyFullPath
@@ -1352,6 +1355,11 @@ impl Window {
                         }
                         VK_RETURN if control => return Some(Event::Command(COMMIT)),
                         0x4F if control => return Some(Event::Command(ADD_REPO)),
+                        0x41 if control && GetFocus() == self.control(HISTORY_LIST) => {
+                            let state = LVITEMW { stateMask: LVIS_SELECTED, state: LVIS_SELECTED, ..zeroed() };
+                            self.send(HISTORY_LIST, LVM_SETITEMSTATE, usize::MAX, &state as *const _ as isize);
+                            continue;
+                        }
                         0x41 if control
                             && [self.control(CHANGES), self.control(STAGED)]
                                 .contains(&GetFocus()) =>

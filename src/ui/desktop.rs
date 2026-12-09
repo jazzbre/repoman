@@ -1417,7 +1417,8 @@ impl Desktop {
                 self.sync_selection();
             }
             (Page::History, HISTORY_LIST) => {
-                let selected = self.window.revision_selection();
+                let (selected, rows) = self.window.history_selection();
+                view.browser.selected_revisions = rows;
                 if selected != view.browser.revision {
                     view.browser.select_revision(selected);
                     self.update_browser();
