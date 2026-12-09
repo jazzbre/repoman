@@ -117,7 +117,7 @@ pub enum ContextCommand {
     UseMine, UseTheirs, MarkResolved, KeepFile, DeleteFile, MergeTool,
     // TakeOurs, TakeTheirs and TakeBoth are also the windows.rc ids of the floating conflict buttons.
     TakeOurs, TakeTheirs, TakeBoth, TakeBothTheirsFirst,
-    SavePatch, CopyPatch, ApplyPatch,
+    SavePatch, CopyPatch, ApplyPatch, FastForward,
 }
 
 impl ContextCommand {
@@ -125,7 +125,7 @@ impl ContextCommand {
         use ContextCommand::*;
         match self {
             Open | Reveal | Switch | Track => 0,
-            History | Pull | Push => 1,
+            History | Pull | Push | FastForward => 1,
             Prepare | Unstage | Restore | Create | Merge | PrimaryLines => 2,
             Ignore | Rename | Delete | DiscardLines => 3,
             CopyPath | CopyFullPath | CopyBranch => 4,
@@ -142,7 +142,7 @@ impl ContextCommand {
         [Open, Reveal, History, Prepare, Unstage, Ignore, Restore, CopyPath, CopyFullPath,
             Switch, Track, Create, Merge, Pull, Push, Rename, Delete, CopyBranch, PrimaryLines, DiscardLines,
             CopyLines, CopyLinesAsDiff, SelectAllLines, UseMine, UseTheirs, MarkResolved, KeepFile, DeleteFile, MergeTool,
-            TakeOurs, TakeTheirs, TakeBoth, TakeBothTheirsFirst, SavePatch, CopyPatch, ApplyPatch]
+            TakeOurs, TakeTheirs, TakeBoth, TakeBothTheirsFirst, SavePatch, CopyPatch, ApplyPatch, FastForward]
             .into_iter().find(|command| *command as i32 == id)
     }
 }

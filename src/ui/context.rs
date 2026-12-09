@@ -48,6 +48,7 @@ impl ContextCommand {
             Self::Push => BranchAction::Push,
             Self::Rename => BranchAction::Rename,
             Self::Delete => BranchAction::Delete,
+            Self::FastForward => BranchAction::FastForward,
             _ => return None,
         })
     }
@@ -108,9 +109,18 @@ impl ContextSelection {
                     .upstream
                     .as_ref()
                     .map_or("", |tracking| &tracking.name);
+                let checked_out = current.as_deref() == Some(branch.target.as_str());
+                let behind = branch.group == "Branches" && branch.upstream.as_ref().is_some_and(|tracking| tracking.behind > 0);
+                let diverged = behind && branch.upstream.as_ref().is_some_and(|tracking| tracking.ahead > 0);
+                let fast_forward = match (diverged, checked_out) {
+                    (true, _) => format!("Can't Fast-Forward: {name} has diverged from {upstream}"),
+                    (false, true) => format!("Fast-Forward to {upstream}"),
+                    (false, false) => format!("Fast-Forward {name} to {upstream}"),
+                };
                 for (command, label) in [
                     (Switch, format!("Switch to {name}")),
                     (Track, format!("Check Out {name} as Local Branch…")),
+                    (FastForward, fast_forward),
                     (Create, format!("New Branch from {name}…")),
                     (
                         Merge,
@@ -121,14 +131,20 @@ impl ContextSelection {
                     (Rename, format!("Rename {name}…")),
                     (Delete, format!("Delete {name}…")),
                 ] {
-                    if command
-                        .branch_action()
-                        .is_some_and(|action| action.available(branch, current.as_deref()))
+                    if (command == FastForward && behind)
+                        || command
+                            .branch_action()
+                            .is_some_and(|action| action.available(branch, current.as_deref()))
                     {
                         add(command, label);
                     }
                 }
                 add(CopyBranch, "Copy Branch Name\tCtrl+C".into());
+                if diverged {
+                    if let Some(entry) = entries.iter_mut().find(|(command, ..)| *command == FastForward) {
+                        entry.2 = false;
+                    }
+                }
             }
             Target::Revision { .. } => {
                 add(SavePatch, "Save as Patch…".into());

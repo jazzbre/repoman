@@ -571,20 +571,29 @@ pub(super) unsafe fn draw_row(window: HWND, control: i32, draw: &NMLVCUSTOMDRAW,
                     label(dc, data.fonts.bold, secondary_ink, text, rect(x + scale(8), top, bounds.right, bottom), 0);
                 }
                 Some(ReferenceRow::Reference(index)) => {
-                    let current = data
-                        .reference_log
-                        .as_ref()
-                        .and_then(|log| log.references.get(*index))
-                        .is_some_and(|reference| reference.current);
+                    let reference = data.reference_log.as_ref().and_then(|log| log.references.get(*index));
+                    let current = reference.is_some_and(|reference| reference.current);
                     let (marker, font, ink) = if current {
                         ("✓", data.fonts.bold, colors.ink)
                     }
                     else {
                         ("·", data.fonts.normal, secondary_ink)
                     };
+                    let mut counts = String::new();
+                    if let Some(upstream) = reference.and_then(|reference| reference.upstream.as_ref()) {
+                        if upstream.behind > 0 {
+                            let _ = write!(counts, "↓{} ", upstream.behind);
+                        }
+                        if upstream.ahead > 0 {
+                            let _ = write!(counts, "↑{} ", upstream.ahead);
+                        }
+                    }
+                    let counts = counts.trim_end();
+                    let counts_left = bounds.right - scale(6) - measure(dc, data.fonts.normal, counts);
+                    label(dc, data.fonts.normal, secondary_ink, counts, rect(counts_left, top, bounds.right - scale(6), bottom), 0);
                     let indent = x + scale(14);
                     label(dc, font, ink, marker, rect(indent, top, indent + scale(10), bottom), 0);
-                    label(dc, font, ink, text, rect(indent + scale(10), top, bounds.right, bottom), 0);
+                    label(dc, font, ink, text, rect(indent + scale(10), top, counts_left - scale(4), bottom), 0);
                 }
                 Some(ReferenceRow::ProjectUrl) => {
                     label(dc, data.fonts.normal, secondary_ink, text, rect(x + scale(14), top, bounds.right, bottom), 0);

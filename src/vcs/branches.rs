@@ -4,13 +4,23 @@ use super::{Outcome, ProviderKind, Repository};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub(super) const REFERENCE_FORMAT: &str = "--format=%(refname)%09%(HEAD)%09%(symref)%09%(upstream:short)%09%(upstream:remotename)%09%(upstream:remoteref)";
+pub(super) const REFERENCE_FORMAT: &str = "--format=%(refname)%09%(HEAD)%09%(symref)%09%(upstream:short)%09%(upstream:remotename)%09%(upstream:remoteref)%09%(upstream)%09%(upstream:track,nobracket)";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Upstream {
     pub name: String,
     remote: String,
     destination: String,
+    reference: String,
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+fn track_count(track: &str, direction: &str) -> u32 {
+    track
+        .split(", ")
+        .find_map(|part| part.strip_prefix(direction)?.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 pub(super) fn parse_reference(line: &str) -> Option<Reference> {
@@ -21,6 +31,8 @@ pub(super) fn parse_reference(line: &str) -> Option<Reference> {
     let upstream = fields.next()?;
     let remote = fields.next()?;
     let destination = fields.next()?;
+    let upstream_reference = fields.next().unwrap_or("");
+    let track = fields.next().unwrap_or("");
     let (group, name) = [
         ("refs/heads/", "Branches"),
         ("refs/remotes/", "Remotes"),
@@ -39,6 +51,9 @@ pub(super) fn parse_reference(line: &str) -> Option<Reference> {
                 name: upstream.into(),
                 remote: remote.into(),
                 destination: destination.into(),
+                reference: upstream_reference.into(),
+                ahead: track_count(track, "ahead "),
+                behind: track_count(track, "behind "),
             }
         }),
     })
@@ -54,6 +69,7 @@ pub enum BranchAction {
     Push,
     Rename,
     Delete,
+    FastForward,
 }
 
 impl BranchAction {
@@ -66,6 +82,7 @@ impl BranchAction {
             Self::Push => "Pushing branch",
             Self::Rename => "Renaming branch",
             Self::Delete => "Deleting branch",
+            Self::FastForward => "Fast-forwarding branch",
         }
     }
 
@@ -84,6 +101,7 @@ impl BranchAction {
             Self::Pull => local && checked_out,
             Self::Push => local && branch.upstream.is_some(),
             Self::Rename => local,
+            Self::FastForward => local && branch.upstream.as_ref().is_some_and(|upstream| upstream.behind > 0 && upstream.ahead == 0),
         }
     }
 }
@@ -281,6 +299,16 @@ pub fn apply(
         BranchAction::Rename => git().args(&["branch", "-m", "--", name, new_name]),
         BranchAction::Delete => git().args(&["branch", "-d", "--", name]),
         BranchAction::Pull => return Err("Pull through the Pull dialog.".into()),
+        BranchAction::FastForward => {
+            let upstream = selected.upstream.as_ref().ok_or("Set an upstream for this branch first.")?;
+            if current == Some(target.as_str()) {
+                git().args(&["merge", "--ff-only", "--", &upstream.reference]).output()?;
+            }
+            else {
+                git().args(&["fetch", "--no-write-fetch-head", ".", &format!("{}:{target}", upstream.reference)]).output()?;
+            }
+            return Ok(format!("Fast-forwarded {name} to {}.", upstream.name));
+        }
         BranchAction::Push => {
             let upstream = selected
                 .upstream
