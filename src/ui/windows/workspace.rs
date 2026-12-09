@@ -1182,7 +1182,7 @@ impl Window {
             HistoryScope::Reference(reference) => Some(reference.as_str()),
             _ => None,
         };
-        self.update_references(browser.log.as_ref(), git, selected_reference);
+        self.update_references(browser.log.as_ref(), git, selected_reference, &browser.reference_toggles);
         if layout_changed {
             self.send(
                 REVISION_FILES,
@@ -1394,7 +1394,7 @@ impl Window {
     pub fn reference_selection(&self) -> Option<String> {
         let row = *self.selected_rows(REFS).first()?;
         let surface = self.surface.borrow();
-        let ReferenceRow::Reference(index) = *surface.reference_rows.get(row)? else {
+        let ReferenceRow::Reference { index, .. } = *surface.reference_rows.get(row)? else {
             return None;
         };
         surface.reference_log.as_ref()?.references.get(index).map(|reference| reference.target.clone())
@@ -1405,10 +1405,12 @@ impl Window {
         log: Option<&Arc<crate::vcs::history::History>>,
         git: bool,
         selected: Option<&str>,
+        toggles: &std::collections::HashSet<String>,
     ) {
         let filter = self.text(REF_FILTER).to_lowercase();
         let unchanged = self.refs_initialized
             && filter == self.ref_filter
+            && *toggles == self.reference_toggles
             && match (self.surface.borrow().reference_log.as_ref(), log) {
                 (Some(previous), Some(next)) => Arc::ptr_eq(&previous.references, &next.references)
                     && previous.project_url == next.project_url,
@@ -1419,6 +1421,7 @@ impl Window {
         let selection_changed = self.selected_reference.as_deref() != selected;
         self.selected_reference = selected.map(str::to_owned);
         if !unchanged {
+            self.reference_toggles.clone_from(toggles);
             self.refs_initialized = true;
             self.ref_filter = filter;
             self.reference_git = git;
@@ -1452,13 +1455,31 @@ impl Window {
                         }
                         continue;
                     }
-                    for (index, reference) in log.references.iter().enumerate() {
-                        if reference.group == *group
-                            && (self.ref_filter.is_empty() || reference.name.to_lowercase().contains(&self.ref_filter))
-                        {
-                            rows.push(ReferenceRow::Reference(index));
-                        }
+                    let references = &log.references;
+                    let mut members: Vec<usize> = (0..references.len())
+                        .filter(|&index| {
+                            references[index].group == *group
+                                && (self.ref_filter.is_empty() || references[index].name.to_lowercase().contains(&self.ref_filter))
+                        })
+                        .collect();
+                    if *group == "Stashes" {
+                        members.iter().for_each(|&index| rows.push(ReferenceRow::Reference { index, depth: 0 }));
+                        continue;
                     }
+                    members.sort_by(|&left, &right| reference_order(&references[left].name, &references[right].name));
+                    let filtering = !self.ref_filter.is_empty();
+                    let toggles = &self.reference_toggles;
+                    let current_branch = references
+                        .iter()
+                        .find(|reference| reference.group == *group && reference.current)
+                        .map(|reference| reference.name.as_str());
+                    let expanded = |folder: &str| {
+                        let opened_by_default = current_branch
+                            .and_then(|name| name.strip_prefix(folder))
+                            .is_some_and(|rest| rest.starts_with('/'));
+                        filtering || toggles.contains(&format!("{group}/{folder}")) != opened_by_default
+                    };
+                    push_reference_tree(rows, references, &members, expanded);
                 }
             }
         }
@@ -1478,7 +1499,7 @@ impl Window {
             let log = surface.reference_log.as_ref();
             self.selected_reference.as_deref().and_then(|target| {
                 surface.reference_rows.iter().position(|row| match row {
-                    ReferenceRow::Reference(index) => log
+                    ReferenceRow::Reference { index, .. } => log
                         .and_then(|log| log.references.get(*index))
                         .is_some_and(|reference| reference.target == target),
                     _ => false,
@@ -1494,23 +1515,37 @@ impl Window {
         SYNCING_REFERENCE_LIST.set(false);
     }
 
-    pub fn toggle_reference_group(&mut self, row: usize, expand: Option<bool>) {
-        let Some(ReferenceRow::Group(group)) = self.surface.borrow().reference_rows.get(row).copied() else {
-            return;
-        };
-        {
-            let mut surface = self.surface.borrow_mut();
-            let collapsed = &mut surface.collapsed_reference_groups;
-            let is_collapsed = collapsed.contains(&group);
-            if expand.is_some_and(|expand| expand != is_collapsed) {
-                return;
+    pub fn toggle_reference_group(&mut self, row: usize, expand: Option<bool>) -> Option<String> {
+        let clicked = self.surface.borrow().reference_rows.get(row).copied();
+        let mut folder_key = None;
+        match clicked {
+            Some(ReferenceRow::Group(group)) => {
+                let mut surface = self.surface.borrow_mut();
+                let collapsed = &mut surface.collapsed_reference_groups;
+                let is_collapsed = collapsed.contains(&group);
+                if expand.is_some_and(|expand| expand != is_collapsed) {
+                    return None;
+                }
+                if is_collapsed {
+                    collapsed.retain(|name| *name != group);
+                }
+                else {
+                    collapsed.push(group);
+                }
             }
-            if is_collapsed {
-                collapsed.retain(|name| *name != group);
+            Some(ReferenceRow::Folder { index, end, expanded, .. }) if self.ref_filter.is_empty() => {
+                if expand.is_some_and(|expand| expand == expanded) {
+                    return None;
+                }
+                let surface = self.surface.borrow();
+                let reference = surface.reference_log.as_ref()?.references.get(index)?;
+                let key = format!("{}/{}", reference.group, reference.name.get(..end as usize)?);
+                if !self.reference_toggles.remove(&key) {
+                    self.reference_toggles.insert(key.clone());
+                }
+                folder_key = Some(key);
             }
-            else {
-                collapsed.push(group);
-            }
+            _ => return None,
         }
         self.rebuild_reference_rows(false);
         let focus = LVITEMW {
@@ -1521,6 +1556,60 @@ impl Window {
         SYNCING_REFERENCE_LIST.set(true);
         self.send(REFS, LVM_SETITEMSTATE, row, &focus as *const _ as isize);
         SYNCING_REFERENCE_LIST.set(false);
+        folder_key
+    }
+}
+
+fn reference_order(left: &str, right: &str) -> std::cmp::Ordering {
+    let left_depth = left.matches('/').count();
+    let right_depth = right.matches('/').count();
+    for (depth, (left_segment, right_segment)) in left.split('/').zip(right.split('/')).enumerate() {
+        let (left_leaf, right_leaf) = (depth == left_depth, depth == right_depth);
+        if left_leaf != right_leaf {
+            return left_leaf.cmp(&right_leaf);
+        }
+        let order = left_segment
+            .bytes()
+            .map(|byte| byte.to_ascii_lowercase())
+            .cmp(right_segment.bytes().map(|byte| byte.to_ascii_lowercase()))
+            .then_with(|| left_segment.cmp(right_segment));
+        if order.is_ne() {
+            return order;
+        }
+    }
+    left_depth.cmp(&right_depth)
+}
+
+fn push_reference_tree(
+    rows: &mut Vec<ReferenceRow>,
+    references: &[crate::vcs::history::Reference],
+    members: &[usize],
+    expanded: impl Fn(&str) -> bool,
+) {
+    let mut open_folders: Vec<(&str, bool)> = Vec::new();
+    for &index in members {
+        let name = references[index].name.as_str();
+        let segments: Vec<&str> = name.split('/').collect();
+        let folders = &segments[..segments.len() - 1];
+        let shared = open_folders
+            .iter()
+            .zip(folders)
+            .take_while(|((open, _), folder)| open == *folder)
+            .count();
+        open_folders.truncate(shared);
+        let mut end: usize = folders[..shared].iter().map(|folder| folder.len() + 1).sum();
+        for (depth, folder) in folders.iter().enumerate().skip(shared) {
+            end += folder.len();
+            let folder_expanded = expanded(&name[..end]);
+            if open_folders.iter().all(|(_, open)| *open) {
+                rows.push(ReferenceRow::Folder { index, depth: depth as u8, end: end as u16, expanded: folder_expanded });
+            }
+            open_folders.push((folder, folder_expanded));
+            end += 1;
+        }
+        if open_folders.iter().all(|(_, open)| *open) {
+            rows.push(ReferenceRow::Reference { index, depth: folders.len() as u8 });
+        }
     }
 }
 

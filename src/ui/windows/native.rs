@@ -604,6 +604,7 @@ pub struct Window {
     ref_filter: String,
     reference_git: bool,
     selected_reference: Option<String>,
+    reference_toggles: std::collections::HashSet<String>,
     refs_initialized: bool,
     summary_key: Option<(usize, usize)>,
 
@@ -679,6 +680,7 @@ impl Window {
                 ref_filter: String::new(),
                 reference_git: true,
                 selected_reference: None,
+                reference_toggles: Default::default(),
                 refs_initialized: false,
                 summary_key: None,
                 displayed_diff: None,
@@ -1326,7 +1328,7 @@ impl Window {
                         }
                         key @ (VK_RETURN | VK_LEFT | VK_RIGHT) if !control && GetFocus() == self.control(REFS) => {
                             let row = SendMessageW(GetFocus(), LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize);
-                            if row >= 0 && matches!(self.surface.borrow().reference_rows.get(row as usize), Some(ReferenceRow::Group(_))) {
+                            if row >= 0 && matches!(self.surface.borrow().reference_rows.get(row as usize), Some(ReferenceRow::Group(_) | ReferenceRow::Folder { .. })) {
                                 return Some(Event::ToggleReferenceGroup { row: row as usize, expand: (key != VK_RETURN).then_some(key == VK_RIGHT) });
                             }
                         }

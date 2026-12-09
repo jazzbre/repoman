@@ -486,7 +486,7 @@ pub(super) fn run(window: Window, library_directory: PathBuf) {
             Event::Close | Event::Command(EXIT) => desktop.request_close(),
             Event::Resize => desktop.window.layout(),
             Event::SessionLayoutChanged => desktop.save_layout_if_changed(),
-            Event::ToggleReferenceGroup { row, expand } => desktop.window.toggle_reference_group(row, expand),
+            Event::ToggleReferenceGroup { row, expand } => desktop.toggle_reference_folder(row, expand),
             Event::RenderDiff => desktop.window.render_diff_batch(),
             Event::DiffPointer => desktop.window.update_patch_buttons(),
             Event::CopyDiff { control, as_diff } => desktop.copy_diff(control, as_diff),
@@ -1351,6 +1351,19 @@ impl Desktop {
             }))
         });
         self.controls();
+    }
+
+    fn toggle_reference_folder(&mut self, row: usize, expand: Option<bool>) {
+        let Some(key) = self.window.toggle_reference_group(row, expand) else {
+            return;
+        };
+        let Some(view) = self.active().and_then(|repository| self.views.get_mut(&repository.root)) else {
+            return;
+        };
+        let toggles = &mut view.browser.reference_toggles;
+        if !toggles.remove(&key) {
+            toggles.insert(key);
+        }
     }
 
     fn update_browser(&mut self) {

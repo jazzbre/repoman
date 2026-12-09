@@ -155,7 +155,7 @@ impl Window {
             };
             let row = usize::try_from(row).ok()?;
             let surface = self.surface.borrow();
-            let ReferenceRow::Reference(index) = *surface.reference_rows.get(row)? else {
+            let ReferenceRow::Reference { index, .. } = *surface.reference_rows.get(row)? else {
                 return None;
             };
             let branch = surface.reference_log.as_ref()?.references.get(index)?;
