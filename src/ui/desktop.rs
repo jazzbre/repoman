@@ -100,6 +100,7 @@ enum DialogTarget {
     TrustFolder(Repository, Arc<UntrustedFolder>),
     Pull { repository: Repository, keys: Vec<PathBuf>, current: String },
     Sequence(Repository, i32),
+    CleanUp(Repository, Option<i32>),
     Font(i32),
     NewWorkspace,
     RenameWorkspace(String),
@@ -109,6 +110,35 @@ enum DialogTarget {
     AddFromUrl { workspace: String, keys: Vec<PathBuf> },
     Keys(KeyScope),
     Close,
+}
+
+const TOOLBAR_RETRIES: [(Action, i32); 3] = [(Action::Update, UPDATE), (Action::Fetch, FETCH), (Action::Commit, COMMIT)];
+
+fn clean_up_question(repository: &Repository, failed: Option<Action>, retry: Option<i32>) -> String {
+    let name = repository.name();
+    let cause = match (failed, repository.kind) {
+        (Some(action), ProviderKind::Svn) => format!("{} failed because {name} is locked by an SVN command that didn't finish.
+
+", action.progress()),
+        (Some(action), ProviderKind::Git) => format!("{} failed because a Git command that didn't finish left a lock file in {name}.
+
+", action.progress()),
+        (None, _) => String::new(),
+    };
+    let again = if retry.is_some() {
+        " and try again"
+    }
+    else {
+        ""
+    };
+    match repository.kind {
+        ProviderKind::Svn => format!("{cause}Run svn cleanup on {name}{again}?
+
+Make sure TortoiseSVN or another SVN program isn't working on {name} right now."),
+        ProviderKind::Git => format!("{cause}Remove leftover Git lock files from {name}{again}?
+
+Lock files that a running Git process still has open are left alone."),
+    }
 }
 
 fn repository_name(root: &Path) -> String {
@@ -190,6 +220,7 @@ struct WorkingPreview {
 enum QueuedWrite {
     Context(ContextRequest, String),
     Pull { keys: Vec<PathBuf>, current: String, request: crate::vcs::branches::PullRequest },
+    Toolbar(i32),
 }
 
 impl Operation {
@@ -222,6 +253,7 @@ struct RepositoryView {
     error: Option<String>,
     trust_asked: bool,
     queued_write: Option<QueuedWrite>,
+    working_since: Option<Instant>,
 }
 
 impl Default for RepositoryView {
@@ -250,6 +282,7 @@ impl Default for RepositoryView {
             error: None,
             trust_asked: false,
             queued_write: None,
+            working_since: None,
         }
     }
 }
@@ -257,6 +290,15 @@ impl Default for RepositoryView {
 impl RepositoryView {
     fn ready_for_command(&self) -> bool {
         !self.fetching && matches!(self.operation, Operation::Ready)
+    }
+
+    fn working(&self) -> bool {
+        self.fetching
+            || !matches!(self.operation, Operation::Ready)
+            || self.file_task.is_some()
+            || self.reading_diff.is_some()
+            || self.browser.loading_log
+            || self.browser.busy.is_some()
     }
 
     pub(super) fn busy_reading(&self) -> bool {
@@ -905,6 +947,7 @@ impl Desktop {
             }
             for id in [
                 MENU_REFRESH,
+                CLEAN_UP,
                 SELECT_ALL_CHANGES,
                 REMOVE_REPOSITORY,
                 REPOSITORY_KEYS,
@@ -920,6 +963,7 @@ impl Desktop {
         }
         self.window.enable(REFRESH, ready);
         self.window.menu_enabled(MENU_REFRESH, ready);
+        self.window.menu_enabled(CLEAN_UP, self.dialog.is_none() && !view.fetching && !matches!(view.operation, Operation::Writing(_)));
         self.window.menu_enabled(
             SELECT_ALL_CHANGES,
             browsing && view.browser.page == Page::Local,
@@ -1022,7 +1066,29 @@ impl Desktop {
         network && pending.is_some_and(|scope| scope.applies_to(&self.settings, &repository.root))
     }
 
+    fn show_activity(&mut self) {
+        let now = Instant::now();
+        for view in self.views.values_mut() {
+            if view.working() {
+                view.working_since.get_or_insert(now);
+            }
+            else {
+                view.working_since = None;
+            }
+        }
+        let working_since = |repository: &Repository| self.views.get(&repository.root).and_then(|view| view.working_since);
+        let repositories = self.settings.workspace().repositories.iter().map(working_since).collect();
+        let workspaces = self
+            .settings
+            .workspaces
+            .iter()
+            .map(|workspace| workspace.repositories.iter().filter_map(working_since).min())
+            .collect();
+        self.window.show_activity(repositories, workspaces);
+    }
+
     fn update_status(&mut self) {
+        self.show_activity();
         let mut lines = Vec::new();
         for root in self.window.unlocking_repositories() {
             lines.push(format!("Waiting for SSH key passphrase for {}…", repository_name(root)));
@@ -1111,6 +1177,7 @@ impl Desktop {
                 | DialogTarget::Patch(_)
                 | DialogTarget::TrustFolder(..)
                 | DialogTarget::Sequence(..)
+                | DialogTarget::CleanUp(..)
                 | DialogTarget::Close => "Waiting for confirmation",
             };
             lines.push(description.into());
@@ -1233,6 +1300,24 @@ impl Desktop {
         self.prompt(target, Prompt::Form(form));
     }
 
+    fn run_clean_up(&mut self, repository: Repository, retry: Option<i32>) {
+        let Some(view) = self.views.get_mut(&repository.root) else {
+            return;
+        };
+        if view.fetching || matches!(view.operation, Operation::Writing(_)) {
+            self.notice = format!("{} is busy. Try cleaning up when it is ready.", repository.name());
+            return;
+        }
+        view.operation = Operation::Writing(Action::CleanUp);
+        view.queued_write = retry.map(QueuedWrite::Toolbar);
+        let keys = self.settings.effective_keys(&repository.root).to_owned();
+        self.background(move || {
+            let result = crate::vcs::cleanup::clean_up(&repository, &keys);
+            Reply::Applied(repository, Action::CleanUp, result)
+        });
+        self.controls();
+    }
+
     fn run_queued_write(&mut self, repository: &Repository) {
         let Some(view) = self.views.get_mut(&repository.root) else {
             return;
@@ -1247,6 +1332,11 @@ impl Desktop {
         match view.queued_write.take() {
             Some(QueuedWrite::Context(request, value)) => self.run_context(request, value),
             Some(QueuedWrite::Pull { keys, current, request }) => self.run_pull(repository.clone(), keys, current, request),
+            Some(QueuedWrite::Toolbar(id)) => {
+                if self.active().as_ref() == Some(repository) {
+                    self.apply(id);
+                }
+            }
             None => {}
         }
     }
@@ -1804,6 +1894,12 @@ impl Desktop {
                     self.update_browser();
                 }
             }
+            CLEAN_UP => {
+                if let Some(repository) = self.active() {
+                    let question = clean_up_question(&repository, None, None);
+                    self.prompt(DialogTarget::CleanUp(repository, None), Prompt::Confirm(question));
+                }
+            }
             SELECT_ALL_CHANGES => {
                 self.window.select_all_changes();
                 self.sync_selection();
@@ -2010,6 +2106,10 @@ impl Desktop {
                 if self.active().as_ref() == Some(&repository) {
                     self.apply(id);
                 }
+                return;
+            }
+            DialogTarget::CleanUp(repository, retry) => {
+                self.run_clean_up(repository, retry);
                 return;
             }
             DialogTarget::TrustFolder(repository, folder) => {
@@ -2658,6 +2758,7 @@ This runs: git config --global --add safe.directory {}",
                 else {
                     view.operation = Operation::Ready;
                 }
+                let mut clean_up_offer = None;
                 match result {
                     Ok(message) => {
                         view.notice = message;
@@ -2671,13 +2772,25 @@ This runs: git config --global --add safe.directory {}",
                         }
                     }
                     Err(error) => {
+                        let locked = action != Action::CleanUp && crate::vcs::cleanup::left_locked(repository.kind, &error);
                         view.notice = format!(
                             "{} failed in {}. {error}",
                             action.progress(),
                             repository.name()
                         );
+                        if action == Action::CleanUp {
+                            view.queued_write = None;
+                        }
+                        if locked {
+                            view.notice.push_str("
+Choose Repository > Clean up to remove the leftover lock.");
+                        }
                         if active.as_ref() != Some(&repository.root) {
                             self.notice = view.notice.clone();
+                        }
+                        else if locked && self.dialog.is_none() {
+                            let retry = TOOLBAR_RETRIES.iter().find(|(retried, _)| *retried == action).map(|(_, id)| *id);
+                            clean_up_offer = Some((retry, clean_up_question(&repository, Some(action), retry)));
                         }
                     }
                 }
@@ -2691,6 +2804,9 @@ This runs: git config --global --add safe.directory {}",
                     view.browser.reload_history();
                 }
                 let refresh_browser = active.as_ref() == Some(&repository.root);
+                if let Some((retry, question)) = clean_up_offer {
+                    self.prompt(DialogTarget::CleanUp(repository.clone(), retry), Prompt::Confirm(question));
+                }
                 self.scan(repository);
                 if refresh_browser {
                     self.update_browser();

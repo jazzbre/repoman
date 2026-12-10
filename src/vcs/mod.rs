@@ -1,5 +1,6 @@
 mod git;
 pub mod branches;
+pub mod cleanup;
 pub mod history;
 pub mod revisions;
 pub mod submodules;
@@ -276,6 +277,7 @@ pub enum Action {
     Submodule(submodules::SubmoduleAction),
     Revision(revisions::RevisionAction),
     ApplyPatch,
+    CleanUp,
 }
 
 impl Action {
@@ -298,6 +300,7 @@ impl Action {
             Self::Branch(action) => action.progress(),
             Self::Submodule(action) => action.progress(),
             Self::Revision(action) => action.progress(),
+            Self::CleanUp => "Cleaning up",
             Self::ApplyPatch => "Applying patch",
         }
     }

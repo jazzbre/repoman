@@ -32,6 +32,7 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "Re&fresh\tF5", 207
         MENUITEM "Select &all changes\tCtrl+A", 211
+        MENUITEM "&Clean up...", 237
         MENUITEM SEPARATOR
         MENUITEM "Activity &log...", 236
     END

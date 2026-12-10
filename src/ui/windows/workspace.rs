@@ -338,6 +338,11 @@ unsafe extern "system" fn workspace_selector(
         label(dc, data.fonts.normal, colors.muted, "⌄", arrow, DT_CENTER);
         area.left += units(window, 6);
         area.right -= size;
+        if let Some(started) = visible_activity(&data.workspace_activity, index) {
+            let center = (area.top + area.bottom) / 2;
+            spinner(dc, colors.accent, colors.panel, area.right - units(window, 9), center, units(window, 5), units(window, 1), started);
+            area.right -= size;
+        }
         if let Some(name) = data.workspaces.get(index) {
             label(dc, data.fonts.normal, colors.ink, name, area, 0);
         }

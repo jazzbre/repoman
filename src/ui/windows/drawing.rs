@@ -40,6 +40,8 @@ pub(super) struct Surface {
     pub selected_file: Option<usize>,
     pub repo_names: Vec<String>,
     pub workspaces: Vec<String>,
+    pub repository_activity: Vec<Option<Instant>>,
+    pub workspace_activity: Vec<Option<Instant>>,
     pub reference_log: Option<Arc<History>>,
     pub reference_rows: Vec<ReferenceRow>,
     pub collapsed_reference_groups: Vec<&'static str>,
@@ -75,6 +77,8 @@ impl Surface {
             selected_file: None,
             repo_names: Vec::new(),
             workspaces: Vec::new(),
+            repository_activity: Vec::new(),
+            workspace_activity: Vec::new(),
             reference_log: None,
             reference_rows: Vec::new(),
             collapsed_reference_groups: Vec::new(),
@@ -219,6 +223,38 @@ unsafe fn line(dc: HDC, color: u32, x: i32, y: i32, to_x: i32, to_y: i32) {
     MoveToEx(dc, x, y, null_mut());
     LineTo(dc, to_x, to_y);
 }
+const ACTIVITY_DELAY: Duration = Duration::from_millis(400);
+const SPINNER_SPOKES: u32 = 8;
+const SPINNER_STEP_MILLISECONDS: u128 = 90;
+
+pub(super) fn visible_activity(activity: &[Option<Instant>], index: usize) -> Option<Instant> {
+    activity.get(index).copied().flatten().filter(|started| started.elapsed() >= ACTIVITY_DELAY)
+}
+
+fn blend(color: u32, background: u32, background_share: u32) -> u32 {
+    let channel = |shift: u32| {
+        let from = (color >> shift) & 0xFF;
+        let to = (background >> shift) & 0xFF;
+        ((from * (255 - background_share) + to * background_share) / 255) << shift
+    };
+    channel(0) | channel(8) | channel(16)
+}
+
+pub(super) unsafe fn spinner(dc: HDC, color: u32, background: u32, x: i32, y: i32, radius: i32, dot_radius: i32, started: Instant) {
+    let head = (started.elapsed().as_millis() / SPINNER_STEP_MILLISECONDS) as u32 % SPINNER_SPOKES;
+    for spoke in 0..SPINNER_SPOKES {
+        let trail = (head + SPINNER_SPOKES - spoke) % SPINNER_SPOKES;
+        let angle = spoke as f32 * std::f32::consts::TAU / SPINNER_SPOKES as f32;
+        dot(
+            dc,
+            blend(color, background, trail * 230 / SPINNER_SPOKES),
+            x + (radius as f32 * angle.cos()).round() as i32,
+            y + (radius as f32 * angle.sin()).round() as i32,
+            dot_radius,
+        );
+    }
+}
+
 pub(super) unsafe fn dot(dc: HDC, color: u32, x: i32, y: i32, r: i32) {
     SelectObject(dc, GetStockObject(DC_PEN));
     SelectObject(dc, GetStockObject(DC_BRUSH));
@@ -680,14 +716,30 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
                 },
             );
             if let Some(name) = data.workspaces.get(item.itemID as usize) {
+                let activity = visible_activity(&data.workspace_activity, item.itemID as usize);
+                let spinner_space = if activity.is_some() {
+                    s(18)
+                }
+                else {
+                    0
+                };
                 label(
                     dc,
                     data.fonts.normal,
                     colors.ink,
                     name,
-                    rect(r.left + s(6), r.top, r.right - s(4), r.bottom),
+                    rect(r.left + s(6), r.top, r.right - s(4) - spinner_space, r.bottom),
                     0,
                 );
+                if let Some(started) = activity {
+                    let background = if pressed {
+                        colors.selected
+                    }
+                    else {
+                        colors.panel
+                    };
+                    spinner(dc, colors.accent, background, r.right - s(12), (r.top + r.bottom) / 2, s(5), s(1), started);
+                }
             }
         }
         REPOSITORIES => {
@@ -703,18 +755,22 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
                 },
             );
             if let Some(name) = data.repo_names.get(item.itemID as usize) {
-                dot(
-                    dc,
-                    if selected {
-                        colors.accent
-                    }
-                    else {
-                        colors.muted
-                    },
-                    r.left + s(10),
-                    (r.top + r.bottom) / 2,
-                    s(3),
-                );
+                let marker_color = if selected {
+                    colors.accent
+                }
+                else {
+                    colors.muted
+                };
+                let background = if selected {
+                    colors.panel
+                }
+                else {
+                    colors.chrome
+                };
+                match visible_activity(&data.repository_activity, item.itemID as usize) {
+                    Some(started) => spinner(dc, colors.accent, background, r.left + s(10), (r.top + r.bottom) / 2, s(5), s(1), started),
+                    None => dot(dc, marker_color, r.left + s(10), (r.top + r.bottom) / 2, s(3)),
+                }
                 label(
                     dc,
                     data.fonts.normal,

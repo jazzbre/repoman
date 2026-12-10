@@ -161,6 +161,10 @@ unsafe extern "system" fn main_proc(
             queue(window, Event::SessionLayoutChanged);
             1
         }
+        WM_TIMER if parameter == ACTIVITY_TIMER => {
+            repaint_activity(window);
+            1
+        }
         WM_TIMER if parameter == REVEAL_TIMER => {
             reveal(window);
             1
@@ -391,6 +395,19 @@ unsafe extern "system" fn main_proc(
 const DIFF_RENDER_TIMER: usize = 1;
 const SESSION_LAYOUT_TIMER: usize = 3;
 const REVEAL_TIMER: usize = 4;
+const ACTIVITY_TIMER: usize = 5;
+const ACTIVITY_FRAME_MILLISECONDS: u32 = 90;
+
+unsafe fn repaint_activity(window: HWND) {
+    for id in [REPOSITORIES, WORKSPACE] {
+        InvalidateRect(GetDlgItem(window, id), null(), 0);
+    }
+    let mut workspace_list: COMBOBOXINFO = zeroed();
+    workspace_list.cbSize = size_of::<COMBOBOXINFO>() as u32;
+    if GetComboBoxInfo(GetDlgItem(window, WORKSPACE), &mut workspace_list) != 0 && IsWindowVisible(workspace_list.hwndList) != 0 {
+        InvalidateRect(workspace_list.hwndList, null(), 0);
+    }
+}
 
 unsafe fn set_cloaked(window: HWND, cloaked: bool) {
     let value: BOOL = cloaked as BOOL;
@@ -872,6 +889,26 @@ impl Window {
             Some(PathBuf::from(OsString::from_wide(
                 &path[..path.iter().position(|&value| value == 0)?],
             )))
+        }
+    }
+
+    pub fn show_activity(&self, repositories: Vec<Option<Instant>>, workspaces: Vec<Option<Instant>>) {
+        let mut surface = self.surface.borrow_mut();
+        if surface.repository_activity == repositories && surface.workspace_activity == workspaces {
+            return;
+        }
+        let working = repositories.iter().chain(&workspaces).any(Option::is_some);
+        surface.repository_activity = repositories;
+        surface.workspace_activity = workspaces;
+        drop(surface);
+        unsafe {
+            if working {
+                SetTimer(self.handle, ACTIVITY_TIMER, ACTIVITY_FRAME_MILLISECONDS, None);
+            }
+            else {
+                KillTimer(self.handle, ACTIVITY_TIMER);
+            }
+            repaint_activity(self.handle);
         }
     }
 
