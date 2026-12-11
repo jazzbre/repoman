@@ -3,7 +3,7 @@ use super::controls::*;
 use super::conflicts::{self, Pick};
 use super::working_files::{CollapsedFolders, WorkingFiles};
 use super::platform::{self, FormattedDiff, Window};
-use crate::settings::{Appearance, ColorScheme, FileListOptions, FileSort, FontChoice, LoadedSettings, PullOptions, SessionLayout, Settings, SettingsStore, Workspace};
+use crate::settings::{Appearance, ColorScheme, FileListOptions, FileSort, FontChoice, LoadedSettings, PullOptions, SearchBox, SessionLayout, Settings, SettingsStore, Workspace, RECENT_SEARCH_LIMIT};
 use crate::vcs::branches::PullRequest;
 use crate::vcs::history::{HistoryScope, HISTORY_PAGE};
 use crate::vcs::branches::BranchAction;
@@ -486,6 +486,7 @@ struct Desktop {
     details_open: bool,
     checking_keys: Option<KeyScope>,
     notice: String,
+    recent_search_target: Option<SearchBox>,
     status_text: String,
     status_details: String,
     closing: bool,
@@ -520,6 +521,7 @@ pub(super) fn run(window: Window, library_directory: PathBuf) {
         context: None,
         details_open: false,
         checking_keys: None,
+        recent_search_target: None,
         notice: String::new(),
         status_text: String::new(),
         status_details: String::new(),
@@ -540,6 +542,7 @@ pub(super) fn run(window: Window, library_directory: PathBuf) {
             Event::Resize => desktop.window.layout(),
             Event::SessionLayoutChanged => desktop.save_layout_if_changed(),
             Event::ToggleReferenceGroup { row, expand } => desktop.toggle_reference_folder(row, expand),
+            Event::RememberSearch(search) => desktop.remember_search(search),
             Event::RenderDiff => desktop.window.render_diff_batch(),
             Event::DiffPointer => desktop.window.update_patch_buttons(),
             Event::CopyDiff { control, as_diff } => desktop.copy_diff(control, as_diff),
@@ -832,7 +835,7 @@ impl Desktop {
         }
         else {
             self.window
-                .display_browser(&Browser::default(), None, "Repositories");
+                .display_browser(&Browser::default(), None, "Repositories", self.settings.searches.reference_regex);
             self.window.set_text(DESCRIPTION, "");
             self.window.set_text(LOCAL_PAGE, "Local Changes");
             self.window.set_text(TITLE, &self.settings.workspace().name);
@@ -1013,11 +1016,13 @@ impl Desktop {
         else {
             "Working copy"
         };
-        self.window.show_file_filter(
+        self.window.show_search(
+            SearchBox::Files,
             self.settings.file_list.regex_filter,
             view.snapshot.as_ref().is_some_and(|files| files.filter_error.is_some()),
         );
-        self.window.show_history_search(
+        self.window.show_search(
+            SearchBox::History,
             self.settings.history.regex_search,
             crate::vcs::compile_search(&view.browser.search, self.settings.history.regex_search).is_err(),
         );
@@ -1493,6 +1498,58 @@ impl Desktop {
         }
     }
 
+    fn remember_search(&mut self, search: SearchBox) {
+        let text = self.window.text(SEARCH_CONTROLS[search as usize].field);
+        let regex = self.settings.search_regex(search);
+        if text.trim().is_empty() || crate::vcs::compile_search(&text, regex).is_err() {
+            return;
+        }
+        let mut searches = self.settings.searches.clone();
+        if searches.remember(search, &text, regex) {
+            let mut settings = (*self.settings).clone();
+            settings.searches = searches;
+            self.save_settings(settings, true);
+        }
+    }
+
+    fn pick_recent_search(&mut self, index: usize) {
+        let Some(search) = self.recent_search_target.take() else {
+            return;
+        };
+        let Some(entry) = self.settings.searches.recent(search).get(index).cloned() else {
+            return;
+        };
+        let regex_changed = self.settings.search_regex(search) != entry.regex;
+        let mut settings = (*self.settings).clone();
+        *settings.search_regex_mut(search) = entry.regex;
+        settings.searches.remember(search, &entry.text, entry.regex);
+        self.save_settings(settings, true);
+        if regex_changed {
+            self.search_regex_changed(search);
+        }
+        let field = SEARCH_CONTROLS[search as usize].field;
+        self.window.set_text(field, &entry.text);
+        self.window.focus(field);
+    }
+
+    fn search_regex_changed(&mut self, search: SearchBox) {
+        match search {
+            SearchBox::Files => {
+                if let Some(repository) = self.active() {
+                    self.rebuild_files(repository);
+                }
+            }
+            SearchBox::History => {
+                for view in self.views.values_mut() {
+                    view.browser.restart_history();
+                }
+            }
+            SearchBox::References => {}
+        }
+        self.update_browser();
+        self.controls();
+    }
+
     fn update_browser(&mut self) {
         let Some(repository) = self.active() else {
             return;
@@ -1519,11 +1576,7 @@ impl Desktop {
                 (read, reader)
             })
         });
-        self.window.display_browser(
-            browser,
-            Some(repository.kind),
-            &repository.name(),
-        );
+        self.window.display_browser(browser, Some(repository.kind), &repository.name(), self.settings.searches.reference_regex);
         for (read, reader) in pending.into_iter().flatten() {
             let repository = repository.clone();
             self.background(move || Reply::History(repository, generation, read, reader()));
@@ -1748,7 +1801,23 @@ impl Desktop {
             }
             FILE_LIST_MENU => self.window.show_file_list_menu(self.settings.file_list),
             HISTORY_MENU => self.window.show_history_menu(self.settings.history),
-            SHOW_STASHES..=HISTORY_REGEX => {
+            id if search_controls(id).is_some_and(|controls| controls.regex == id) => {
+                let search = search_controls(id).unwrap().search;
+                let mut settings = (*self.settings).clone();
+                let regex = settings.search_regex_mut(search);
+                *regex = !*regex;
+                self.save_settings(settings, true);
+                self.search_regex_changed(search);
+            }
+            id if search_controls(id).is_some_and(|controls| controls.recent == id) => {
+                let controls = search_controls(id).unwrap();
+                self.recent_search_target = Some(controls.search);
+                self.window.show_recent_searches(controls.field, self.settings.searches.recent(controls.search));
+            }
+            id if (RECENT_SEARCH_PICK..RECENT_SEARCH_PICK + RECENT_SEARCH_LIMIT as i32).contains(&id) => {
+                self.pick_recent_search((id - RECENT_SEARCH_PICK) as usize);
+            }
+            SHOW_STASHES..=FIRST_PARENT => {
                 let mut settings = (*self.settings).clone();
                 let options = &mut settings.history;
                 let toggled = match id {
@@ -1756,8 +1825,7 @@ impl Desktop {
                     SHOW_OTHER_REFS => &mut options.show_other_refs,
                     SHOW_REMOTES => &mut options.show_remotes,
                     SHOW_TAGS => &mut options.show_tags,
-                    FIRST_PARENT => &mut options.first_parent,
-                    _ => &mut options.regex_search,
+                    _ => &mut options.first_parent,
                 };
                 *toggled = !*toggled;
                 self.save_settings(settings, true);
@@ -1780,7 +1848,6 @@ impl Desktop {
                     SORT_STATUS => options.sort = FileSort::Status,
                     SORT_EXTENSION => options.sort = FileSort::Extension,
                     SORT_DESCENDING => options.descending = !options.descending,
-                    FILTER_REGEX => options.regex_filter = !options.regex_filter,
                     _ => return,
                 }
                 if *options != self.settings.file_list {

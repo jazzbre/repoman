@@ -169,34 +169,53 @@ impl Window {
                     wide(&label.replace('&', "&&")).as_ptr(),
                 );
             }
-            // Menu calls can send WM_MEASUREITEM back to main_proc, which borrows the surface.
-            let (chrome, font, mut menu_items) = {
-                let mut surface = self.surface.borrow_mut();
-                (surface.chrome, surface.fonts.normal, std::mem::take(&mut surface.menu_items))
-            };
-            SetMenuInfo(
-                menu,
-                &MENUINFO {
-                    cbSize: size_of::<MENUINFO>() as u32,
-                    fMask: MIM_STYLE | MIM_BACKGROUND,
-                    dwStyle: MNS_MODELESS,
-                    hbrBack: chrome,
-                    ..zeroed()
-                },
-            );
-            menu_items.retain(|entry| entry.menu != menu);
-            append_menu_items(self.handle, font, menu, false, &mut menu_items);
-            self.surface.borrow_mut().menu_items = menu_items;
-            TrackPopupMenuEx(
-                menu,
-                TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON,
-                point.0,
-                point.1,
-                self.handle,
-                null(),
-            );
+            self.track_owner_drawn_menu(menu, point.0, point.1, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON);
         }
     }
+
+    pub fn show_recent_searches(&self, field: i32, recent: &[RecentSearch]) {
+        unsafe {
+            let menu = self.recent_search_menu;
+            EndMenu();
+            while GetMenuItemCount(menu) > 0 {
+                DeleteMenu(menu, 0, MF_BYPOSITION);
+            }
+            for (index, entry) in recent.iter().enumerate() {
+                let regex_marker = if entry.regex { "\t.*" } else { "" };
+                let label = format!("{}{regex_marker}", entry.text.replace('&', "&&").replace('\t', " "));
+                AppendMenuW(menu, MF_STRING, (RECENT_SEARCH_PICK + index as i32) as usize, wide(&label).as_ptr());
+            }
+            if recent.is_empty() {
+                AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w!("No recent searches"));
+            }
+            let mut bounds: RECT = zeroed();
+            GetWindowRect(self.control(field), &mut bounds);
+            self.track_owner_drawn_menu(menu, bounds.left, bounds.bottom, TPM_LEFTALIGN | TPM_TOPALIGN);
+        }
+    }
+
+    unsafe fn track_owner_drawn_menu(&self, menu: HMENU, x: i32, y: i32, flags: u32) {
+        // Menu calls can send WM_MEASUREITEM back to main_proc, which borrows the surface.
+        let (chrome, font, mut menu_items) = {
+            let mut surface = self.surface.borrow_mut();
+            (surface.chrome, surface.fonts.normal, std::mem::take(&mut surface.menu_items))
+        };
+        SetMenuInfo(
+            menu,
+            &MENUINFO {
+                cbSize: size_of::<MENUINFO>() as u32,
+                fMask: MIM_STYLE | MIM_BACKGROUND,
+                dwStyle: MNS_MODELESS,
+                hbrBack: chrome,
+                ..zeroed()
+            },
+        );
+        menu_items.retain(|entry| entry.menu != menu);
+        append_menu_items(self.handle, font, menu, false, &mut menu_items);
+        self.surface.borrow_mut().menu_items = menu_items;
+        TrackPopupMenuEx(menu, flags, x, y, self.handle, null());
+    }
+
     pub fn show_history_menu(&self, options: HistoryOptions) {
         self.show_option_menu(self.history_menu, HISTORY_MENU, &[
             (SHOW_REMOTES, options.show_remotes),

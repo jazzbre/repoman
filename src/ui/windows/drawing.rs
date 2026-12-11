@@ -24,10 +24,7 @@ pub(super) struct Surface {
     pub diff: Option<Arc<FormattedDiff>>,
     pub menu_patch_target: Option<(usize, usize)>,
     pub menu_conflict_block: Option<usize>,
-    pub file_filter_regex: bool,
-    pub file_filter_invalid: bool,
-    pub history_search_regex: bool,
-    pub history_search_invalid: bool,
+    pub search_states: [SearchState; 3],
     pub sequence_can_skip: Option<bool>,
     pub message: String,
     pub page: Page,
@@ -49,6 +46,12 @@ pub(super) struct Surface {
     pub chrome: HBRUSH,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchState {
+    pub regex: bool,
+    pub invalid: bool,
+}
+
 impl Surface {
     pub unsafe fn new(window: HWND) -> Self {
         Self {
@@ -61,10 +64,7 @@ impl Surface {
             diff: None,
             menu_patch_target: None,
             menu_conflict_block: None,
-            file_filter_regex: false,
-            file_filter_invalid: false,
-            history_search_regex: false,
-            history_search_invalid: false,
+            search_states: Default::default(),
             sequence_can_skip: None,
             message: String::new(),
             page: Page::Local,

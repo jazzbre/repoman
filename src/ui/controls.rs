@@ -1,3 +1,4 @@
+use crate::settings::SearchBox;
 use crate::vcs::{branches::BranchAction, Action, RemoteCheckout};
 
 pub const WORKSPACE: i32 = 101;
@@ -98,6 +99,28 @@ pub const FIRST_PARENT: i32 = 234;
 pub const HISTORY_REGEX: i32 = 235;
 pub const ACTIVITY_LOG: i32 = 236;
 pub const CLEAN_UP: i32 = 237;
+pub const REFERENCE_REGEX: i32 = 400;
+pub const RECENT_REFERENCES: i32 = 401;
+pub const RECENT_FILES: i32 = 402;
+pub const RECENT_HISTORY: i32 = 403;
+pub const RECENT_SEARCH_PICK: i32 = 410;
+
+pub struct SearchControls {
+    pub search: SearchBox,
+    pub field: i32,
+    pub regex: i32,
+    pub recent: i32,
+}
+
+pub const SEARCH_CONTROLS: [SearchControls; 3] = [
+    SearchControls { search: SearchBox::References, field: REF_FILTER, regex: REFERENCE_REGEX, recent: RECENT_REFERENCES },
+    SearchControls { search: SearchBox::Files, field: FILE_FILTER, regex: FILTER_REGEX, recent: RECENT_FILES },
+    SearchControls { search: SearchBox::History, field: HISTORY_SEARCH, regex: HISTORY_REGEX, recent: RECENT_HISTORY },
+];
+
+pub fn search_controls(id: i32) -> Option<&'static SearchControls> {
+    SEARCH_CONTROLS.iter().find(|controls| [controls.field, controls.regex, controls.recent].contains(&id))
+}
 
 pub const TOOLBAR_BUTTONS: [(i32, Action); 5] = [
     (FETCH, Action::Fetch),
@@ -225,4 +248,5 @@ pub enum Event {
     CopyDiff { control: i32, as_diff: bool },
     ReturnedToApp,
     ToggleReferenceGroup { row: usize, expand: Option<bool> },
+    RememberSearch(SearchBox),
 }

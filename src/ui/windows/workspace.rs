@@ -713,14 +713,10 @@ impl Window {
                 SetWindowSubclass(list, Some(diff_scroll), 1, 0);
             }
         }
-        for id in [MESSAGE, DESCRIPTION, REF_FILTER] {
+        for id in [MESSAGE, DESCRIPTION] {
             dialog::style_edit(self.control(id));
         }
-        for (id, hint) in [
-            (MESSAGE, "Commit subject"),
-            (DESCRIPTION, "Description"),
-            (REF_FILTER, "Filter references"),
-        ] {
+        for (id, hint) in [(MESSAGE, "Commit subject"), (DESCRIPTION, "Description")] {
             self.send(id, 0x1501, 1, wide(hint).as_ptr() as isize);
             self.send(
                 id,
@@ -729,7 +725,11 @@ impl Window {
                 (units(self.handle, 6) * 65537) as isize,
             );
         }
-        for (id, cue) in [(FILE_FILTER, "Filter files"), (HISTORY_SEARCH, "Search SHA, branch, author, message or path")] {
+        for (id, cue) in [
+            (REF_FILTER, "Filter references"),
+            (FILE_FILTER, "Filter files"),
+            (HISTORY_SEARCH, "Search SHA, branch, author, message or path"),
+        ] {
             self.send(id, 0x1501, 1, wide(cue).as_ptr() as isize);
             self.send(
                 id,
@@ -1074,7 +1074,7 @@ impl Window {
         }
     }
 
-    pub fn display_browser(&mut self, browser: &Browser, provider: Option<ProviderKind>, name: &str) {
+    pub fn display_browser(&mut self, browser: &Browser, provider: Option<ProviderKind>, name: &str, reference_regex: bool) {
         let colors = palette();
         let git = provider.is_none_or(|kind| kind == ProviderKind::Git);
         if self.surface.borrow().provider != provider {
@@ -1198,7 +1198,7 @@ impl Window {
             HistoryScope::Reference(reference) | HistoryScope::File(reference) => Some(reference.as_str()),
             HistoryScope::All => None,
         };
-        self.update_references(browser.log.as_ref(), git, selected_reference, &browser.reference_toggles);
+        self.update_references(browser.log.as_ref(), git, selected_reference, &browser.reference_toggles, reference_regex);
         if layout_changed {
             self.send(
                 REVISION_FILES,
@@ -1425,8 +1425,12 @@ impl Window {
         git: bool,
         selected: Option<&str>,
         toggles: &std::collections::HashSet<String>,
+        reference_regex: bool,
     ) {
-        let filter = self.text(REF_FILTER).to_lowercase();
+        let filter = (self.text(REF_FILTER), reference_regex);
+        let compiled = crate::vcs::compile_search(&filter.0, reference_regex);
+        self.show_search(SearchBox::References, reference_regex, compiled.is_err());
+        let filter = if compiled.is_ok() { filter } else { self.ref_filter.clone() };
         let unchanged = self.refs_initialized
             && filter == self.ref_filter
             && *toggles == self.reference_toggles
@@ -1443,6 +1447,9 @@ impl Window {
         if !unchanged {
             self.reference_toggles.clone_from(toggles);
             self.refs_initialized = true;
+            if let Ok(pattern) = compiled {
+                self.ref_pattern = pattern;
+            }
             self.ref_filter = filter;
             self.reference_git = git;
             self.rebuild_reference_rows(true);
@@ -1469,7 +1476,7 @@ impl Window {
                         continue;
                     }
                     if !self.reference_git {
-                        if !log.project_url.is_empty() && log.project_url.to_lowercase().contains(&self.ref_filter) {
+                        if !log.project_url.is_empty() && self.ref_pattern.as_ref().is_none_or(|pattern| pattern.is_match(&log.project_url)) {
                             rows.push(ReferenceRow::ProjectUrl);
                         }
                         continue;
@@ -1479,7 +1486,7 @@ impl Window {
                     let mut members: Vec<usize> = (0..member_count)
                         .filter(|&index| {
                             (*group == "Submodules" || references[index].group == *group)
-                                && (self.ref_filter.is_empty() || log.tree_name(group, index).to_lowercase().contains(&self.ref_filter))
+                                && self.ref_pattern.as_ref().is_none_or(|pattern| pattern.is_match(log.tree_name(group, index)))
                         })
                         .collect();
                     if *group == "Stashes" {
@@ -1487,7 +1494,7 @@ impl Window {
                         continue;
                     }
                     members.sort_by(|&left, &right| reference_order(log.tree_name(group, left), log.tree_name(group, right)));
-                    let filtering = !self.ref_filter.is_empty();
+                    let filtering = self.ref_pattern.is_some();
                     let toggles = &self.reference_toggles;
                     let current_branch = references
                         .iter()
@@ -1556,7 +1563,7 @@ impl Window {
                     collapsed.push(group);
                 }
             }
-            Some(ReferenceRow::Folder { group, index, end, expanded, .. }) if self.ref_filter.is_empty() => {
+            Some(ReferenceRow::Folder { group, index, end, expanded, .. }) if self.ref_pattern.is_none() => {
                 if expand.is_some_and(|expand| expand == expanded) {
                     return None;
                 }

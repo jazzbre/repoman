@@ -29,7 +29,7 @@ mod conflict_view;
 mod workspace;
 use super::controls::*;
 use super::controls::{SORT_DESCENDING, VIEW_LIST};
-use crate::settings::{FileListOptions, FileSort};
+use crate::settings::{FileListOptions, FileSort, RecentSearch, SearchBox, RECENT_SEARCH_LIMIT};
 use crate::ui::working_files::{filename, WorkingFiles};
 use crate::settings::{Appearance, ColorScheme, FontChoice, PaneDividers, SavedWindow, SessionLayout};
 use crate::ui::browser::{Browser, Inspector, Page};
@@ -191,6 +191,11 @@ unsafe extern "system" fn main_proc(
         WM_COMMAND => {
             let id = (parameter & 0xffff) as i32;
             let notification = (parameter >> 16) as u32;
+            if notification == EN_KILLFOCUS {
+                if let Some(controls) = SEARCH_CONTROLS.iter().find(|controls| controls.field == id) {
+                    queue(window, Event::RememberSearch(controls.search));
+                }
+            }
             let relevant = match id {
                 WORKSPACE => notification == CBN_SELCHANGE,
                 REPOSITORIES => notification == LBN_SELCHANGE,
@@ -621,13 +626,15 @@ pub struct Window {
     file_list_menu: HMENU,
     history_menu: HMENU,
     context_menu: HMENU,
+    recent_search_menu: HMENU,
     appearance: Appearance,
     diff_header: String,
     diff_chunk_buffer: Vec<u8>,
     icons: [HICON; 2],
     surface: Box<RefCell<Surface>>,
     selected_list: Cell<i32>,
-    ref_filter: String,
+    ref_filter: (String, bool),
+    ref_pattern: Option<regex::Regex>,
     reference_git: bool,
     selected_reference: Option<String>,
     reference_toggles: std::collections::HashSet<String>,
@@ -697,13 +704,15 @@ impl Window {
                 file_list_menu: LoadMenuW(GetModuleHandleW(null()), 11 as *const u16),
                 history_menu: LoadMenuW(GetModuleHandleW(null()), 12 as *const u16),
                 context_menu: CreatePopupMenu(),
+                recent_search_menu: CreatePopupMenu(),
                 appearance: Appearance::default(),
                 diff_header: diff_header(&Appearance::default()),
                 diff_chunk_buffer: Vec::new(),
                 icons,
                 surface,
                 selected_list: Cell::new(CHANGES),
-                ref_filter: String::new(),
+                ref_filter: (String::new(), false),
+                ref_pattern: None,
                 reference_git: true,
                 selected_reference: None,
                 reference_toggles: Default::default(),
@@ -779,6 +788,13 @@ impl Window {
             SetWindowTextW(self.control(id), wide(text).as_ptr());
         }
     }
+    pub fn focus(&self, id: i32) {
+        unsafe {
+            SetFocus(self.control(id));
+            let length = GetWindowTextLengthW(self.control(id));
+            self.send(id, EM_SETSEL, length as usize, length as isize);
+        }
+    }
     pub fn show_sequence(&self, sequence: Option<(&str, bool)>) {
         if let Some((text, _)) = sequence {
             if self.text(SEQUENCE_LABEL) != text {
@@ -848,11 +864,11 @@ impl Window {
             if (SHOW_STASHES..=FIRST_PARENT).contains(&id) {
                 return self.command_enabled(HISTORY_MENU);
             }
-            if id == FILTER_REGEX {
-                return self.command_enabled(FILE_FILTER);
+            if let Some(controls) = search_controls(id).filter(|controls| controls.field != id) {
+                return self.command_enabled(controls.field);
             }
-            if id == HISTORY_REGEX {
-                return self.command_enabled(HISTORY_SEARCH);
+            if (RECENT_SEARCH_PICK..RECENT_SEARCH_PICK + RECENT_SEARCH_LIMIT as i32).contains(&id) {
+                return true;
             }
             if id == FILE_OPEN {
                 return IsWindowEnabled(self.control(REVISION_FILES)) != 0;
@@ -1337,6 +1353,19 @@ impl Window {
                 if self.route_unlock_message(&message) {
                     continue;
                 }
+                let focused_search = SEARCH_CONTROLS.iter().find(|controls| self.control(controls.field) == GetFocus());
+                if let Some(controls) = focused_search.filter(|_| matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN)) {
+                    let control = GetKeyState(VK_CONTROL as i32) < 0;
+                    match message.wParam as u16 {
+                        VK_DOWN => return Some(Event::Command(controls.recent)),
+                        VK_RETURN if !control => return Some(Event::RememberSearch(controls.search)),
+                        VK_ESCAPE => {
+                            SetWindowTextW(GetFocus(), w!(""));
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
                 if message.message == WM_KEYDOWN {
                     let control = GetKeyState(VK_CONTROL as i32) < 0;
                     let diff_focus = [DIFF, SPLIT_OLD, SPLIT_NEW].into_iter().find(|id| self.control(*id) == GetFocus());
@@ -1394,10 +1423,6 @@ impl Window {
                                 self.send(id, EM_SETSEL, 0, -1);
                                 continue;
                             }
-                        }
-                        VK_ESCAPE if [self.control(FILE_FILTER), self.control(HISTORY_SEARCH)].contains(&GetFocus()) => {
-                            SetWindowTextW(GetFocus(), w!(""));
-                            continue;
                         }
                         VK_RETURN if control => return Some(Event::Command(COMMIT)),
                         0x4F if control => return Some(Event::Command(ADD_REPO)),

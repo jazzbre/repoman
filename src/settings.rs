@@ -162,8 +162,65 @@ impl PullOptions {
     }
 }
 
+pub const RECENT_SEARCH_LIMIT: usize = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchBox {
+    References,
+    Files,
+    History,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentSearch {
+    pub text: String,
+    #[serde(default)]
+    pub regex: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Searches {
+    pub reference_regex: bool,
+    pub references: Vec<RecentSearch>,
+    pub files: Vec<RecentSearch>,
+    pub history: Vec<RecentSearch>,
+}
+
+impl Searches {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn recent(&self, search: SearchBox) -> &[RecentSearch] {
+        match search {
+            SearchBox::References => &self.references,
+            SearchBox::Files => &self.files,
+            SearchBox::History => &self.history,
+        }
+    }
+
+    pub fn remember(&mut self, search: SearchBox, text: &str, regex: bool) -> bool {
+        let recent = match search {
+            SearchBox::References => &mut self.references,
+            SearchBox::Files => &mut self.files,
+            SearchBox::History => &mut self.history,
+        };
+        if text.is_empty() || recent.first().is_some_and(|newest| newest.text == text && newest.regex == regex) {
+            return false;
+        }
+        let lowercase = text.to_lowercase();
+        recent.retain(|entry| entry.text.to_lowercase() != lowercase);
+        recent.insert(0, RecentSearch { text: text.to_owned(), regex });
+        recent.truncate(RECENT_SEARCH_LIMIT);
+        true
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default, skip_serializing_if = "Searches::is_default")]
+    pub searches: Searches,
     #[serde(default, skip_serializing_if = "FileListOptions::is_default")]
     pub file_list: FileListOptions,
     #[serde(default, skip_serializing_if = "PullOptions::is_default")]
@@ -191,6 +248,7 @@ impl Default for Settings {
             pull: PullOptions::default(),
             branch: BranchOptions::default(),
             history: HistoryOptions::default(),
+            searches: Searches::default(),
             workspaces: vec![Workspace::new("Personal".into())],
             active_workspace: 0,
             ssh_keys: Vec::new(),
@@ -217,6 +275,22 @@ impl Settings {
             return keys;
         }
         self.workspace_keys()
+    }
+
+    pub fn search_regex(&self, search: SearchBox) -> bool {
+        match search {
+            SearchBox::References => self.searches.reference_regex,
+            SearchBox::Files => self.file_list.regex_filter,
+            SearchBox::History => self.history.regex_search,
+        }
+    }
+
+    pub fn search_regex_mut(&mut self, search: SearchBox) -> &mut bool {
+        match search {
+            SearchBox::References => &mut self.searches.reference_regex,
+            SearchBox::Files => &mut self.file_list.regex_filter,
+            SearchBox::History => &mut self.history.regex_search,
+        }
     }
 
     pub fn workspace_keys(&self) -> &[PathBuf] {

@@ -3,21 +3,23 @@ use windows_sys::Win32::UI::Shell::DefSubclassProc;
 
 pub(super) const SEARCH_MARGIN: i32 = 24;
 const BUTTON_WIDTH: i32 = 22;
-pub(super) const BUTTONS_MARGIN: i32 = BUTTON_WIDTH * 2 + 2;
+pub(super) const BUTTONS_MARGIN: i32 = BUTTON_WIDTH * 3 + 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FilterButton {
     Clear,
     Regex,
+    Recent,
 }
 
-unsafe fn button_bounds(window: HWND) -> [(FilterButton, RECT); 2] {
+unsafe fn button_bounds(window: HWND) -> [(FilterButton, RECT); 3] {
     let mut bounds: RECT = zeroed();
     GetClientRect(window, &mut bounds);
     let width = workspace::units(window, BUTTON_WIDTH);
-    let regex = rect(bounds.right - width - 1, bounds.top + 1, bounds.right - 1, bounds.bottom - 1);
+    let recent = rect(bounds.right - width - 1, bounds.top + 1, bounds.right - 1, bounds.bottom - 1);
+    let regex = rect(recent.left - width, recent.top, recent.left, recent.bottom);
     let clear = rect(regex.left - width, regex.top, regex.left, regex.bottom);
-    [(FilterButton::Clear, clear), (FilterButton::Regex, regex)]
+    [(FilterButton::Clear, clear), (FilterButton::Regex, regex), (FilterButton::Recent, recent)]
 }
 
 unsafe fn button_at(window: HWND, point: POINT) -> Option<FilterButton> {
@@ -30,8 +32,8 @@ unsafe fn button_at(window: HWND, point: POINT) -> Option<FilterButton> {
 }
 
 unsafe fn invalidate_buttons(window: HWND) {
-    let [(_, clear), (_, regex)] = button_bounds(window);
-    let area = rect(clear.left, clear.top, regex.right, regex.bottom);
+    let [(_, clear), _, (_, recent)] = button_bounds(window);
+    let area = rect(clear.left, clear.top, recent.right, recent.bottom);
     InvalidateRect(window, &area, 0);
 }
 
@@ -55,9 +57,11 @@ pub(super) unsafe extern "system" fn filter_box(
                     SetFocus(window);
                     return 0;
                 }
-                Some(FilterButton::Regex) => {
-                    let command = if GetDlgCtrlID(window) == HISTORY_SEARCH { HISTORY_REGEX } else { FILTER_REGEX };
-                    PostMessageW(GetParent(window), WM_COMMAND, command as usize, 0);
+                Some(button @ (FilterButton::Regex | FilterButton::Recent)) => {
+                    if let Some(controls) = search_controls(GetDlgCtrlID(window)) {
+                        let command = if button == FilterButton::Regex { controls.regex } else { controls.recent };
+                        PostMessageW(GetParent(window), WM_COMMAND, command as usize, 0);
+                    }
                     return 0;
                 }
                 None => {}
@@ -103,12 +107,10 @@ unsafe fn paint(window: HWND, dc: HDC) {
     let Some(surface) = surface(GetParent(window)).and_then(|surface| surface.try_borrow().ok()) else {
         return;
     };
-    let (regex, invalid) = if GetDlgCtrlID(window) == HISTORY_SEARCH {
-        (surface.history_search_regex, surface.history_search_invalid)
-    }
-    else {
-        (surface.file_filter_regex, surface.file_filter_invalid)
+    let Some(controls) = search_controls(GetDlgCtrlID(window)) else {
+        return;
     };
+    let SearchState { regex, invalid } = surface.search_states[controls.search as usize];
     let colors = palette();
     let mut bounds: RECT = zeroed();
     GetClientRect(window, &mut bounds);
@@ -143,6 +145,9 @@ unsafe fn paint(window: HWND, dc: HDC) {
                 };
                 label(dc, surface.fonts.bold, ink, ".*", area, DT_CENTER);
             }
+            FilterButton::Recent => {
+                label(dc, surface.fonts.small_icon, quiet_ink, "\u{e70d}", area, DT_CENTER);
+            }
         }
     }
     let border = if invalid && enabled {
@@ -158,25 +163,14 @@ unsafe fn paint(window: HWND, dc: HDC) {
 }
 
 impl Window {
-    pub fn show_history_search(&self, regex: bool, invalid: bool) {
+    pub fn show_search(&self, search: SearchBox, regex: bool, invalid: bool) {
+        let state = SearchState { regex, invalid };
         let mut surface = self.surface.borrow_mut();
-        if (surface.history_search_regex, surface.history_search_invalid) == (regex, invalid) {
+        if surface.search_states[search as usize] == state {
             return;
         }
-        surface.history_search_regex = regex;
-        surface.history_search_invalid = invalid;
+        surface.search_states[search as usize] = state;
         drop(surface);
-        unsafe { InvalidateRect(self.control(HISTORY_SEARCH), null(), 0) };
-    }
-
-    pub fn show_file_filter(&self, regex: bool, invalid: bool) {
-        let mut surface = self.surface.borrow_mut();
-        if (surface.file_filter_regex, surface.file_filter_invalid) == (regex, invalid) {
-            return;
-        }
-        surface.file_filter_regex = regex;
-        surface.file_filter_invalid = invalid;
-        drop(surface);
-        unsafe { InvalidateRect(self.control(FILE_FILTER), null(), 0) };
+        unsafe { InvalidateRect(self.control(SEARCH_CONTROLS[search as usize].field), null(), 0) };
     }
 }

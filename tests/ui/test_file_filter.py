@@ -43,7 +43,7 @@ def body():
 
     type_filter(r"^src/.*\.rs$")
     headings("Unstaged (0 of 4)", "Staged (0 of 1)")
-    click_filter_button(0)
+    click_filter_button(1)
     headings("Unstaged (2 of 4)", "Staged (1 of 1)")
     wait(lambda: saved_library().get("file_list", {}).get("regex_filter") is True, "regex toggle saved")
     shot(main, "filter-regex.png", [ID.FILE_FILTER, ID.CHANGES])
@@ -58,7 +58,7 @@ def body():
     shot(main, "filter-tree.png", [ID.FILE_FILTER, ID.CHANGES])
     command(ID.VIEW_LIST)
 
-    click_filter_button(1)
+    click_filter_button(2)
     headings("Unstaged (4)", "Staged (1)")
     assert label(ID.FILE_FILTER) == ""
     wait(lambda: count() == 4, "clearing restores the list")
