@@ -102,6 +102,15 @@ pub struct Client {
 
 impl Client {
     pub fn new(kind: ProviderKind, root: &Path, keys: &[PathBuf]) -> Self {
+        Self::build(kind, root, keys, true)
+    }
+
+    // git stash push -u cleans untracked files through a ":/" pathspec, which literal pathspecs turn into a no-op.
+    pub fn git_with_pathspec_magic(root: &Path, keys: &[PathBuf]) -> Self {
+        Self::build(ProviderKind::Git, root, keys, false)
+    }
+
+    fn build(kind: ProviderKind, root: &Path, keys: &[PathBuf], literal_pathspecs: bool) -> Self {
         let mut command = Command::new(match kind {
             ProviderKind::Git => "git",
             ProviderKind::Svn => "svn",
@@ -117,9 +126,10 @@ impl Client {
         }
         match kind {
             ProviderKind::Git => {
-                command
-                    .args(["--literal-pathspecs", "--no-pager"])
-                    .env("GIT_TERMINAL_PROMPT", "0");
+                if literal_pathspecs {
+                    command.arg("--literal-pathspecs");
+                }
+                command.arg("--no-pager").env("GIT_TERMINAL_PROMPT", "0");
             }
             ProviderKind::Svn => {
                 command.arg("--non-interactive");

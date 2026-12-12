@@ -2,6 +2,7 @@ use super::*;
 use crate::vcs::branches::{self, BranchAction, BranchOptions, MergeKind, MERGE_KINDS};
 use crate::vcs::history::Reference;
 use crate::vcs::revisions::{self, Replay, ResetMode, RevisionAction, RevisionRequest, MAINLINE_PARENTS, RESET_MODES};
+use crate::vcs::stashes::{self, StashAction, StashRequest};
 use crate::vcs::submodules::{self, Addition, InsideChanges, Submodule, SubmoduleAction, SubmoduleState};
 use crate::vcs::{can_save_as_patch, Change, PatchSource, Resolution};
 
@@ -13,6 +14,8 @@ const REPLAY_NO_COMMIT_FIELD: usize = 1;
 const REPLAY_PARENT_FIELD: usize = 2;
 const COPY_DESTINATION_FIELD: usize = 1;
 const COPY_MESSAGE_FIELD: usize = 2;
+const STASH_UNTRACKED_FIELD: usize = 1;
+const STASH_KEEP_STAGED_FIELD: usize = 2;
 
 #[derive(Clone)]
 enum Target {
@@ -32,6 +35,7 @@ enum Target {
         branch: Option<String>,
     },
     Submodule(Option<Submodule>),
+    Stash(Option<Reference>),
     FileList,
 }
 
@@ -49,6 +53,7 @@ pub(super) struct ContextRequest {
     options: BranchOptions,
     addition: Option<Addition>,
     revision: Option<RevisionRequest>,
+    stash: Option<StashRequest>,
     submodule_discard: SubmoduleDiscard,
 }
 
@@ -90,7 +95,7 @@ impl ContextSelection {
     pub(super) fn update_menu(&self, window: &Window, view: &RepositoryView, dialog_open: bool) {
         let current = match &self.target {
             Target::Files { files, .. } => window.shows_files(files),
-            Target::Branch { .. } | Target::Revisions { .. } | Target::Submodule(_) | Target::FileList => true,
+            Target::Branch { .. } | Target::Revisions { .. } | Target::Submodule(_) | Target::Stash(_) | Target::FileList => true,
         };
         let browsing = current && !dialog_open && view.operation.allows_browsing();
         let ready = browsing && view.ready_for_command() && view.error.is_none();
@@ -112,6 +117,11 @@ impl ContextSelection {
             UpdateSubmodule => return Some(Action::Submodule(SubmoduleAction::Update)),
             SyncSubmodule => return Some(Action::Submodule(SubmoduleAction::Sync)),
             AddSubmodule => return Some(Action::Submodule(SubmoduleAction::Add)),
+            StashChanges | StashFiles => return Some(Action::Stash(StashAction::Save)),
+            StashApply => return Some(Action::Stash(StashAction::Apply)),
+            StashPop => return Some(Action::Stash(StashAction::Pop)),
+            StashDrop => return Some(Action::Stash(StashAction::Drop)),
+            StashRename => return Some(Action::Stash(StashAction::Rename)),
             _ => {}
         }
         let Target::Files { areas, .. } = &self.target else {
@@ -240,6 +250,16 @@ impl ContextSelection {
                 add(SyncSubmodule, "Sync All Submodule URLs".into());
                 add(AddSubmodule, "Add Submodule…".into());
             }
+            Target::Stash(None) => add(StashChanges, "Stash Changes…".into()),
+            Target::Stash(Some(_)) => {
+                add(StashApply, "Apply Stash".into());
+                add(StashPop, "Pop Stash".into());
+                add(StashRename, "Rename Stash…".into());
+                add(StashDrop, "Drop Stash…".into());
+                add(SavePatch, "Save as Patch…".into());
+                add(CopyPatch, "Copy as Patch".into());
+                add(CopyBranch, "Copy Stash Message\tCtrl+C".into());
+            }
             Target::FileList => add(ApplyPatch, "Apply Patch…".into()),
             Target::Files {
                 files,
@@ -288,6 +308,9 @@ impl ContextSelection {
                 }
                 if git && all(Area::Staged) {
                     add(Unstage, "Unstage".into());
+                }
+                if git && areas.iter().all(|area| matches!(area, Area::Working | Area::Staged | Area::Untracked)) {
+                    add(StashFiles, "Stash Selected Files…".into());
                 }
                 if !git && all(Area::Untracked) {
                     add(Prepare, "Add".into());
@@ -380,8 +403,13 @@ impl Desktop {
                 return;
             };
             if let Some((branch, point)) = self.window.context_branch(point) {
-                let current = log.current_branch().map(|branch| branch.target.clone());
-                (Target::Branch { branch, current }, point)
+                if branch.group == "Stashes" {
+                    (Target::Stash(Some(branch)), point)
+                }
+                else {
+                    let current = log.current_branch().map(|branch| branch.target.clone());
+                    (Target::Branch { branch, current }, point)
+                }
             }
             else if let Some((submodule, point)) = self.window.context_submodule(point) {
                 (Target::Submodule(submodule), point)
@@ -414,11 +442,20 @@ impl Desktop {
             else {
                 format!("{} revisions", selected.len())
             };
-            let target = Target::Revisions {
-                ids: selected.iter().map(|revision| revision.id.clone()).collect(),
-                summary,
-                has_merge: selected.iter().any(|revision| revision.parents.len() > 1),
-                branch: log.current_branch().map(|branch| branch.name.clone()),
+            let stash = log
+                .references
+                .iter()
+                .find(|reference| reference.group == "Stashes" && selected.len() == 1 && reference.target == first.id);
+            let target = if let Some(stash) = stash {
+                Target::Stash(Some(stash.clone()))
+            }
+            else {
+                Target::Revisions {
+                    ids: selected.iter().map(|revision| revision.id.clone()).collect(),
+                    summary,
+                    has_merge: selected.iter().any(|revision| revision.parents.len() > 1),
+                    branch: log.current_branch().map(|branch| branch.name.clone()),
+                }
             };
             (target, point)
         }
@@ -457,6 +494,7 @@ impl Desktop {
         };
         let shortcut = match (&target, shortcut) {
             (Target::Submodule(_), Some(ContextCommand::CopyBranch)) => Some(ContextCommand::CopySubmodulePath),
+            (Target::Stash(_), Some(ContextCommand::CopyRevision)) => Some(ContextCommand::CopyBranch),
             (_, shortcut) => shortcut,
         };
         let selection = ContextSelection {
@@ -488,6 +526,15 @@ impl Desktop {
             repository,
         };
         self.context_command(selection, command);
+    }
+
+    pub(super) fn stash_changes(&mut self, repository: Repository) {
+        let selection = ContextSelection {
+            keys: self.settings.effective_keys(&repository.root).to_owned(),
+            target: Target::Stash(None),
+            repository,
+        };
+        self.context_command(selection, ContextCommand::StashChanges);
     }
 
     pub(super) fn context_command(&mut self, selection: ContextSelection, command: ContextCommand) {
@@ -603,6 +650,42 @@ impl Desktop {
                     _ => None,
                 }
             }
+            _ if matches!(command, StashChanges | StashFiles) => {
+                let untracked_selected = matches!(&selection.target, Target::Files { areas, .. } if areas.contains(&Area::Untracked));
+                let intro = if command == StashFiles {
+                    format!("Stash the selected files in {} and remove their changes from the working copy", selection.repository.name())
+                }
+                else {
+                    format!("Stash all local changes in {} and remove them from the working copy", selection.repository.name())
+                };
+                Some(Prompt::Form(Form {
+                    title: "Stash".into(),
+                    intro,
+                    confirm: "Stash",
+                    fields: vec![
+                        Field::Text { label: "&Message:", value: String::new(), lines: 1, required: None, suggested_from: None },
+                        Field::Check { label: "Include &untracked files", checked: untracked_selected, enabled_by: None },
+                        Field::Check { label: "&Keep staged changes", checked: false, enabled_by: None },
+                    ],
+                }))
+            }
+            Target::Stash(Some(stash)) if command == StashDrop => Some(Prompt::Confirm(format!(
+                "Drop {} in {}?\n\nIts changes are lost.",
+                stash.name,
+                selection.repository.name()
+            ))),
+            Target::Stash(Some(stash)) if command == StashRename => Some(Prompt::Form(Form {
+                title: "Rename stash".into(),
+                intro: format!("New message for {}", stash.name.split_once("  ").map_or(stash.name.as_str(), |(label, _)| label)),
+                confirm: "Rename",
+                fields: vec![Field::Text {
+                    label: "&Message:",
+                    value: stashes::message_of(&stash.name).to_owned(),
+                    lines: 1,
+                    required: Some("Enter a stash message."),
+                    suggested_from: None,
+                }],
+            })),
             Target::Files { files, indices, .. } if matches!(command, UseMine | UseTheirs | DeleteFile) => {
                 let (title, description) = match command {
                     UseMine => ("Resolve using mine", "Keep your version of the listed files? Their changes are discarded."),
@@ -638,7 +721,13 @@ impl Desktop {
         let options = BranchOptions { checkout: true, autostash: false, merge: self.settings.branch.merge };
         let revision = command.revision_action().map(|action| default_revision_request(action, self.settings.branch.autostash));
         let prompt = prompt.or_else(|| revision_prompt(&selection, command, self.settings.branch.autostash));
-        let request = ContextRequest { selection, command, options, addition: None, revision, submodule_discard: SubmoduleDiscard::Unchecked };
+        let stash = match (&selection.target, command) {
+            (Target::Stash(Some(stash)), StashApply) => Some(StashRequest::Apply { hash: stash.target.clone() }),
+            (Target::Stash(Some(stash)), StashPop) => Some(StashRequest::Pop { hash: stash.target.clone() }),
+            (Target::Stash(Some(stash)), StashDrop) => Some(StashRequest::Drop { hash: stash.target.clone() }),
+            _ => None,
+        };
+        let request = ContextRequest { selection, command, options, addition: None, revision, stash, submodule_discard: SubmoduleDiscard::Unchecked };
         if command == Merge {
             self.check_merge(request);
             return;
@@ -670,7 +759,7 @@ impl Desktop {
         let stash_retry = (!request.options.autostash
             && request.command.branch_action().is_some_and(|action| request.options.switches(action)))
         .then(|| (request.clone(), value.clone()));
-        let ContextRequest { selection, command, options, addition, revision, submodule_discard } = request;
+        let ContextRequest { selection, command, options, addition, revision, stash, submodule_discard } = request;
         let action = selection.action(command);
         let ContextSelection {
             repository,
@@ -690,6 +779,7 @@ impl Desktop {
             let temporary_directory = self.store.as_ref().unwrap().temporary_directory();
             self.background(move || {
                 let result = match target {
+                    _ if stash.is_some() => stashes::apply(&repository, &keys, stash.as_ref().unwrap()),
                     Target::Branch { branch, current } => branches::apply(
                         &repository,
                         &keys,
@@ -710,7 +800,7 @@ impl Desktop {
                         Some(request) => revisions::apply(&repository, &keys, &ids, request),
                         None => Err("Unsupported repository operation.".into()),
                     },
-                    Target::FileList => Err("Unsupported repository operation.".into()),
+                    Target::FileList | Target::Stash(_) => Err("Unsupported repository operation.".into()),
                     Target::Files { files, indices, .. } => {
                         let (submodule_paths, wipe_inside) = match submodule_discard {
                             SubmoduleDiscard::Reset { paths, wipe_inside } => (paths, wipe_inside),
@@ -781,11 +871,12 @@ impl Desktop {
                             }
                             _ => Vec::new(),
                         };
-                        let source = match &target {
-                            Target::Revisions { ids, .. } => PatchSource::Revisions(ids),
-                            _ => PatchSource::Changes(&changes),
+                        let patch = match &target {
+                            Target::Stash(Some(stash)) => stashes::patch(&repository, &keys, &stash.target),
+                            Target::Revisions { ids, .. } => repository.kind.provider().create_patch(&repository, &keys, PatchSource::Revisions(ids)),
+                            _ => repository.kind.provider().create_patch(&repository, &keys, PatchSource::Changes(&changes)),
                         };
-                        repository.kind.provider().create_patch(&repository, &keys, source).and_then(|patch| {
+                        patch.and_then(|patch| {
                             if command == SavePatch {
                                 std::fs::write(&patch_file, patch).map_err(|error| error.to_string())
                             }
@@ -795,6 +886,7 @@ impl Desktop {
                         })
                     }
                     Target::Branch { branch, .. } => platform::copy_text(owner, &branch.name),
+                    Target::Stash(stash) => platform::copy_text(owner, stash.as_ref().map_or("", |stash| stashes::message_of(&stash.name))),
                     Target::Revisions { ids, .. } => platform::copy_text(owner, &ids.join("\r\n")),
                     Target::Submodule(submodule) => platform::copy_text(owner, submodule.as_ref().map_or("", |submodule| &submodule.path)),
                     Target::FileList => Ok(()),
@@ -851,6 +943,7 @@ impl ContextSelection {
                 ids[ids.len() - 1].chars().take(10).collect::<String>(),
                 ids[0].chars().take(10).collect::<String>()
             ),
+            Target::Stash(_) => "stash".to_owned(),
             Target::Files { files, indices, .. } if indices.len() == 1 => {
                 let path = Path::new(&files.status.changes[indices[0]].path);
                 path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
@@ -937,6 +1030,25 @@ impl Desktop {
                 else {
                     RevisionRequest::Revert(replay)
                 });
+                String::new()
+            }
+            ContextCommand::StashChanges | ContextCommand::StashFiles => {
+                let paths = match &request.selection.target {
+                    Target::Files { files, indices, .. } => indices.iter().map(|&index| files.status.changes[index].path.clone()).collect(),
+                    _ => Vec::new(),
+                };
+                request.stash = Some(StashRequest::Save {
+                    message: form.text(0).trim().to_owned(),
+                    include_untracked: form.checked(STASH_UNTRACKED_FIELD),
+                    keep_staged: form.checked(STASH_KEEP_STAGED_FIELD),
+                    paths,
+                });
+                String::new()
+            }
+            ContextCommand::StashRename => {
+                if let Target::Stash(Some(stash)) = &request.selection.target {
+                    request.stash = Some(StashRequest::Rename { hash: stash.target.clone(), message: form.text(0).trim().to_owned() });
+                }
                 String::new()
             }
             ContextCommand::BranchFromRevision => {

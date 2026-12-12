@@ -7,6 +7,7 @@ use crate::settings::{Appearance, ColorScheme, FileListOptions, FileSort, FontCh
 use crate::vcs::branches::PullRequest;
 use crate::vcs::history::{HistoryScope, HISTORY_PAGE};
 use crate::vcs::branches::BranchAction;
+use crate::vcs::stashes::StashAction;
 use crate::vcs::submodules::SubmoduleAction;
 use crate::vcs::ProviderKind;
 use crate::vcs::{SequenceKind, SequenceStep};
@@ -117,12 +118,8 @@ const TOOLBAR_RETRIES: [(Action, i32); 3] = [(Action::Update, UPDATE), (Action::
 fn clean_up_question(repository: &Repository, failed: Option<Action>, retry: Option<i32>) -> String {
     let name = repository.name();
     let cause = match (failed, repository.kind) {
-        (Some(action), ProviderKind::Svn) => format!("{} failed because {name} is locked by an SVN command that didn't finish.
-
-", action.progress()),
-        (Some(action), ProviderKind::Git) => format!("{} failed because a Git command that didn't finish left a lock file in {name}.
-
-", action.progress()),
+        (Some(action), ProviderKind::Svn) => format!("{} failed because {name} is locked by an SVN command that didn't finish.\n\n", action.progress()),
+        (Some(action), ProviderKind::Git) => format!("{} failed because a Git command that didn't finish left a lock file in {name}.\n\n", action.progress()),
         (None, _) => String::new(),
     };
     let again = if retry.is_some() {
@@ -132,12 +129,8 @@ fn clean_up_question(repository: &Repository, failed: Option<Action>, retry: Opt
         ""
     };
     match repository.kind {
-        ProviderKind::Svn => format!("{cause}Run svn cleanup on {name}{again}?
-
-Make sure TortoiseSVN or another SVN program isn't working on {name} right now."),
-        ProviderKind::Git => format!("{cause}Remove leftover Git lock files from {name}{again}?
-
-Lock files that a running Git process still has open are left alone."),
+        ProviderKind::Svn => format!("{cause}Run svn cleanup on {name}{again}?\n\nMake sure TortoiseSVN or another SVN program isn't working on {name} right now."),
+        ProviderKind::Git => format!("{cause}Remove leftover Git lock files from {name}{again}?\n\nLock files that a running Git process still has open are left alone."),
     }
 }
 
@@ -391,6 +384,13 @@ impl RepositoryView {
                     SequenceStep::Skip => state.kind != SequenceKind::Merge,
                     SequenceStep::Abort => true,
                 }),
+            (_, Action::Stash(_)) => {
+                features.toolbar_actions.contains(&action)
+                    && self.snapshot.as_ref().is_some_and(|files| {
+                        files.status.in_progress.is_none()
+                            && files.status.changes.iter().any(|change| matches!(change.area, Area::Working | Area::Staged | Area::Untracked))
+                    })
+            }
             (_, Action::Branch(branch_action)) => {
                 features.toolbar_actions.contains(&action)
                     && self.browser.log_error.is_none()
@@ -2012,6 +2012,11 @@ impl Desktop {
                     self.sync_current_branch(repository, ContextCommand::Create);
                 }
             }
+            STASH => {
+                if let Some(repository) = self.active() {
+                    self.stash_changes(repository);
+                }
+            }
             PREPARE | UNSTAGE | COMMIT | FETCH | UPDATE | CONTINUE_SEQUENCE => self.apply(id),
             SKIP_SEQUENCE | ABORT_SEQUENCE => {
                 if let Some(repository) = self.active() {
@@ -2727,9 +2732,7 @@ impl Desktop {
                                 owner => owner.to_owned(),
                             };
                             let question = format!(
-                                "Git won't open {} because the folder is owned by another account ({owner}). Trust this folder?
-
-This runs: git config --global --add safe.directory {}",
+                                "Git won't open {} because the folder is owned by another account ({owner}). Trust this folder?\n\nThis runs: git config --global --add safe.directory {}",
                                 folder.path, folder.path
                             );
                             self.prompt(DialogTarget::TrustFolder(repository.clone(), Arc::new(folder)), Prompt::Confirm(question));
@@ -2845,8 +2848,7 @@ This runs: git config --global --add safe.directory {}",
                             view.queued_write = None;
                         }
                         if locked {
-                            view.notice.push_str("
-Choose Repository > Clean up to remove the leftover lock.");
+                            view.notice.push_str("\nChoose Repository > Clean up to remove the leftover lock.");
                         }
                         if active.as_ref() != Some(&repository.root) {
                             self.notice = view.notice.clone();
@@ -2863,7 +2865,12 @@ Choose Repository > Clean up to remove the leftover lock.");
                 )) && matches!(view.browser.scope, HistoryScope::Reference(_)) {
                     view.browser.scope = HistoryScope::All;
                 }
-                if matches!(action, Action::Commit | Action::Fetch | Action::Update | Action::Branch(_) | Action::Submodule(_) | Action::Sequence(_) | Action::Revision(_)) {
+                if matches!(action, Action::Stash(StashAction::Pop | StashAction::Drop | StashAction::Rename))
+                    && matches!(view.browser.scope, HistoryScope::Reference(_))
+                {
+                    view.browser.scope = HistoryScope::All;
+                }
+                if matches!(action, Action::Commit | Action::Fetch | Action::Update | Action::Branch(_) | Action::Submodule(_) | Action::Sequence(_) | Action::Revision(_) | Action::Stash(_)) {
                     view.browser.reload_history();
                 }
                 let refresh_browser = active.as_ref() == Some(&repository.root);

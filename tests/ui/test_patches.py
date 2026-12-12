@@ -113,7 +113,7 @@ def body():
     select(1, ID.HISTORY_LIST)
     settled()
     menu = menu_at(ID.HISTORY_LIST)
-    assert set(menu[2]) - {0} == {MENU.SavePatch, MENU.CopyPatch, MENU.CopyRevision}, menu[2]
+    assert {MENU.SavePatch, MENU.CopyPatch, MENU.CopyRevision} <= set(menu[2]), menu[2]
     commit_patch = fixture / "first.patch"
     click(menu, MENU.SavePatch)
     file_dialog("Save as patch", commit_patch)

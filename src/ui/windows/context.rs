@@ -190,7 +190,7 @@ impl Window {
             return None;
         };
         let branch = surface.reference_log.as_ref()?.references.get(index)?;
-        if branch.symbolic || !matches!(branch.group, "Branches" | "Remotes") {
+        if branch.symbolic || !matches!(branch.group, "Branches" | "Remotes" | "Stashes") {
             return None;
         }
         Some((branch.clone(), anchor))

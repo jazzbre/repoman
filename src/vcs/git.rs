@@ -23,6 +23,7 @@ impl Provider for Git {
                 Action::Branch(branches::BranchAction::Pull),
                 Action::Branch(branches::BranchAction::Push),
                 Action::Branch(branches::BranchAction::Create),
+                Action::Stash(super::stashes::StashAction::Save),
             ],
         }
     }

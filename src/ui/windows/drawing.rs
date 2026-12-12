@@ -804,7 +804,7 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
             fill(dc, r, background);
             label(dc, data.fonts.icon, fg, "\u{e8fd}", r, DT_CENTER);
         }
-        ADD_REPO | REFRESH | FETCH | PULL | PUSH | UPDATE | NEW_BRANCH => {
+        ADD_REPO | REFRESH | FETCH | PULL | PUSH | UPDATE | NEW_BRANCH | STASH => {
             fill(
                 dc,
                 r,
@@ -822,6 +822,7 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
                 PUSH => ("\u{e74a}", "Push"),
                 UPDATE => ("\u{e895}", "Update"),
                 NEW_BRANCH => ("\u{e710}", "Branch"),
+                STASH => ("\u{e7b8}", "Stash"),
                 _ => ("\u{e72c}", "Refresh"),
             };
             let split = r.top + (r.bottom - r.top) * 55 / 100;

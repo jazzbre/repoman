@@ -1,5 +1,5 @@
 use crate::settings::SearchBox;
-use crate::vcs::{branches::BranchAction, Action, RemoteCheckout};
+use crate::vcs::{branches::BranchAction, stashes::StashAction, Action, RemoteCheckout};
 
 pub const WORKSPACE: i32 = 101;
 pub const REPOSITORIES: i32 = 102;
@@ -99,6 +99,7 @@ pub const FIRST_PARENT: i32 = 234;
 pub const HISTORY_REGEX: i32 = 235;
 pub const ACTIVITY_LOG: i32 = 236;
 pub const CLEAN_UP: i32 = 237;
+pub const STASH: i32 = 165;
 pub const REFERENCE_REGEX: i32 = 400;
 pub const RECENT_REFERENCES: i32 = 401;
 pub const RECENT_FILES: i32 = 402;
@@ -122,12 +123,13 @@ pub fn search_controls(id: i32) -> Option<&'static SearchControls> {
     SEARCH_CONTROLS.iter().find(|controls| [controls.field, controls.regex, controls.recent].contains(&id))
 }
 
-pub const TOOLBAR_BUTTONS: [(i32, Action); 5] = [
+pub const TOOLBAR_BUTTONS: [(i32, Action); 6] = [
     (FETCH, Action::Fetch),
     (PULL, Action::Branch(BranchAction::Pull)),
     (PUSH, Action::Branch(BranchAction::Push)),
     (UPDATE, Action::Update),
     (NEW_BRANCH, Action::Branch(BranchAction::Create)),
+    (STASH, Action::Stash(StashAction::Save)),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -144,17 +146,18 @@ pub enum ContextCommand {
     SavePatch, CopyPatch, ApplyPatch, FastForward, CopyRevision,
     UpdateSubmodule, OpenSubmodule, SyncSubmodule, CopySubmodulePath, AddSubmodule,
     CheckoutRevision, ResetToHere, CherryPick, RevertRevision, BranchFromRevision,
+    StashChanges, StashFiles, StashApply, StashPop, StashDrop, StashRename,
 }
 
 impl ContextCommand {
     pub fn menu_group(self) -> u8 {
         use ContextCommand::*;
         match self {
-            Open | Reveal | Switch | Track | OpenSubmodule | CheckoutRevision => 0,
+            Open | Reveal | Switch | Track | OpenSubmodule | CheckoutRevision | StashApply | StashPop => 0,
             History | Pull | Push | FastForward | UpdateSubmodule | SyncSubmodule => 1,
-            Prepare | Unstage | Restore | Create | Merge | PrimaryLines | AddSubmodule | BranchFromRevision => 2,
+            Prepare | Unstage | Restore | Create | Merge | PrimaryLines | AddSubmodule | BranchFromRevision | StashChanges | StashFiles => 2,
             CherryPick | RevertRevision => 10,
-            Ignore | Rename | Delete | DiscardLines | ResetToHere => 3,
+            Ignore | Rename | Delete | DiscardLines | ResetToHere | StashRename | StashDrop => 3,
             CopyPath | CopyFullPath | CopyBranch | CopyRevision | CopySubmodulePath => 4,
             CopyLines | CopyLinesAsDiff | SelectAllLines => 5,
             UseMine | UseTheirs | MergeTool => 6,
@@ -171,7 +174,8 @@ impl ContextCommand {
             CopyLines, CopyLinesAsDiff, SelectAllLines, UseMine, UseTheirs, MarkResolved, KeepFile, DeleteFile, MergeTool,
             TakeOurs, TakeTheirs, TakeBoth, TakeBothTheirsFirst, SavePatch, CopyPatch, ApplyPatch, FastForward, CopyRevision,
             UpdateSubmodule, OpenSubmodule, SyncSubmodule, CopySubmodulePath, AddSubmodule,
-            CheckoutRevision, ResetToHere, CherryPick, RevertRevision, BranchFromRevision]
+            CheckoutRevision, ResetToHere, CherryPick, RevertRevision, BranchFromRevision,
+            StashChanges, StashFiles, StashApply, StashPop, StashDrop, StashRename]
             .into_iter().find(|command| *command as i32 == id)
     }
 }
