@@ -52,6 +52,8 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "&Interface font and size...", 216
         MENUITEM "Di&ff font and size...", 217
+        MENUITEM SEPARATOR
+        MENUITEM "&Single commit message box", 238
     END
 END
 

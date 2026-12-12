@@ -163,6 +163,16 @@ unsafe fn paint(window: HWND, dc: HDC) {
 }
 
 impl Window {
+    pub fn show_single_message_box(&self, single: bool) {
+        unsafe {
+            CheckMenuItem(GetMenu(self.handle), SINGLE_MESSAGE_BOX as u32, if single { MF_CHECKED } else { MF_UNCHECKED });
+        }
+        if std::mem::replace(&mut self.surface.borrow_mut().single_message_box, single) != single {
+            self.layout();
+            unsafe { InvalidateRect(self.control(DESCRIPTION), null(), 1) };
+        }
+    }
+
     pub fn show_commit_options(&self, amend: bool, push_after_commit: bool) {
         let mut surface = self.surface.borrow_mut();
         let changed = [

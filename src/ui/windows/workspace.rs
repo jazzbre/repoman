@@ -396,7 +396,9 @@ unsafe extern "system" fn description_hint(
             GetClientRect(window, &mut area);
             area.left += units(window, 6);
             area.bottom = units(window, 20);
-            label(dc, surface.borrow().fonts.normal, palette().muted, "Description", area, 0);
+            let surface = surface.borrow();
+            let hint = if surface.single_message_box { "Commit message" } else { "Description" };
+            label(dc, surface.fonts.normal, palette().muted, hint, area, 0);
         }
         if msg == WM_PAINT {
             ReleaseDC(window, dc);
@@ -833,12 +835,12 @@ impl Window {
                 FILE_LIST_MENU,
                 CHANGES,
                 PREPARE,
-                MESSAGE,
                 DESCRIPTION,
                 COMMIT,
             ] {
                 self.visible(id, local_changes);
             }
+            self.visible(MESSAGE, local_changes && !surface.single_message_box);
             for id in [AMEND, PUSH_AFTER_COMMIT] {
                 self.visible(id, local_changes && surface.provider == Some(ProviderKind::Git));
             }
@@ -945,13 +947,8 @@ impl Window {
                     width - files_edge - 20,
                     21,
                 );
-                place(
-                    DESCRIPTION,
-                    files_edge + 10,
-                    height - 68,
-                    width - files_edge - 20,
-                    36,
-                );
+                let description_top = if surface.single_message_box { height - 92 } else { height - 68 };
+                place(DESCRIPTION, files_edge + 10, description_top, width - files_edge - 20, height - 32 - description_top);
                 place(COMMIT, width - 149, height - 27, 139, 22);
                 place(AMEND, files_edge + 10, height - 27, 90, 22);
                 place(PUSH_AFTER_COMMIT, files_edge + 104, height - 27, 150, 22);

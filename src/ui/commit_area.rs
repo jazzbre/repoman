@@ -6,13 +6,52 @@ fn split_message(message: &str) -> (String, String) {
     (subject.trim_end().to_owned(), body.trim_start_matches(['\r', '\n']).trim_end().to_owned())
 }
 
+fn windows_lines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
 impl Desktop {
+    pub(super) fn draft_texts(&self) -> (String, String) {
+        if self.settings.commit.single_message_box {
+            split_message(&self.window.text(DESCRIPTION).replace("\r\n", "\n"))
+        }
+        else {
+            (self.window.text(MESSAGE), self.window.text(DESCRIPTION))
+        }
+    }
+
+    pub(super) fn show_draft_texts(&self, draft: &str, description: &str) {
+        if self.settings.commit.single_message_box {
+            let message = if description.trim().is_empty() { draft.to_owned() } else { format!("{draft}\n\n{description}") };
+            self.window.set_text(MESSAGE, draft);
+            self.window.set_text(DESCRIPTION, &windows_lines(&message));
+        }
+        else {
+            self.window.set_text(MESSAGE, draft);
+            self.window.set_text(DESCRIPTION, &windows_lines(description));
+        }
+    }
+
     fn show_draft(&self, repository: &Repository) {
         if self.active().as_ref() == Some(repository) {
             let view = &self.views[&repository.root];
-            self.window.set_text(MESSAGE, &view.draft);
-            self.window.set_text(DESCRIPTION, &view.description.replace("\r\n", "\n").replace('\n', "\r\n"));
+            self.show_draft_texts(&view.draft, &view.description);
         }
+    }
+
+    pub(super) fn toggle_single_message_box(&mut self) {
+        let (draft, description) = self.draft_texts();
+        let mut settings = (*self.settings).clone();
+        settings.commit.single_message_box = !settings.commit.single_message_box;
+        self.save_settings(settings, true);
+        self.window.show_single_message_box(self.settings.commit.single_message_box);
+        if let Some(repository) = self.active() {
+            let view = self.views.get_mut(&repository.root).unwrap();
+            view.draft = draft;
+            view.description = description;
+            self.show_draft(&repository);
+        }
+        self.controls();
     }
 
     pub(super) fn toggle_amend(&mut self) {
@@ -22,8 +61,7 @@ impl Desktop {
         if repository.kind != ProviderKind::Git {
             return;
         }
-        let draft = self.window.text(MESSAGE);
-        let description = self.window.text(DESCRIPTION);
+        let (draft, description) = self.draft_texts();
         let view = self.views.get_mut(&repository.root).unwrap();
         if !view.ready_for_command() || view.error.is_some() {
             return;

@@ -843,8 +843,9 @@ impl Desktop {
         self.context = None;
         if let Some(repository) = self.active() {
             let view = self.views.entry(repository.root.clone()).or_default();
-            self.window.set_text(MESSAGE, &view.draft);
-            self.window.set_text(DESCRIPTION, &view.description);
+            let (draft, description) = (view.draft.clone(), view.description.clone());
+            self.show_draft_texts(&draft, &description);
+            let view = &self.views[&repository.root];
             self.window.set_text(FILE_FILTER, &view.file_filter);
             self.window.set_text(HISTORY_SEARCH, &view.browser.search);
             self.window.set_text(TITLE, &repository.name());
@@ -856,12 +857,11 @@ impl Desktop {
         else {
             self.window
                 .display_browser(&Browser::default(), None, "Repositories", self.settings.searches.reference_regex);
-            self.window.set_text(DESCRIPTION, "");
+            self.show_draft_texts("", "");
             self.window.set_text(LOCAL_PAGE, "Local Changes");
             self.window.set_text(TITLE, &self.settings.workspace().name);
             self.window
                 .set_text(LOCATION, "Add a local repository to get started.");
-            self.window.set_text(MESSAGE, "");
             self.window.set_text(FILE_FILTER, "");
             self.window.set_text(HISTORY_SEARCH, "");
             self.window.set_text(DIFF_LABEL, "Diff");
@@ -881,10 +881,11 @@ impl Desktop {
         let idle_opener = self.repository_open_requests.is_empty();
         let stable_workspaces = idle_opener && self.checking_keys.is_none()
             && !self.checkouts.iter().any(|job| job.workspace == self.settings.workspace().name);
-        for id in [DARK_SCHEME, LIGHT_SCHEME, REPO_SCHEME, INTERFACE_FONT, DIFF_FONT] {
+        for id in [DARK_SCHEME, LIGHT_SCHEME, REPO_SCHEME, INTERFACE_FONT, DIFF_FONT, SINGLE_MESSAGE_BOX] {
             self.window.menu_enabled(id, loaded && self.dialog.is_none() && !self.details_open);
         }
         self.window.menu_enabled(ACTIVITY_LOG, !self.details_open);
+        self.window.show_single_message_box(self.settings.commit.single_message_box);
         self.window.accept_repository_drops(self.can_accept_repository_drops());
         self.window.enable(WORKSPACE, loaded);
         self.window.enable(REPOSITORIES, loaded);
@@ -2018,12 +2019,14 @@ impl Desktop {
             }
             MESSAGE | DESCRIPTION => {
                 if let Some(repository) = self.active() {
+                    let (draft, description) = self.draft_texts();
                     let view = self.views.get_mut(&repository.root).unwrap();
-                    view.draft = self.window.text(MESSAGE);
-                    view.description = self.window.text(DESCRIPTION);
+                    view.draft = draft;
+                    view.description = description;
                     self.controls();
                 }
             }
+            SINGLE_MESSAGE_BOX => self.toggle_single_message_box(),
             PULL => {
                 if let Some(repository) = self.active() {
                     self.open_pull(repository, None);
@@ -2363,9 +2366,11 @@ impl Desktop {
         if self.waiting_for_keys(&repository, action) || (push_after && self.waiting_for_keys(&repository, push)) {
             return;
         }
+        let (draft, description) = self.draft_texts();
         let view = self.views.get_mut(&repository.root).unwrap();
         if committing {
-            view.draft = self.window.text(MESSAGE);
+            view.draft = draft;
+            view.description = description;
         }
         if !view.allowed(action, features) {
             return;

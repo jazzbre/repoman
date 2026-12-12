@@ -221,6 +221,7 @@ impl Searches {
 #[serde(default)]
 pub struct CommitOptions {
     pub push_after_commit: bool,
+    pub single_message_box: bool,
 }
 
 impl CommitOptions {
