@@ -811,8 +811,18 @@ def pixel(image, x, y):
     return pixels[offset + 2], pixels[offset + 1], pixels[offset]
 
 
+def painted_capture(hwnd):
+    for attempt in range(40):
+        image = capture(hwnd)
+        samples = [image[3][offset:offset + 3] for offset in range(0, len(image[3]), 4 * 509)]
+        if samples.count(b"\0\0\0") * 2 < len(samples):
+            return image
+        time.sleep(0.025)
+    return image
+
+
 def shot(hwnd, name, crop_ids=None):
-    area, width, height, pixels = capture(hwnd)
+    area, width, height, pixels = painted_capture(hwnd)
     left, top, right, bottom = 0, 0, width, height
     if crop_ids:
         rects = [w.RECT() for _ in crop_ids]

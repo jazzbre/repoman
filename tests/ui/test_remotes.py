@@ -36,7 +36,6 @@ def body():
     assert text(child(box, NAME)) == "origin"
     assert checked(box, FETCH) and checked(box, PUSH)
     set_text(child(box, URL), str(origin))
-    time.sleep(0.4)
     shot(box, "remotes-add-on-push.png")
     answer(box)
     wait(lambda: run("git", "--git-dir", str(origin), "branch", "--format=%(refname:short)", check=False) == "main", "first push went to the new remote")
