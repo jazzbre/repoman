@@ -5,7 +5,7 @@ deps = EXECUTABLE.parent / "deps"
 
 def build_copier():
     native = (ROOT / "src/ui/windows/context.rs").read_text(encoding="utf-8")
-    copier = "pub fn copy_text" + native.split("pub fn copy_text", 1)[1].split("pub fn open_path(", 1)[0]
+    copier = "pub fn copy_text" + native.split("pub fn copy_text", 1)[1].split("pub fn paste_text(", 1)[0]
     source = fixture / "copier.rs"
     source.write_text(r'''use windows_sys::Win32::{Foundation::*,System::{DataExchange::*,Memory::*,Ole::CF_UNICODETEXT}};
 fn wide(text:&str)->Vec<u16>{text.encode_utf16().chain(Some(0)).collect()}
