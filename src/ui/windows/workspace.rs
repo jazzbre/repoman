@@ -873,7 +873,7 @@ impl Window {
             ] {
                 self.visible(id, !local_changes);
             }
-            let history_options = surface.provider == Some(ProviderKind::Git);
+            let history_options = surface.provider.is_some();
             self.visible(HISTORY_MENU, !local_changes && history_options);
             self.visible(
                 LOAD_MORE,
@@ -967,8 +967,9 @@ impl Window {
             else {
                 let more = surface.log.as_ref().is_some_and(|log| log.more);
                 let search_right = if history_options { width - 44 } else { width - 8 };
-                place(HISTORY_TITLE, side + 9, content_top + 8, 240, 20);
-                place(HISTORY_SEARCH, side + 256, content_top + 5, search_right - side - 256, 23);
+                let title_width = if surface.log.as_ref().is_some_and(|log| log.searched_back_to.is_some()) { 360 } else { 240 };
+                place(HISTORY_TITLE, side + 9, content_top + 8, title_width, 20);
+                place(HISTORY_SEARCH, side + title_width + 16, content_top + 5, search_right - side - title_width - 16, 23);
                 place(HISTORY_MENU, width - 36, content_top + 6, 27, 21);
                 let banner_top = content_top + HISTORY_HEADER_HEIGHT;
                 let mut button_right = width - 8;
@@ -1104,7 +1105,8 @@ impl Window {
             let d = self.surface.borrow();
             (
                 d.page != browser.page || d.tab != browser.tab || d.provider != provider || d.reflog != (browser.scope == HistoryScope::Reflog)
-                    || d.bisect().map(|bisect| bisect.found()) != browser.log.as_ref().and_then(|log| log.bisect.as_ref()).map(|bisect| bisect.found()),
+                    || d.bisect().map(|bisect| bisect.found()) != browser.log.as_ref().and_then(|log| log.bisect.as_ref()).map(|bisect| bisect.found())
+                    || d.log.as_ref().is_some_and(|log| log.searched_back_to.is_some()) != browser.log.as_ref().is_some_and(|log| log.searched_back_to.is_some()),
                 d.log.as_ref().is_some_and(|log| log.more) != more,
                 !same(&d.log, &browser.log),
                 !same(&d.files, &browser.files) || d.expanded != browser.expanded,
@@ -1162,7 +1164,10 @@ impl Window {
             Some(log) => {
                 let count = format!("{}{}", log.revisions.len(), if log.more { "+" } else { "" });
                 if log.filter.is_searching() {
-                    format!("{scope_name} · {count} found")
+                    match &log.searched_back_to {
+                        Some(oldest) => format!("{scope_name} · {count} found · back to {oldest}"),
+                        None => format!("{scope_name} · {count} found"),
+                    }
                 }
                 else {
                     format!("{scope_name} ({count})")

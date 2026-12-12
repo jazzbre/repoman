@@ -45,6 +45,50 @@ pub enum HistoryScope {
     Reflog,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SearchRange {
+    Loaded,
+    LastThousand,
+    LastTenThousand,
+    LastMonth,
+    LastYear,
+    #[default]
+    All,
+}
+
+pub const SEARCH_RANGES: [SearchRange; 6] = [
+    SearchRange::Loaded,
+    SearchRange::LastThousand,
+    SearchRange::LastTenThousand,
+    SearchRange::LastMonth,
+    SearchRange::LastYear,
+    SearchRange::All,
+];
+
+impl SearchRange {
+    fn revision_limit(self, loaded: usize) -> Option<usize> {
+        match self {
+            Self::Loaded => Some(loaded),
+            Self::LastThousand => Some(1_000),
+            Self::LastTenThousand => Some(10_000),
+            Self::LastMonth | Self::LastYear | Self::All => None,
+        }
+    }
+
+    fn since_days(self) -> Option<u64> {
+        match self {
+            Self::LastMonth => Some(30),
+            Self::LastYear => Some(365),
+            _ => None,
+        }
+    }
+
+    fn since_date(self) -> Option<String> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        Some(super::blame::civil_date(now.saturating_sub(self.since_days()? * 86_400) as i64))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HistoryOptions {
@@ -54,6 +98,7 @@ pub struct HistoryOptions {
     pub show_tags: bool,
     pub first_parent: bool,
     pub regex_search: bool,
+    pub search_range: SearchRange,
 }
 
 impl Default for HistoryOptions {
@@ -65,6 +110,7 @@ impl Default for HistoryOptions {
             show_tags: true,
             first_parent: false,
             regex_search: false,
+            search_range: SearchRange::All,
         }
     }
 }
@@ -102,6 +148,7 @@ pub struct History {
     pub remotes: Arc<[super::remotes::Remote]>,
     pub worktrees: Arc<[super::worktrees::Worktree]>,
     pub bisect: Option<super::bisect::Bisect>,
+    pub searched_back_to: Option<String>,
     pub more: bool,
     pub project_url: String,
     pub root_url: String,
@@ -395,9 +442,17 @@ impl RevisionReader for super::git::Git {
         let mut revisions = Vec::new();
         let searching = filter.pattern()?;
         let reflog = *scope == HistoryScope::Reflog;
+        let mut searched_back_to = None;
         if let Some(pattern) = searching.as_ref().filter(|_| !reflog) {
             let mut failure = None;
+            let range = filter.options.search_range;
+            let range_arguments: Vec<String> = range.revision_limit(limit).map(|count| format!("--max-count={count}"))
+                .into_iter()
+                .chain(range.since_date().map(|date| format!("--since={date}")))
+                .collect();
+            let range_arguments: Vec<&str> = range_arguments.iter().map(String::as_str).collect();
             log.args(&["--name-only", "--format=%x1e%H%x00%P%x00%an%x00%ae%x00%ai%x00%D%x00%B%x00"])
+                .args(&range_arguments)
                 .args(&targets)
                 .each_record(0x1e, |record| {
                     if cancelled() {
@@ -411,6 +466,7 @@ impl RevisionReader for super::git::Git {
                     };
                     match next_revision(id, &mut fields) {
                         Ok(revision) => {
+                            searched_back_to = Some(revision.date.chars().take(10).collect::<String>());
                             if revision_matches(pattern, &revision)
                                 || fields.any(|path| pattern.is_match(path.trim_start_matches('\n')))
                             {
@@ -467,6 +523,7 @@ impl RevisionReader for super::git::Git {
             remotes,
             worktrees,
             bisect: super::bisect::state(repository, keys)?,
+            searched_back_to: searched_back_to.filter(|_| filter.options.search_range != SearchRange::All),
             more,
             ..History::default()
         })
@@ -648,21 +705,25 @@ impl RevisionReader for super::svn::Subversion {
             .and_then(|node| node.text())
             .ok_or("Missing SVN repository root.")?
             .to_owned();
-        let (target, range) = match scope {
-            HistoryScope::File(path) => (super::svn::target(path), "BASE:0"),
-            _ => (format!("{project_url}@HEAD"), "HEAD:0"),
+        let search_range = filter.options.search_range;
+        let (target, newest) = match scope {
+            HistoryScope::File(path) => (super::svn::target(path), "BASE"),
+            _ => (format!("{project_url}@HEAD"), "HEAD"),
         };
+        let oldest = match search_range.since_date().filter(|_| searching.is_some()) {
+            Some(date) => format!("{{{date}}}"),
+            None => "0".to_owned(),
+        };
+        let examined_limit = match &searching {
+            Some(_) => search_range.revision_limit(limit),
+            None => Some(limit),
+        };
+        let limit_text = examined_limit.map(|count| (count + 1).to_string());
+        let limit_arguments: Vec<&str> = limit_text.as_deref().map(|count| vec!["--limit", count]).unwrap_or_default();
         let output = svn()
-            .args(&[
-                "log",
-                "--xml",
-                "--limit",
-                &(limit + 1).to_string(),
-                "-r",
-                range,
-                "--",
-                &target,
-            ])
+            .args(&["log", "--xml"])
+            .args(&limit_arguments)
+            .args(&["-r", &format!("{newest}:{oldest}"), "--", &target])
             .output()?;
         let log = roxmltree::Document::parse(utf8(&output)?).map_err(|error| error.to_string())?;
         let mut revisions = Vec::new();
@@ -689,8 +750,11 @@ impl RevisionReader for super::svn::Subversion {
             let previous = revisions[index].id.clone();
             revisions[index - 1].parents.push(previous);
         }
-        let more = revisions.len() > limit;
-        revisions.truncate(limit);
+        let more = examined_limit == Some(limit) && revisions.len() > limit;
+        if let Some(count) = examined_limit {
+            revisions.truncate(count);
+        }
+        let searched_back_to = searching.as_ref().filter(|_| search_range != SearchRange::All).and_then(|_| revisions.last()).map(|revision| format!("r{}", revision.id));
         match &searching {
             Some(pattern) => revisions.retain(|revision| revision_matches(pattern, revision)),
             None => graph_rows(&mut revisions),
@@ -707,6 +771,7 @@ impl RevisionReader for super::svn::Subversion {
             remotes: Arc::default(),
             worktrees: Arc::default(),
             bisect: None,
+            searched_back_to,
             current_branch_index: None,
         })
     }

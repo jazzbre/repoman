@@ -75,6 +75,13 @@ BEGIN
         MENUITEM "Show &Other Refs", 231
         MENUITEM SEPARATOR
         MENUITEM "&First Parent Only", 234
+        MENUITEM SEPARATOR
+        MENUITEM "Search &Loaded Commits", 424
+        MENUITEM "Search Last 1,000 Commits", 425
+        MENUITEM "Search Last 10,000 Commits", 426
+        MENUITEM "Search Last 30 &Days", 427
+        MENUITEM "Search Last &Year", 428
+        MENUITEM "Search &All History", 429
     END
 END
 

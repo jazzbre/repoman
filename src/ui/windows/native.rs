@@ -27,6 +27,7 @@ mod diff_copy;
 mod conflict_view;
 #[path = "workspace.rs"]
 mod workspace;
+use crate::vcs::history::SEARCH_RANGES;
 use super::controls::*;
 use super::controls::{SORT_DESCENDING, VIEW_LIST};
 use crate::settings::{FileListOptions, FileSort, RecentSearch, SearchBox, RECENT_SEARCH_LIMIT};
@@ -864,7 +865,7 @@ impl Window {
             if (VIEW_LIST..=SORT_DESCENDING).contains(&id) {
                 return self.command_enabled(FILE_LIST_MENU);
             }
-            if (SHOW_STASHES..=FIRST_PARENT).contains(&id) {
+            if (SHOW_STASHES..=FIRST_PARENT).contains(&id) || (SEARCH_RANGE_FIRST..SEARCH_RANGE_FIRST + SEARCH_RANGES.len() as i32).contains(&id) {
                 return self.command_enabled(HISTORY_MENU);
             }
             if id == COMMIT_AND_PUSH {

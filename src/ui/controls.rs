@@ -119,6 +119,7 @@ pub const LFS_FETCH: i32 = 420;
 pub const LFS_PULL: i32 = 421;
 pub const LFS_PRUNE: i32 = 422;
 pub const LFS_LOCKS: i32 = 423;
+pub const SEARCH_RANGE_FIRST: i32 = 424;
 
 pub struct SearchControls {
     pub search: SearchBox,

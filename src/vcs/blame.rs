@@ -101,7 +101,7 @@ fn svn_blame(repository: &Repository, keys: &[PathBuf], request: &BlameRequest) 
     Ok(format_lines(&lines))
 }
 
-fn civil_date(seconds: i64) -> String {
+pub(super) fn civil_date(seconds: i64) -> String {
     let days = seconds.div_euclid(86_400) + 719_468;
     let era = days.div_euclid(146_097);
     let day_of_era = days - era * 146_097;

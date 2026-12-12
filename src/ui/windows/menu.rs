@@ -1,3 +1,4 @@
+use crate::vcs::history::SEARCH_RANGES;
 use super::*;
 use workspace::units;
 
@@ -216,14 +217,23 @@ impl Window {
         TrackPopupMenuEx(menu, flags, x, y, self.handle, null());
     }
 
-    pub fn show_history_menu(&self, options: HistoryOptions) {
-        self.show_option_menu(self.history_menu, HISTORY_MENU, &[
+    pub fn show_history_menu(&self, options: HistoryOptions, git: bool) {
+        let git_options = [
             (SHOW_REMOTES, options.show_remotes),
             (SHOW_TAGS, options.show_tags),
             (SHOW_STASHES, options.show_stashes),
             (SHOW_OTHER_REFS, options.show_other_refs),
             (FIRST_PARENT, options.first_parent),
-        ]);
+        ];
+        unsafe {
+            let menu = GetSubMenu(self.history_menu, 0);
+            for (id, _) in git_options {
+                EnableMenuItem(menu, id as u32, if git { MF_ENABLED } else { MF_GRAYED });
+            }
+        }
+        let ranges = SEARCH_RANGES.iter().enumerate().map(|(index, range)| (SEARCH_RANGE_FIRST + index as i32, *range == options.search_range));
+        let checks: Vec<(i32, bool)> = git_options.into_iter().chain(ranges).collect();
+        self.show_option_menu(self.history_menu, HISTORY_MENU, &checks);
     }
 
     pub fn show_file_list_menu(&self, options: FileListOptions) {

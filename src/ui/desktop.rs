@@ -5,7 +5,7 @@ use super::working_files::{CollapsedFolders, WorkingFiles};
 use super::platform::{self, FormattedDiff, Window};
 use crate::settings::{Appearance, ColorScheme, FileListOptions, FileSort, FontChoice, LoadedSettings, PullOptions, SearchBox, SessionLayout, Settings, SettingsStore, Workspace, RECENT_SEARCH_LIMIT};
 use crate::vcs::branches::PullRequest;
-use crate::vcs::history::{HistoryScope, HISTORY_PAGE};
+use crate::vcs::history::{HistoryScope, HISTORY_PAGE, SEARCH_RANGES};
 use crate::vcs::bisect::BisectMark;
 use crate::vcs::lfs::{LfsAction, LfsLock};
 use crate::vcs::branches::BranchAction;
@@ -1877,7 +1877,22 @@ impl Desktop {
                 }
             }
             FILE_LIST_MENU => self.window.show_file_list_menu(self.settings.file_list),
-            HISTORY_MENU => self.window.show_history_menu(self.settings.history),
+            HISTORY_MENU => {
+                let git = self.active().is_some_and(|repository| repository.kind == ProviderKind::Git);
+                self.window.show_history_menu(self.settings.history, git);
+            }
+            id if (SEARCH_RANGE_FIRST..SEARCH_RANGE_FIRST + SEARCH_RANGES.len() as i32).contains(&id) => {
+                let mut settings = (*self.settings).clone();
+                settings.history.search_range = SEARCH_RANGES[(id - SEARCH_RANGE_FIRST) as usize];
+                self.save_settings(settings, true);
+                for view in self.views.values_mut() {
+                    if !view.browser.search.is_empty() {
+                        view.browser.restart_history();
+                    }
+                }
+                self.update_browser();
+                self.controls();
+            }
             id if search_controls(id).is_some_and(|controls| controls.regex == id) => {
                 let search = search_controls(id).unwrap().search;
                 let mut settings = (*self.settings).clone();
