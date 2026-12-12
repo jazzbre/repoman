@@ -54,6 +54,7 @@ impl Provider for Git {
         }
         let mut snapshot = parse_status(&command.output()?, include_ignored)?;
         snapshot.in_progress = sequence_in_progress(&repository.root);
+        snapshot.lfs = super::lfs::used(&repository.root);
         Ok(snapshot)
     }
 
@@ -238,6 +239,10 @@ impl Provider for Git {
                 .into())
             }
             Action::Bisect(mark) => super::bisect::apply(repository, keys, mark, None),
+            Action::Lfs(action) => {
+                let paths: Vec<&str> = changes.iter().map(|change| change.path.as_str()).collect();
+                super::lfs::apply(repository, keys, action, &paths)
+            }
             _ => Err("Unsupported Git operation.".into()),
         }
     }

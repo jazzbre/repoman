@@ -33,6 +33,14 @@ BEGIN
         MENUITEM "Re&fresh\tF5", 207
         MENUITEM "Select &all changes\tCtrl+A", 211
         MENUITEM "&Clean up...", 237
+        POPUP "&LFS"
+        BEGIN
+            MENUITEM "&Fetch LFS objects", 420
+            MENUITEM "&Pull LFS objects", 421
+            MENUITEM "P&rune LFS objects", 422
+            MENUITEM SEPARATOR
+            MENUITEM "&Locks...", 423
+        END
         MENUITEM SEPARATOR
         MENUITEM "Activity &log...", 236
     END

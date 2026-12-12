@@ -8,6 +8,7 @@ use crate::vcs::remotes::{self, Remote, RemoteAction, RemoteRequest};
 use crate::vcs::blame::{self, BlameRequest};
 use crate::vcs::worktrees::{self, WorktreeAction, WorktreeRequest};
 use crate::vcs::bisect::{self, BisectMark};
+use crate::vcs::lfs::LfsAction;
 use crate::vcs::submodules::{self, Addition, InsideChanges, Submodule, SubmoduleAction, SubmoduleState};
 use crate::vcs::{can_save_as_patch, Change, IgnoreRule, PatchSource, Resolution};
 
@@ -167,6 +168,8 @@ impl ContextSelection {
             WorktreePrune => return Some(Action::Worktree(WorktreeAction::Prune)),
             BisectGood => return Some(Action::Bisect(BisectMark::Good)),
             BisectBad => return Some(Action::Bisect(BisectMark::Bad)),
+            LfsLock => return Some(Action::Lfs(LfsAction::Lock)),
+            LfsUnlock => return Some(Action::Lfs(LfsAction::Unlock)),
             _ => {}
         }
         let Target::Files { areas, .. } = &self.target else {
@@ -419,6 +422,10 @@ impl ContextSelection {
                 }
                 if git && single && first.previous_path.is_none() && areas.iter().all(|area| matches!(area, Area::Working | Area::Staged)) {
                     add(StopTracking, "Stop Tracking and Ignore".into());
+                }
+                if git && files.status.lfs && !areas.iter().any(|area| matches!(area, Area::Untracked | Area::Ignored)) {
+                    add(LfsLock, "LFS: Lock".into());
+                    add(LfsUnlock, "LFS: Unlock".into());
                 }
                 if git && all(Area::Working) {
                     add(Restore, "Discard Unstaged Changes…".into());

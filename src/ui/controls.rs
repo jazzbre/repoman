@@ -115,6 +115,10 @@ pub const RECENT_REFERENCES: i32 = 401;
 pub const RECENT_FILES: i32 = 402;
 pub const RECENT_HISTORY: i32 = 403;
 pub const RECENT_SEARCH_PICK: i32 = 410;
+pub const LFS_FETCH: i32 = 420;
+pub const LFS_PULL: i32 = 421;
+pub const LFS_PRUNE: i32 = 422;
+pub const LFS_LOCKS: i32 = 423;
 
 pub struct SearchControls {
     pub search: SearchBox,
@@ -160,7 +164,7 @@ pub enum ContextCommand {
     BranchHere, CopyInfo, TagHere, TagCheckout, TagPush, TagDelete,
     RemoteAdd, RemoteFetch, RemotePrune, RemoteEditUrl, RemoteRename, RemoteRemove,
     IgnoreExtension, IgnoreFolder, StopTracking, PastePatch, CompareLocal, CompareCurrent, Blame, BlameCommit,
-    WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune, BisectGood, BisectBad,
+    WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune, BisectGood, BisectBad, LfsLock, LfsUnlock,
 }
 
 impl ContextCommand {
@@ -179,6 +183,7 @@ impl ContextCommand {
             TakeOurs | TakeTheirs | TakeBoth | TakeBothTheirsFirst => 8,
             SavePatch | CopyPatch | ApplyPatch | PastePatch => 9,
             BisectGood | BisectBad => 11,
+            LfsLock | LfsUnlock => 12,
         }
     }
 
@@ -194,7 +199,7 @@ impl ContextCommand {
             BranchHere, CopyInfo, TagHere, TagCheckout, TagPush, TagDelete,
             RemoteAdd, RemoteFetch, RemotePrune, RemoteEditUrl, RemoteRename, RemoteRemove,
             IgnoreExtension, IgnoreFolder, StopTracking, PastePatch, CompareLocal, CompareCurrent, Blame, BlameCommit,
-            WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune, BisectGood, BisectBad]
+            WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune, BisectGood, BisectBad, LfsLock, LfsUnlock]
             .into_iter().find(|command| *command as i32 == id)
     }
 }

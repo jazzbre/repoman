@@ -9,6 +9,7 @@ pub mod remotes;
 pub mod blame;
 pub mod worktrees;
 pub mod bisect;
+pub mod lfs;
 pub mod submodules;
 mod process;
 pub use process::activity_report;
@@ -243,6 +244,7 @@ pub fn has_conflict_markers(path: &Path) -> bool {
 #[derive(Default)]
 pub struct Snapshot {
     pub in_progress: Option<InProgress>,
+    pub lfs: bool,
     pub includes_ignored: bool,
     pub reference: String,
     pub changes: Vec<Change>,
@@ -257,6 +259,7 @@ impl Snapshot {
         }
         Self {
             in_progress: None,
+            lfs: false,
             includes_ignored,
             reference,
             changes,
@@ -288,6 +291,7 @@ pub enum Action {
     Remote(remotes::RemoteAction),
     Worktree(worktrees::WorktreeAction),
     Bisect(bisect::BisectMark),
+    Lfs(lfs::LfsAction),
     ApplyPatch,
     CleanUp,
 }
@@ -319,6 +323,7 @@ impl Action {
             Self::Remote(action) => action.progress(),
             Self::Worktree(action) => action.progress(),
             Self::Bisect(mark) => mark.progress(),
+            Self::Lfs(action) => action.progress(),
             Self::CleanUp => "Cleaning up",
             Self::ApplyPatch => "Applying patch",
         }

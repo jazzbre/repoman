@@ -7,6 +7,7 @@ use crate::settings::{Appearance, ColorScheme, FileListOptions, FileSort, FontCh
 use crate::vcs::branches::PullRequest;
 use crate::vcs::history::{HistoryScope, HISTORY_PAGE};
 use crate::vcs::bisect::BisectMark;
+use crate::vcs::lfs::{LfsAction, LfsLock};
 use crate::vcs::branches::BranchAction;
 use crate::vcs::remotes::RemoteAction;
 use crate::vcs::stashes::StashAction;
@@ -54,6 +55,7 @@ enum Reply {
     Batch(Vec<Reply>),
     AmendChecked(Repository, i32, Outcome<Option<String>>),
     Blame(Repository, String, Outcome<String>),
+    LfsLocks(Repository, Outcome<Vec<LfsLock>>),
 }
 
 enum LibraryState {
@@ -134,6 +136,7 @@ enum DialogTarget {
     OpenRepository(String),
     AddFromUrl { workspace: String, keys: Vec<PathBuf> },
     Keys(KeyScope),
+    LfsLocks(Repository, Vec<LfsLock>),
     Close,
 }
 
@@ -218,6 +221,8 @@ impl Refresh {
         }
     }
 }
+
+const LFS_MENU: [(i32, Option<LfsAction>); 4] = [(LFS_FETCH, Some(LfsAction::Fetch)), (LFS_PULL, Some(LfsAction::Pull)), (LFS_PRUNE, Some(LfsAction::Prune)), (LFS_LOCKS, None)];
 
 const BISECT_BUTTONS: [(i32, BisectMark); 4] = [(BISECT_GOOD, BisectMark::Good), (BISECT_BAD, BisectMark::Bad), (BISECT_SKIP, BisectMark::Skip), (BISECT_RESET, BisectMark::Reset)];
 
@@ -999,6 +1004,10 @@ impl Desktop {
             for id in [
                 MENU_REFRESH,
                 CLEAN_UP,
+                LFS_FETCH,
+                LFS_PULL,
+                LFS_PRUNE,
+                LFS_LOCKS,
                 SELECT_ALL_CHANGES,
                 REMOVE_REPOSITORY,
                 REPOSITORY_KEYS,
@@ -1017,6 +1026,10 @@ impl Desktop {
         self.window.enable(PUSH_AFTER_COMMIT, repository.kind == ProviderKind::Git);
         self.window.menu_enabled(MENU_REFRESH, ready);
         self.window.menu_enabled(CLEAN_UP, self.dialog.is_none() && !view.fetching && !matches!(view.operation, Operation::Writing(_)));
+        let lfs_ready = ready && self.dialog.is_none() && view.snapshot.as_ref().is_some_and(|files| files.status.lfs);
+        for (id, _) in LFS_MENU {
+            self.window.menu_enabled(id, lfs_ready);
+        }
         self.window.menu_enabled(
             SELECT_ALL_CHANGES,
             browsing && view.browser.page == Page::Local,
@@ -1116,6 +1129,7 @@ impl Desktop {
             && action != Action::Branch(BranchAction::Create))
             || matches!(action, Action::Submodule(SubmoduleAction::Update | SubmoduleAction::Add))
             || matches!(action, Action::Remote(RemoteAction::Add | RemoteAction::Fetch | RemoteAction::Prune))
+            || matches!(action, Action::Lfs(lfs_action) if lfs_action != LfsAction::Prune)
             || (matches!(action, Action::Revision(_)) && repository.kind == ProviderKind::Svn)
             || (action == Action::Commit
                 && repository.kind.provider().features().commit_source == CommitSource::Selection);
@@ -1227,6 +1241,7 @@ impl Desktop {
                 DialogTarget::ChoosePatch(_) => "Choosing a patch file",
                 DialogTarget::AddFromUrl { .. } => "Choosing a repository to download",
                 DialogTarget::Pull { .. } => "Choosing what to pull",
+                DialogTarget::LfsLocks(..) => "Choosing an LFS lock to release",
                 DialogTarget::Keys(_) => "Editing SSH keys",
                 DialogTarget::ForgetPassphrase => "Managing remembered SSH passphrases",
                 DialogTarget::NewWorkspace | DialogTarget::RenameWorkspace(_) => {
@@ -2023,6 +2038,22 @@ impl Desktop {
                     self.update_browser();
                 }
             }
+            LFS_FETCH | LFS_PULL | LFS_PRUNE | LFS_LOCKS => {
+                let Some(repository) = self.active() else {
+                    return;
+                };
+                match LFS_MENU.iter().find(|(menu, _)| *menu == id).and_then(|(_, action)| *action) {
+                    Some(action) => self.start_lfs_write(repository, action, Vec::new()),
+                    None => {
+                        let keys = self.settings.effective_keys(&repository.root).to_owned();
+                        self.notice = format!("Reading LFS locks in {}…", repository.name());
+                        self.background(move || {
+                            let result = crate::vcs::lfs::locks(&repository, &keys);
+                            Reply::LfsLocks(repository, result)
+                        });
+                    }
+                }
+            }
             CLEAN_UP => {
                 if let Some(repository) = self.active() {
                     let question = clean_up_question(&repository, None, None);
@@ -2271,7 +2302,7 @@ impl Desktop {
                 });
                 return;
             }
-            DialogTarget::Font(_) | DialogTarget::AddFromUrl { .. } | DialogTarget::Pull { .. } => return,
+            DialogTarget::Font(_) | DialogTarget::AddFromUrl { .. } | DialogTarget::Pull { .. } | DialogTarget::LfsLocks(..) => return,
             DialogTarget::OpenRepository(workspace) => {
                 let folder = PathBuf::from(value.trim().trim_matches('"'));
                 self.open_repository_folders(workspace, vec![folder]);
@@ -2475,6 +2506,28 @@ impl Desktop {
         self.controls();
     }
 
+    fn start_lfs_write(&mut self, repository: Repository, lfs_action: LfsAction, paths: Vec<String>) {
+        let action = Action::Lfs(lfs_action);
+        if self.waiting_for_keys(&repository, action) {
+            return;
+        }
+        let Some(view) = self.views.get_mut(&repository.root) else {
+            return;
+        };
+        if !view.ready_for_command() || view.error.is_some() {
+            self.notice = format!("{} is busy. Try again when it is ready.", repository.name());
+            return;
+        }
+        view.operation = Operation::Writing(action);
+        let keys = self.settings.effective_keys(&repository.root).to_owned();
+        self.background(move || {
+            let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let result = crate::vcs::lfs::apply(&repository, &keys, lfs_action, &paths);
+            Reply::Applied(repository, action, result)
+        });
+        self.controls();
+    }
+
     fn apply_lines(&mut self, discard: bool) {
         let Some(repository) = self.active() else {
             return;
@@ -2631,6 +2684,26 @@ impl Desktop {
                 self.blame_loaded(repository, path, result);
                 self.controls();
             }
+            Reply::LfsLocks(repository, result) => {
+                match result {
+                    Ok(locks) if locks.is_empty() => self.notice = format!("No files are locked in {}.", repository.name()),
+                    Ok(locks) => {
+                        self.notice.clear();
+                        let form = Form {
+                            title: format!("LFS locks — {}", repository.name()),
+                            intro: format!("{} locked file{} on the LFS server.", locks.len(), if locks.len() == 1 { "" } else { "s" }),
+                            confirm: "Unlock",
+                            fields: vec![
+                                Field::Choice { label: "Lock", options: locks.iter().map(LfsLock::label).collect(), selected: locks[0].label(), filtered_by: None, required: None },
+                                Field::Check { label: "Force unlock a lock held by someone else", checked: false, enabled_by: None },
+                            ],
+                        };
+                        self.prompt(DialogTarget::LfsLocks(repository, locks), Prompt::Form(form));
+                    }
+                    Err(error) => self.notice = error,
+                }
+                self.controls();
+            }
             Reply::PatchRead(repository, origin, result) => {
                 self.confirm_patch(repository, origin, result);
                 self.controls();
@@ -2752,6 +2825,12 @@ impl Desktop {
                     }
                     (DialogTarget::Context(request), Ok(Some(PromptAnswer::Form(form)))) => {
                         self.answer_form(request, form);
+                    }
+                    (DialogTarget::LfsLocks(repository, locks), Ok(Some(PromptAnswer::Form(form)))) => {
+                        if let Some(lock) = locks.into_iter().find(|lock| lock.label() == form.text(0)) {
+                            let action = if form.checked(1) { LfsAction::ForceUnlock } else { LfsAction::Unlock };
+                            self.start_lfs_write(repository, action, vec![lock.path]);
+                        }
                     }
                     (target, Ok(Some(PromptAnswer::Text(value)))) => self.answered(target, value),
                     (_, Err(error)) => self.notice = error,

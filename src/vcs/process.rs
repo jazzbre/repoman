@@ -393,6 +393,9 @@ impl Client {
         }
         let mut preview =
             String::from_utf8_lossy(&result[..result.len().min(PREVIEW_LIMIT)]).into_owned();
+        if let Some(described) = super::lfs::describe_pointers(&preview).filter(|_| !file) {
+            preview = described;
+        }
         if result.len() > PREVIEW_LIMIT {
             preview.push_str("\n[Preview truncated]");
         }
