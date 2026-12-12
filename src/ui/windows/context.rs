@@ -2,7 +2,7 @@ use super::*;
 use crate::vcs::history::Reference;
 use crate::vcs::submodules::Submodule;
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::System::DataExchange::*;
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
@@ -261,6 +261,29 @@ pub fn paste_text(owner: usize) -> Result<String, String> {
         CloseClipboard();
         text.ok_or_else(|| "The clipboard does not contain text.".into())
     }
+}
+
+pub fn move_to_recycle_bin(paths: &[PathBuf]) -> Result<(), String> {
+    let mut from: Vec<u16> = Vec::new();
+    for path in paths {
+        from.extend(path.as_os_str().encode_wide().chain(Some(0)));
+    }
+    from.push(0);
+    let mut operation = SHFILEOPSTRUCTW {
+        hwnd: null_mut(),
+        wFunc: FO_DELETE,
+        pFrom: from.as_ptr(),
+        pTo: null(),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
+        fAnyOperationsAborted: 0,
+        hNameMappings: null_mut(),
+        lpszProgressTitle: null(),
+    };
+    let result = unsafe { SHFileOperationW(&mut operation) };
+    if result != 0 || operation.fAnyOperationsAborted != 0 {
+        return Err(format!("Could not move the files to the Recycle Bin ({result:#x}). A file may be open in another program."));
+    }
+    Ok(())
 }
 
 pub fn open_path(path: &Path, reveal: bool) -> Result<(), String> {

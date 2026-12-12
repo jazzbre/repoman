@@ -294,6 +294,7 @@ pub enum Action {
     Lfs(lfs::LfsAction),
     ApplyPatch,
     CleanUp,
+    DeleteFromDisk,
 }
 
 impl Action {
@@ -326,6 +327,7 @@ impl Action {
             Self::Lfs(action) => action.progress(),
             Self::CleanUp => "Cleaning up",
             Self::ApplyPatch => "Applying patch",
+            Self::DeleteFromDisk => "Moving files to the Recycle Bin",
         }
     }
 }

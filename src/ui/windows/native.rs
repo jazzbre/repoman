@@ -12,7 +12,7 @@ pub use fonts::choose_font;
 mod menu;
 #[path = "context.rs"]
 mod context;
-pub use context::{copy_text, open_path, paste_text};
+pub use context::{copy_text, move_to_recycle_bin, open_path, paste_text};
 pub use conflict_view::conflict_pick;
 #[path = "palette.rs"]
 mod palette;
@@ -1450,6 +1450,13 @@ impl Window {
                             if let Some(event) = self.surface.borrow().folder_event(group, row, (key != VK_RETURN).then_some(key == VK_RIGHT)) {
                                 return Some(event);
                             }
+                            if key == VK_RETURN {
+                                let shortcut = if group == 1 { ContextCommand::Unstage } else { ContextCommand::Prepare };
+                                return Some(Event::Context { control: GetDlgCtrlID(GetFocus()), point: None, shortcut: Some(shortcut) });
+                            }
+                        }
+                        VK_DELETE if !control && [self.control(CHANGES), self.control(STAGED)].contains(&GetFocus()) => {
+                            return Some(Event::Context { control: GetDlgCtrlID(GetFocus()), point: None, shortcut: Some(ContextCommand::DeleteFromDisk) });
                         }
                         key @ (VK_RETURN | VK_LEFT | VK_RIGHT) if !control && GetFocus() == self.control(REFS) => {
                             let row = SendMessageW(GetFocus(), LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize);

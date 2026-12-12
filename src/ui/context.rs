@@ -191,8 +191,31 @@ impl ContextSelection {
             MarkResolved => Action::Resolve(Resolution::Resolved),
             KeepFile => Action::Resolve(Resolution::KeepFile),
             DeleteFile => Action::Resolve(Resolution::DeleteFile),
+            DeleteFromDisk => Action::DeleteFromDisk,
             _ => return None,
         })
+    }
+
+    fn keyboard_command(&self, command: ContextCommand, ready: bool) -> Option<ContextCommand> {
+        use ContextCommand::*;
+        if !matches!(command, Prepare | Unstage | DeleteFromDisk) {
+            return Some(command);
+        }
+        let entries = self.entries(ready);
+        let offered = |candidate: ContextCommand| entries.iter().any(|(entry, _, enabled)| *entry == candidate && *enabled);
+        if command != DeleteFromDisk {
+            return offered(command).then_some(command);
+        }
+        let Target::Files { areas, .. } = &self.target else {
+            return None;
+        };
+        let only_unversioned = areas.iter().all(|area| matches!(area, Area::Untracked | Area::Ignored));
+        if offered(Restore) {
+            Some(Restore)
+        }
+        else {
+            (only_unversioned && offered(DeleteFromDisk)).then_some(DeleteFromDisk)
+        }
     }
 
     fn entries(&self, ready: bool) -> Vec<(ContextCommand, String, bool)> {
@@ -395,10 +418,10 @@ impl ContextSelection {
                         .iter()
                         .all(|area| matches!(area, Area::Working | Area::Untracked))
                 {
-                    add(Prepare, "Stage".into());
+                    add(Prepare, "Stage\tEnter".into());
                 }
                 if git && all(Area::Staged) {
-                    add(Unstage, "Unstage".into());
+                    add(Unstage, "Unstage\tEnter".into());
                 }
                 if git && areas.iter().all(|area| matches!(area, Area::Working | Area::Staged | Area::Untracked)) {
                     add(StashFiles, "Stash Selected Files…".into());
@@ -428,14 +451,22 @@ impl ContextSelection {
                     add(LfsUnlock, "LFS: Unlock".into());
                 }
                 if git && all(Area::Working) {
-                    add(Restore, "Discard Unstaged Changes…".into());
+                    add(Restore, "Discard Unstaged Changes…\tDel".into());
                 }
                 if !git
                     && areas
                         .iter()
                         .all(|area| matches!(area, Area::Versioned | Area::Missing))
                 {
-                    add(Restore, "Revert Changes…".into());
+                    add(Restore, "Revert Changes…\tDel".into());
+                }
+                let on_disk = indices.iter().all(|&index| {
+                    let change = &files.status.changes[index];
+                    change.status != "Deleted" && !matches!(change.area, Area::Missing | Area::Blocked)
+                });
+                if on_disk {
+                    let deletes_on_key = areas.iter().all(|area| matches!(area, Area::Untracked | Area::Ignored));
+                    add(DeleteFromDisk, if deletes_on_key { "Delete…\tDel" } else { "Delete…" }.into());
                 }
                 if single && !matches!(first.area, Area::Untracked | Area::Ignored | Area::Missing) {
                     add(Blame, format!("Blame {}", crate::ui::working_files::filename(&first.path)));
@@ -664,7 +695,9 @@ impl Desktop {
             target,
         };
         if let Some(command) = shortcut {
-            self.context_command(selection, command);
+            if let Some(command) = selection.keyboard_command(command, ready) {
+                self.context_command(selection, command);
+            }
         }
         else {
             let entries = selection.entries(ready);
@@ -1047,6 +1080,12 @@ impl Desktop {
                     indices: indices.clone(),
                 })
             }
+            Target::Files { files, indices, .. } if command == DeleteFromDisk => Some(Prompt::ReviewFiles {
+                title: "Delete files".into(),
+                description: format!("Move the listed files in {} to the Recycle Bin?", selection.repository.name()),
+                files: files.clone(),
+                indices: indices.clone(),
+            }),
             Target::Files { files, indices, .. } if command == Restore => {
                 let operation = if selection.repository.kind == ProviderKind::Git {
                     "Discard unstaged changes"
@@ -1184,6 +1223,14 @@ impl Desktop {
                         submodules_reset.and_then(|()| {
                             if changes.is_empty() {
                                 return Ok("Reset the submodules to their recorded commits.".into());
+                            }
+                            if action == Action::DeleteFromDisk {
+                                let paths: Vec<_> = changes.iter().map(|change| repository.root.join(&change.path)).collect();
+                                return platform::move_to_recycle_bin(&paths)
+                                    .map(|()| match paths.len() {
+                                        1 => "Moved the file to the Recycle Bin.".to_owned(),
+                                        count => format!("Moved {count} files to the Recycle Bin."),
+                                    });
                             }
                             validate_file_action(&repository, &keys, &changes).and_then(|()| {
                                 repository.kind.provider().apply(
