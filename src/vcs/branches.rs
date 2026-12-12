@@ -161,11 +161,14 @@ pub fn merge_preview(repository: &Repository, keys: &[PathBuf], target: &str) ->
         return "Could not check the merge for conflicts.".into();
     };
     let output = String::from_utf8_lossy(&output);
-    let conflicts: Vec<&str> = output.lines().skip(1).take_while(|line| !line.is_empty()).collect();
-    match conflicts.len() {
-        0 => "Merge can be done without conflicts.".into(),
-        1 => format!("Merge will have a conflict in {}.", conflicts[0]),
-        count => format!("Merge will have conflicts in {count} files: {}.", conflicts.join(", ")),
+    conflict_note("Merge", &output.lines().skip(1).take_while(|line| !line.is_empty()).collect::<Vec<_>>())
+}
+
+pub(super) fn conflict_note(operation: &str, conflicts: &[&str]) -> String {
+    match conflicts {
+        [] => format!("{operation} can be done without conflicts."),
+        [path] => format!("{operation} will have a conflict in {path}."),
+        _ => format!("{operation} will have conflicts in {} files: {}.", conflicts.len(), conflicts.join(", ")),
     }
 }
 

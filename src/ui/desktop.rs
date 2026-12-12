@@ -49,7 +49,7 @@ enum Reply {
     FileTool(Repository, Outcome<String>),
     SwitchBlocked(ContextRequest, String, String),
     PatchRead(Repository, PatchOrigin, Outcome<(Vec<u8>, Vec<String>)>),
-    MergeChecked(ContextRequest, Form),
+    FormPreviewed(ContextRequest, Form),
     DiscardChecked(ContextRequest, String, Outcome<(Vec<String>, Vec<crate::vcs::submodules::InsideChanges>)>),
     LastMessage(Repository, Outcome<String>),
     UndoneMessage(Repository, Outcome<String>),
@@ -2679,8 +2679,8 @@ impl Desktop {
                 self.controls();
             }
             Reply::SwitchBlocked(request, value, error) => self.switch_blocked(request, value, error),
-            Reply::MergeChecked(request, form) => {
-                self.merge_checked(request, form);
+            Reply::FormPreviewed(request, form) => {
+                self.form_previewed(request, form);
                 self.controls();
             }
             Reply::Batch(replies) => {

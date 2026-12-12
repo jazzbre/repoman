@@ -83,6 +83,41 @@ pub fn short(id: &str) -> &str {
     &id[..id.len().min(8)]
 }
 
+const REPLAY_PREVIEW_LIMIT: usize = 20;
+
+pub fn replay_preview(repository: &Repository, keys: &[PathBuf], newest_first: &[String], reverting: bool) -> String {
+    let git = || Client::new(ProviderKind::Git, &repository.root, keys).args(&["-c", "user.name=RepoMan", "-c", "user.email=repoman@localhost"]);
+    let text = |arguments: &[&str]| -> Outcome<String> { Ok(String::from_utf8_lossy(&git().args(arguments).output()?).trim().to_owned()) };
+    let operation = if reverting { "Revert" } else { "Cherry-pick" };
+    let ordered: Vec<&String> = if reverting { newest_first.iter().collect() } else { newest_first.iter().rev().collect() };
+    let checked = ordered.len().min(REPLAY_PREVIEW_LIMIT);
+    let simulate = || -> Outcome<String> {
+        let mut result_tree = text(&["rev-parse", "HEAD^{tree}"])?;
+        for commit in &ordered[..checked] {
+            let commit_tree = format!("{commit}^{{tree}}");
+            let parent_tree = format!("{commit}^^{{tree}}");
+            let (base, theirs) = if reverting { (commit_tree, parent_tree) } else { (parent_tree, commit_tree) };
+            let base_commit = text(&["commit-tree", "-m", "preview", &base])?;
+            let ours_commit = text(&["commit-tree", "-m", "preview", "-p", &base_commit, &result_tree])?;
+            let theirs_commit = text(&["commit-tree", "-m", "preview", "-p", &base_commit, &theirs])?;
+            let output = git().args(&["merge-tree", "--write-tree", "--name-only", "--no-messages", &ours_commit, &theirs_commit]).diff_output()?;
+            let output = String::from_utf8_lossy(&output);
+            let mut lines = output.lines();
+            result_tree = lines.next().unwrap_or_default().to_owned();
+            let conflicts: Vec<&str> = lines.take_while(|line| !line.is_empty()).collect();
+            if !conflicts.is_empty() {
+                let operation = if ordered.len() == 1 { operation.to_owned() } else { format!("{operation} of {}", short(commit)) };
+                return Ok(super::branches::conflict_note(&operation, &conflicts));
+            }
+        }
+        if checked < ordered.len() {
+            return Ok(format!("The first {checked} commits can be applied without conflicts."));
+        }
+        Ok(super::branches::conflict_note(operation, &[]))
+    };
+    simulate().unwrap_or_else(|_| format!("Could not check the {} for conflicts.", operation.to_lowercase()))
+}
+
 pub fn apply(repository: &Repository, keys: &[PathBuf], newest_first: &[String], request: &RevisionRequest) -> Outcome<String> {
     let first = newest_first.first().ok_or("Select a revision first.")?;
     if repository.kind == ProviderKind::Svn {

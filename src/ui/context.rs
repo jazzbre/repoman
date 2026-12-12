@@ -13,7 +13,6 @@ use crate::vcs::submodules::{self, Addition, InsideChanges, Submodule, Submodule
 use crate::vcs::{can_save_as_patch, Change, IgnoreRule, PatchSource, Resolution};
 
 const MERGE_OPTION_FIELD: usize = 2;
-const MERGE_PREVIEW_FIELD: usize = 3;
 const RESET_MODE_FIELD: usize = 2;
 const CHECKOUT_AUTOSTASH_FIELD: usize = 2;
 const REPLAY_NO_COMMIT_FIELD: usize = 1;
@@ -1143,11 +1142,18 @@ impl Desktop {
             self.check_merge(request);
             return;
         }
-        if let Some(prompt) = prompt {
-            self.prompt(DialogTarget::Context(request), prompt);
-        }
-        else {
-            self.run_context(request, String::new());
+        match (prompt, &request.selection.target) {
+            (Some(Prompt::Form(mut form)), Target::Revisions { ids, .. })
+                if matches!(command, CherryPick | RevertRevision) && request.selection.repository.kind == ProviderKind::Git =>
+            {
+                let ids = ids.clone();
+                let reverting = command == RevertRevision;
+                let (repository, keys) = (request.selection.repository.clone(), request.selection.keys.clone());
+                form.fields.push(Field::Note(String::new()));
+                self.preview_form(request, form, "Checking for conflicts", move || revisions::replay_preview(&repository, &keys, &ids, reverting));
+            }
+            (Some(prompt), _) => self.prompt(DialogTarget::Context(request), prompt),
+            (None, _) => self.run_context(request, String::new()),
         }
     }
 
@@ -1450,7 +1456,8 @@ impl Desktop {
             ContextCommand::CherryPick | ContextCommand::RevertRevision => {
                 let cherry_pick = request.command == ContextCommand::CherryPick;
                 let parent_field = if cherry_pick { CHERRY_PICK_ORIGIN_FIELD + 1 } else { CHERRY_PICK_ORIGIN_FIELD };
-                let mainline = (form.fields.len() > parent_field).then(|| {
+                let has_merge = matches!(request.selection.target, Target::Revisions { has_merge: true, .. });
+                let mainline = has_merge.then(|| {
                     let selected = form.text(parent_field);
                     MAINLINE_PARENTS.iter().position(|label| *label == selected).map_or(1, |index| index as u8 + 1)
                 });
@@ -1576,11 +1583,6 @@ impl Desktop {
         let Target::Branch { branch, current } = &request.selection.target else {
             return;
         };
-        let view = self.views.get_mut(&request.selection.repository.root).unwrap();
-        if view.file_task.is_some() {
-            return;
-        }
-        view.file_task = Some("Checking the merge for conflicts");
         let form = Form {
             title: "Merge".into(),
             intro: "Merge a branch into the current branch".into(),
@@ -1599,12 +1601,19 @@ impl Desktop {
             ],
         };
         let target = branch.target.clone();
-        let repository = request.selection.repository.clone();
-        let keys = request.selection.keys.clone();
+        let (repository, keys) = (request.selection.repository.clone(), request.selection.keys.clone());
+        self.preview_form(request, form, "Checking the merge for conflicts", move || branches::merge_preview(&repository, &keys, &target));
+    }
+
+    fn preview_form(&mut self, request: ContextRequest, mut form: Form, task: &'static str, preview: impl FnOnce() -> String + Send + 'static) {
+        let view = self.views.get_mut(&request.selection.repository.root).unwrap();
+        if view.file_task.is_some() {
+            return;
+        }
+        view.file_task = Some(task);
         self.background(move || {
-            let mut form = form;
-            form.fields[MERGE_PREVIEW_FIELD] = Field::Note(branches::merge_preview(&repository, &keys, &target));
-            Reply::MergeChecked(request, form)
+            *form.fields.last_mut().unwrap() = Field::Note(preview());
+            Reply::FormPreviewed(request, form)
         });
         self.controls();
     }
@@ -1672,7 +1681,7 @@ impl Desktop {
         );
     }
 
-    pub(super) fn merge_checked(&mut self, request: ContextRequest, form: Form) {
+    pub(super) fn form_previewed(&mut self, request: ContextRequest, form: Form) {
         if let Some(view) = self.views.get_mut(&request.selection.repository.root) {
             view.file_task = None;
         }

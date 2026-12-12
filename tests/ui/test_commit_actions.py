@@ -1,6 +1,6 @@
 from harness import *
 
-FIRST, SECOND, THIRD = ID.FIRST_FIELD_ID, ID.FIRST_FIELD_ID + 1, ID.FIRST_FIELD_ID + 2
+FIRST, SECOND, THIRD, FOURTH = (ID.FIRST_FIELD_ID + index for index in range(4))
 svn_store = fixture / "svn store"
 svn_trunk = fixture / "svn trunk"
 
@@ -61,9 +61,16 @@ def revision_menu(*subjects):
     return menu_at(ID.HISTORY_LIST)
 
 
-def run_form(subjects, command_id, caption, fill=None):
+def expect_preview(box, field, expected):
+    wait(lambda: text(child(box, field)), "conflict preview")
+    assert expected in text(child(box, field)), text(child(box, field))
+
+
+def run_form(subjects, command_id, caption, fill=None, preview=None):
     click(revision_menu(*subjects), command_id)
     box = dialog(caption)
+    if preview:
+        expect_preview(box, *preview)
     if fill:
         fill(box)
     answer(box)
@@ -84,15 +91,15 @@ def git_menu_labels():
 
 
 def revert_and_cherry_pick():
-    run_form(["main-two"], MENU.RevertRevision, "Revert")
+    run_form(["main-two"], MENU.RevertRevision, "Revert", preview=(THIRD, "Revert can be done without conflicts."))
     wait(lambda: head_subject() == 'Revert "main-two"' and not (git / "two.txt").exists(), "reverted main-two")
-    run_form(["feature-pick"], MENU.CherryPick, "Cherry-pick", lambda box: set_checked(box, THIRD, True))
+    run_form(["feature-pick"], MENU.CherryPick, "Cherry-pick", lambda box: set_checked(box, THIRD, True), (FOURTH, "Cherry-pick can be done without conflicts."))
     wait(lambda: head_subject() == "feature-pick" and (git / "pick.txt").exists(), "cherry-picked feature-pick")
     assert "(cherry picked from commit " in g("log", "-1", "--format=%b"), "-x records the original commit"
 
 
 def cherry_pick_conflict_continues():
-    run_form(["feature-clash"], MENU.CherryPick, "Cherry-pick")
+    run_form(["feature-clash"], MENU.CherryPick, "Cherry-pick", lambda box: shot(box, "commit-actions-cherry-pick-preview.png"), preview=(FOURTH, "Cherry-pick will have a conflict in shared.txt."))
     wait(lambda: "stopped on conflicts" in status(), "cherry-pick stopped on the conflict")
     command(ID.LOCAL_PAGE)
     wait(lambda: "Cherry-picking" in banner(), "conflict banner")
@@ -108,7 +115,7 @@ def cherry_pick_conflict_continues():
 
 def revert_two_without_committing():
     before = g("rev-parse", "HEAD")
-    run_form(["feature-pick", "main-one"], MENU.RevertRevision, "Revert", lambda box: set_checked(box, SECOND, True))
+    run_form(["feature-pick", "main-one"], MENU.RevertRevision, "Revert", lambda box: set_checked(box, SECOND, True), (THIRD, "Revert can be done without conflicts."))
     wait(lambda: "without committing" in status(), "reverted without committing")
     assert g("rev-parse", "HEAD") == before
     assert not (git / "pick.txt").exists() and not (git / "one.txt").exists()
@@ -155,6 +162,7 @@ def revert_merge_asks_for_parent():
     box = dialog("Revert")
     parents, selected = combo_items(box, THIRD)
     assert len(parents) == 2 and parents[selected].startswith("1"), parents
+    expect_preview(box, FOURTH, "without conflicts")
     answer(box)
     wait(lambda: head_subject() == 'Revert "merge-side"' and not (git / "side.txt").exists(), "merge reverted to parent 1")
 
