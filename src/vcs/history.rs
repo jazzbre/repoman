@@ -100,6 +100,7 @@ pub struct History {
     pub references: Arc<[Reference]>,
     pub submodules: Arc<[super::submodules::Submodule]>,
     pub remotes: Arc<[super::remotes::Remote]>,
+    pub worktrees: Arc<[super::worktrees::Worktree]>,
     pub more: bool,
     pub project_url: String,
     pub root_url: String,
@@ -365,13 +366,25 @@ impl RevisionReader for super::git::Git {
         cancelled: &dyn Fn() -> bool,
     ) -> Outcome<History> {
         let git = || Client::new(ProviderKind::Git, &repository.root, keys);
-        let (references, current_branch_index, submodules, remotes) = if let Some(previous) = cached_references {
-            (previous.references.clone(), previous.current_branch_index, previous.submodules.clone(), previous.remotes.clone())
+        let (references, current_branch_index, submodules, remotes, worktrees) = if let Some(previous) = cached_references {
+            (previous.references.clone(), previous.current_branch_index, previous.submodules.clone(), previous.remotes.clone(), previous.worktrees.clone())
         }
         else {
-            let references = Self::history_references(repository, keys)?;
+            let mut references = Self::history_references(repository, keys)?;
             let current = references.iter().position(|reference| reference.current);
-            (references.into(), current, super::submodules::list(repository, keys)?.into(), super::remotes::list(repository, keys)?.into())
+            let worktrees = super::worktrees::list(repository, keys)?;
+            for worktree in worktrees.iter().filter(|worktree| !worktree.current) {
+                let folder = worktree.path.rsplit(['/', '\\']).next().unwrap_or(&worktree.path);
+                references.push(Reference {
+                    group: "Worktrees",
+                    name: format!("{folder}  {}", worktree.branch.as_deref().unwrap_or("detached")),
+                    target: worktree.path.clone(),
+                    current: false,
+                    upstream: None,
+                    symbolic: false,
+                });
+            }
+            (references.into(), current, super::submodules::list(repository, keys)?.into(), super::remotes::list(repository, keys)?.into(), worktrees.into())
         };
         let detached_head = current_branch_index.is_none()
             && git().args(&["rev-parse", "-q", "--verify", "HEAD"]).output().is_ok();
@@ -451,6 +464,7 @@ impl RevisionReader for super::git::Git {
             references,
             submodules,
             remotes,
+            worktrees,
             more,
             ..History::default()
         })
@@ -689,6 +703,7 @@ impl RevisionReader for super::svn::Subversion {
             references: Arc::default(),
             submodules: Arc::default(),
             remotes: Arc::default(),
+            worktrees: Arc::default(),
             current_branch_index: None,
         })
     }

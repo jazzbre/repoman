@@ -174,6 +174,14 @@ impl Window {
         }
     }
 
+    pub fn context_group(&self, point: Option<(i32, i32)>) -> Option<(&'static str, (i32, i32))> {
+        let (row, anchor) = self.reference_context_row(point)?;
+        match *self.surface.borrow().reference_rows.get(row)? {
+            ReferenceRow::Group(group) => Some((group, anchor)),
+            _ => None,
+        }
+    }
+
     pub fn context_remote(&self, point: Option<(i32, i32)>) -> Option<(Option<String>, (i32, i32))> {
         let (row, anchor) = self.reference_context_row(point)?;
         let surface = self.surface.borrow();
@@ -202,7 +210,7 @@ impl Window {
             return None;
         };
         let branch = surface.reference_log.as_ref()?.references.get(index)?;
-        if branch.symbolic || !matches!(branch.group, "Branches" | "Remotes" | "Stashes" | "Tags") {
+        if branch.symbolic || !matches!(branch.group, "Branches" | "Remotes" | "Stashes" | "Tags" | "Worktrees") {
             return None;
         }
         Some((branch.clone(), anchor))

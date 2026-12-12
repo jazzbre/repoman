@@ -15,7 +15,7 @@ fn layout_dpi(window: HWND) -> i32 {
     unsafe { GetDpiForWindow(window).max(96) as i32 * interface_points() / 9 }
 }
 
-const REFERENCE_GROUPS: [&str; 5] = ["Branches", "Remotes", "Tags", "Stashes", "Submodules"];
+const REFERENCE_GROUPS: [&str; 6] = ["Branches", "Remotes", "Tags", "Stashes", "Worktrees", "Submodules"];
 const TOOLBAR_BUTTON_START: i32 = 141;
 const TOOLBAR_BUTTON_WIDTH: i32 = 52;
 const FILE_HEADER_HEIGHT: i32 = 62;
@@ -1424,12 +1424,21 @@ impl Window {
             .and_then(|row| self.surface.borrow().file_rows.get(*row).copied())
     }
     pub fn reference_selection(&self) -> Option<String> {
-        let row = *self.selected_rows(REFS).first()?;
+        self.reference_at_row(*self.selected_rows(REFS).first()?)
+    }
+
+    fn reference_at_row(&self, row: usize) -> Option<String> {
         let surface = self.surface.borrow();
         let ReferenceRow::Reference { index, .. } = *surface.reference_rows.get(row)? else {
             return None;
         };
-        surface.reference_log.as_ref()?.references.get(index).map(|reference| reference.target.clone())
+        let log = surface.reference_log.as_ref()?;
+        let reference = log.references.get(index)?;
+        if reference.group != "Worktrees" {
+            return Some(reference.target.clone());
+        }
+        let worktree = log.worktrees.iter().find(|worktree| worktree.path == reference.target)?;
+        Some(worktree.branch.as_ref().map_or_else(|| "HEAD".to_owned(), |branch| format!("refs/heads/{branch}")))
     }
 
     fn update_references(
@@ -1468,18 +1477,19 @@ impl Window {
             self.rebuild_reference_rows(true);
         }
         else if selection_changed {
-            self.select_reference_row(true);
+            self.select_reference_row(true, self.selected_rows(REFS).first().copied());
         }
     }
 
     fn rebuild_reference_rows(&mut self, scroll_to_top: bool) {
+        let previous_row = self.selected_rows(REFS).first().copied();
         {
             let mut surface = self.surface.borrow_mut();
             let Surface { reference_rows: rows, reference_log, collapsed_reference_groups: collapsed, .. } = &mut *surface;
             rows.clear();
             if let Some(log) = reference_log.as_ref() {
                 let groups: &[&'static str] = match (self.reference_git, log.submodules.is_empty()) {
-                    (true, true) => &REFERENCE_GROUPS[..4],
+                    (true, true) => &REFERENCE_GROUPS[..5],
                     (true, false) => &REFERENCE_GROUPS,
                     (false, _) => &["Working copy"],
                 };
@@ -1502,7 +1512,7 @@ impl Window {
                                 && self.ref_pattern.as_ref().is_none_or(|pattern| pattern.is_match(log.tree_name(group, index)))
                         })
                         .collect();
-                    if *group == "Stashes" {
+                    if matches!(*group, "Stashes" | "Worktrees") {
                         members.iter().for_each(|&index| rows.push(ReferenceRow::Reference { index, depth: 0 }));
                         continue;
                     }
@@ -1530,11 +1540,16 @@ impl Window {
             self.send(REFS, LVM_ENSUREVISIBLE, 0, 0);
         }
         SYNCING_REFERENCE_LIST.set(false);
-        self.select_reference_row(scroll_to_top);
+        self.select_reference_row(scroll_to_top, previous_row);
     }
 
-    fn select_reference_row(&self, reveal: bool) {
-        let row = {
+    fn select_reference_row(&self, reveal: bool, previous_row: Option<usize>) {
+        let keeps_previous_row = self.selected_reference.is_some()
+            && previous_row.is_some_and(|row| self.reference_at_row(row) == self.selected_reference);
+        let row = if keeps_previous_row {
+            previous_row
+        }
+        else {
             let surface = self.surface.borrow();
             let log = surface.reference_log.as_ref();
             self.selected_reference.as_deref().and_then(|target| {

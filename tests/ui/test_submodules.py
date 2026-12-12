@@ -30,10 +30,10 @@ def body():
     workspaces(("Tests", [git]))
     start_at(git)
     settled()
-    wait(lambda: reference_rows() == 9, f"submodule rows ({reference_rows()})")
+    wait(lambda: reference_rows() == 10, f"submodule rows ({reference_rows()})")
     shot(main, "submodules-references.png", [ID.REFS])
 
-    focus_row(7)
+    focus_row(8)
     wait(lambda: "recorded" in status(), "submodule details in the status bar")
     assert "pinned" in label(ID.HISTORY_TITLE)
 
@@ -41,7 +41,7 @@ def body():
     click(menu, MENU.CopySubmodulePath)
     wait(lambda: clipboard() == "pinned", "path copied")
 
-    focus_row(5)
+    focus_row(6)
     menu = menu_at(ID.REFS)
     assert set(labels(menu)) == {MENU.UpdateSubmodule, MENU.SyncSubmodule, MENU.AddSubmodule}
     click(menu, MENU.UpdateSubmodule)
@@ -49,7 +49,7 @@ def body():
     settled()
     shot(main, "submodules-after-update.png", [ID.REFS])
 
-    focus_row(5)
+    focus_row(6)
     click(menu_at(ID.REFS), MENU.AddSubmodule)
     box = dialog("Add submodule")
     set_text(child(box, ID.FIRST_FIELD_ID), str(extra))
@@ -60,7 +60,7 @@ def body():
     wait(lambda: not u.IsWindow(box), "add form closed")
     wait(lambda: (git / "extra/.git").exists() and "extra" in (git / ".gitmodules").read_text(), "submodule added")
     settled()
-    wait(lambda: reference_rows() == 10, "new submodule listed")
+    wait(lambda: reference_rows() == 11, "new submodule listed")
 
     git_commit(git / "libs/lib", "moved lib")
     command(ID.REFRESH)
@@ -77,13 +77,13 @@ def body():
 
     command(ID.HISTORY_PAGE_BUTTON)
     settled()
-    key_on_row(6, VK.RIGHT)
-    wait(lambda: reference_rows() == 11, "libs folder expanded")
-    focus_row(7)
+    key_on_row(7, VK.RIGHT)
+    wait(lambda: reference_rows() == 12, "libs folder expanded")
+    focus_row(8)
     wait(lambda: "libs/lib" in status(), "nested submodule selected")
     shot(main, "submodules-tree.png", [ID.REFS])
 
-    double_click_row(8)
+    double_click_row(9)
     wait(lambda: label(ID.TITLE) == "extra", "double-click opened the submodule as a tab")
     tabs = [Path(entry["root"]).name for entry in saved_library()["workspaces"][0]["repositories"]]
     assert tabs == ["Git project", "extra"], tabs

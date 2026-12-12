@@ -6,6 +6,7 @@ use crate::vcs::stashes::{self, StashAction, StashRequest};
 use crate::vcs::tags::{self, TagAction, TagRequest};
 use crate::vcs::remotes::{self, Remote, RemoteAction, RemoteRequest};
 use crate::vcs::blame::{self, BlameRequest};
+use crate::vcs::worktrees::{self, WorktreeAction, WorktreeRequest};
 use crate::vcs::submodules::{self, Addition, InsideChanges, Submodule, SubmoduleAction, SubmoduleState};
 use crate::vcs::{can_save_as_patch, Change, IgnoreRule, PatchSource, Resolution};
 
@@ -58,6 +59,8 @@ enum Target {
     NewRemote { push_branch: Option<String>, push_after: bool },
     Remote(Remote),
     RevisionFile(BlameRequest),
+    NewWorktree,
+    Worktree(Reference),
     FileList,
 }
 
@@ -78,6 +81,7 @@ pub(super) struct ContextRequest {
     stash: Option<StashRequest>,
     tag: Option<TagRequest>,
     remote: Option<RemoteRequest>,
+    worktree: Option<WorktreeRequest>,
     submodule_discard: SubmoduleDiscard,
 }
 
@@ -120,7 +124,7 @@ impl ContextSelection {
     pub(super) fn update_menu(&self, window: &Window, view: &RepositoryView, dialog_open: bool) {
         let current = match &self.target {
             Target::Files { files, .. } => window.shows_files(files),
-            Target::Branch { .. } | Target::Revisions { .. } | Target::Submodule(_) | Target::Stash(_) | Target::Tag(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::RevisionFile(_) | Target::FileList => true,
+            Target::Branch { .. } | Target::Revisions { .. } | Target::Submodule(_) | Target::Stash(_) | Target::Tag(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::RevisionFile(_) | Target::NewWorktree | Target::Worktree(_) | Target::FileList => true,
         };
         let browsing = current && !dialog_open && view.operation.allows_browsing();
         let ready = browsing && view.ready_for_command() && view.error.is_none();
@@ -157,6 +161,9 @@ impl ContextSelection {
             RemoteRemove => return Some(Action::Remote(RemoteAction::Remove)),
             RemoteFetch => return Some(Action::Remote(RemoteAction::Fetch)),
             RemotePrune => return Some(Action::Remote(RemoteAction::Prune)),
+            WorktreeAdd => return Some(Action::Worktree(WorktreeAction::Add)),
+            WorktreeRemove => return Some(Action::Worktree(WorktreeAction::Remove)),
+            WorktreePrune => return Some(Action::Worktree(WorktreeAction::Prune)),
             _ => {}
         }
         let Target::Files { areas, .. } = &self.target else {
@@ -313,6 +320,16 @@ impl ContextSelection {
                 add(CopyBranch, "Copy Tag Name\tCtrl+C".into());
             }
             Target::NewRemote { .. } => add(RemoteAdd, "Add Remote…".into()),
+            Target::NewWorktree => {
+                add(WorktreeAdd, "New Worktree…".into());
+                add(WorktreePrune, "Prune Worktrees".into());
+            }
+            Target::Worktree(_) => {
+                add(WorktreeOpen, "Open as Tab".into());
+                add(WorktreeRemove, "Remove Worktree…".into());
+                add(WorktreePrune, "Prune Worktrees".into());
+                add(CopyBranch, "Copy Path\tCtrl+C".into());
+            }
             Target::RevisionFile(request) => add(Blame, format!("Blame {}", crate::ui::working_files::filename(&request.path))),
             Target::Remote(remote) => {
                 let name = &remote.name;
@@ -494,6 +511,9 @@ impl Desktop {
                 else if branch.group == "Tags" {
                     (Target::Tag(branch), point)
                 }
+                else if branch.group == "Worktrees" {
+                    (Target::Worktree(branch), point)
+                }
                 else {
                     let current = log.current_branch().map(|branch| branch.target.clone());
                     (Target::Branch { branch, current }, point)
@@ -501,6 +521,9 @@ impl Desktop {
             }
             else if let Some((submodule, point)) = self.window.context_submodule(point) {
                 (Target::Submodule(submodule), point)
+            }
+            else if let Some(("Worktrees", point)) = self.window.context_group(point) {
+                (Target::NewWorktree, point)
             }
             else if let Some((name, point)) = self.window.context_remote(point) {
                 match name {
@@ -814,6 +837,13 @@ impl Desktop {
             self.read_patch(selection.repository, PatchOrigin::Clipboard);
             return;
         }
+        if command == WorktreeOpen {
+            if let Target::Worktree(worktree) = &selection.target {
+                let workspace = self.settings.workspace().name.clone();
+                self.add_repositories_to_workspace(&workspace, vec![Repository { root: PathBuf::from(&worktree.target), kind: ProviderKind::Git }]);
+            }
+            return;
+        }
         if command == OpenSubmodule {
             if let Target::Submodule(Some(submodule)) = &selection.target {
                 let root = submodules::working_directory(&selection.repository, &submodule.path);
@@ -928,6 +958,32 @@ impl Desktop {
                 };
                 Some(Prompt::Form(Form { title: "Add remote".into(), intro, confirm: "Add", fields }))
             }
+            Target::NewWorktree if command == WorktreeAdd => Some(Prompt::Form(Form {
+                title: "New worktree".into(),
+                intro: format!("Check out a branch of {} in another folder", selection.repository.name()),
+                confirm: "Create",
+                fields: vec![
+                    Field::Text { label: "&Branch:", value: String::new(), lines: 1, required: Some("Enter a branch name."), suggested_from: None },
+                    Field::Check { label: "&Create a new branch", checked: false, enabled_by: None },
+                    Field::Text {
+                        label: "&Folder:",
+                        value: String::new(),
+                        lines: 1,
+                        required: Some("Enter a folder for the worktree."),
+                        suggested_from: Some((0, worktrees::suggested_folder)),
+                    },
+                    Field::Note("A relative folder starts from the repository folder.".into()),
+                ],
+            })),
+            Target::Worktree(worktree) if command == WorktreeRemove => Some(Prompt::Form(Form {
+                title: "Remove worktree".into(),
+                intro: format!("Remove {}", worktree.target),
+                confirm: "Remove",
+                fields: vec![
+                    Field::Check { label: "&Force, discarding uncommitted changes in it", checked: false, enabled_by: None },
+                    Field::Note("The folder is deleted. Its branch stays.".into()),
+                ],
+            })),
             Target::Remote(remote) if command == RemoteEditUrl => Some(Prompt::Form(Form {
                 title: "Edit remote URL".into(),
                 intro: format!("Change where {} fetches from and pushes to", remote.name),
@@ -1017,7 +1073,8 @@ impl Desktop {
             (Target::Remote(remote), RemoteRemove) => Some(RemoteRequest::Remove { name: remote.name.clone() }),
             _ => None,
         };
-        let request = ContextRequest { selection, command, options, addition: None, revision, stash, tag, remote, submodule_discard: SubmoduleDiscard::Unchecked };
+        let worktree = (command == WorktreePrune).then_some(WorktreeRequest::Prune);
+        let request = ContextRequest { selection, command, options, addition: None, revision, stash, tag, remote, worktree, submodule_discard: SubmoduleDiscard::Unchecked };
         if command == Merge {
             self.check_merge(request);
             return;
@@ -1049,7 +1106,7 @@ impl Desktop {
         let stash_retry = (!request.options.autostash
             && request.command.branch_action().is_some_and(|action| request.options.switches(action)))
         .then(|| (request.clone(), value.clone()));
-        let ContextRequest { selection, command, options, addition, revision, stash, tag, remote, submodule_discard } = request;
+        let ContextRequest { selection, command, options, addition, revision, stash, tag, remote, worktree, submodule_discard } = request;
         let action = selection.action(command);
         let ContextSelection {
             repository,
@@ -1072,6 +1129,7 @@ impl Desktop {
                     _ if stash.is_some() => stashes::apply(&repository, &keys, stash.as_ref().unwrap()),
                     _ if tag.is_some() => tags::apply(&repository, &keys, tag.as_ref().unwrap()),
                     _ if remote.is_some() => remotes::apply(&repository, &keys, remote.as_ref().unwrap()),
+                    _ if worktree.is_some() => worktrees::apply(&repository, &keys, worktree.as_ref().unwrap()),
                     Target::Branch { branch, current } => branches::apply(
                         &repository,
                         &keys,
@@ -1093,7 +1151,7 @@ impl Desktop {
                         None => Err("Unsupported repository operation.".into()),
                     },
                     Target::Tag(_) => Err("There is no remote to push the tag to. Add a remote first.".into()),
-                    Target::FileList | Target::Stash(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::RevisionFile(_) => Err("Unsupported repository operation.".into()),
+                    Target::FileList | Target::Stash(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::RevisionFile(_) | Target::NewWorktree | Target::Worktree(_) => Err("Unsupported repository operation.".into()),
                     Target::Files { files, indices, .. } => {
                         let (submodule_paths, wipe_inside) = match submodule_discard {
                             SubmoduleDiscard::Reset { paths, wipe_inside } => (paths, wipe_inside),
@@ -1185,7 +1243,8 @@ impl Desktop {
                     Target::Submodule(submodule) => platform::copy_text(owner, submodule.as_ref().map_or("", |submodule| &submodule.path)),
                     Target::Remote(remote) => platform::copy_text(owner, &remote.url),
                     Target::RevisionFile(request) => platform::copy_text(owner, &request.path),
-                    Target::FileList | Target::NewRemote { .. } => Ok(()),
+                    Target::Worktree(worktree) => platform::copy_text(owner, &worktree.target),
+                    Target::FileList | Target::NewRemote { .. } | Target::NewWorktree => Ok(()),
                     Target::Files { files, indices, .. } => {
                         if command == MergeTool {
                             crate::vcs::open_merge_tool(&repository, &keys, &files.status.changes[indices[0]].path)
@@ -1370,6 +1429,20 @@ impl Desktop {
                     let remote = (form.fields.len() > TAG_DELETE_REMOTE_CHOICE && form.checked(TAG_DELETE_REMOTE_FIELD))
                         .then(|| form.text(TAG_DELETE_REMOTE_CHOICE).to_owned());
                     request.tag = Some(TagRequest::Delete { name: tag.name.clone(), remote });
+                }
+                String::new()
+            }
+            ContextCommand::WorktreeAdd => {
+                request.worktree = Some(WorktreeRequest::Add {
+                    branch: form.text(0).trim().to_owned(),
+                    create_branch: form.checked(1),
+                    path: form.text(2).trim().to_owned(),
+                });
+                String::new()
+            }
+            ContextCommand::WorktreeRemove => {
+                if let Target::Worktree(worktree) = &request.selection.target {
+                    request.worktree = Some(WorktreeRequest::Remove { path: worktree.target.clone(), force: form.checked(0) });
                 }
                 String::new()
             }

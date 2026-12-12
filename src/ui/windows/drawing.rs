@@ -650,6 +650,15 @@ pub(super) unsafe fn draw_row(window: HWND, control: i32, draw: &NMLVCUSTOMDRAW,
                         ("·", data.fonts.normal, secondary_ink)
                     };
                     let mut counts = String::new();
+                    let in_worktree = reference.is_some_and(|reference| {
+                        reference.group == "Branches"
+                            && data.reference_log.as_ref().is_some_and(|log| {
+                                log.worktrees.iter().any(|worktree| !worktree.current && worktree.branch.as_deref() == Some(reference.name.as_str()))
+                            })
+                    });
+                    if in_worktree {
+                        counts.push_str("worktree ");
+                    }
                     if let Some(upstream) = reference.and_then(|reference| reference.upstream.as_ref()) {
                         if upstream.behind > 0 {
                             let _ = write!(counts, "↓{} ", upstream.behind);

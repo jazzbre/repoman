@@ -2991,7 +2991,7 @@ impl Desktop {
                 {
                     view.browser.scope = HistoryScope::All;
                 }
-                if matches!(action, Action::Tag(_) | Action::Remote(_) | Action::Commit | Action::Amend | Action::Fetch | Action::Update | Action::Branch(_) | Action::Submodule(_) | Action::Sequence(_) | Action::Revision(_) | Action::Stash(_)) {
+                if matches!(action, Action::Tag(_) | Action::Remote(_) | Action::Worktree(_) | Action::Commit | Action::Amend | Action::Fetch | Action::Update | Action::Branch(_) | Action::Submodule(_) | Action::Sequence(_) | Action::Revision(_) | Action::Stash(_)) {
                     view.browser.reload_history();
                 }
                 let refresh_browser = active.as_ref() == Some(&repository.root);

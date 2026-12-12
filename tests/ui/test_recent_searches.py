@@ -54,7 +54,7 @@ def body():
     workspaces(("W", [repository]))
     start_at(repository)
     settled()
-    groups_only = 4
+    groups_only = 5
     wait(lambda: reference_rows() > groups_only, "references listed")
 
     set_text(control(ID.REF_FILTER), "^release|alpha$")

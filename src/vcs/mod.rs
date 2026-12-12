@@ -7,6 +7,7 @@ pub mod stashes;
 pub mod tags;
 pub mod remotes;
 pub mod blame;
+pub mod worktrees;
 pub mod submodules;
 mod process;
 pub use process::activity_report;
@@ -284,6 +285,7 @@ pub enum Action {
     Stash(stashes::StashAction),
     Tag(tags::TagAction),
     Remote(remotes::RemoteAction),
+    Worktree(worktrees::WorktreeAction),
     ApplyPatch,
     CleanUp,
 }
@@ -313,6 +315,7 @@ impl Action {
             Self::Stash(action) => action.progress(),
             Self::Tag(action) => action.progress(),
             Self::Remote(action) => action.progress(),
+            Self::Worktree(action) => action.progress(),
             Self::CleanUp => "Cleaning up",
             Self::ApplyPatch => "Applying patch",
         }

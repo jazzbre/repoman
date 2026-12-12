@@ -42,7 +42,7 @@ def git_references_stay_responsive():
     (big / ".git/packed-refs").write_text("# pack-refs with: peeled fully-peeled sorted \n" + packed, encoding="utf-8", newline="\n")
     workspaces(("Big", [big]), ("Small", [small]))
     start_at(big)
-    expected = 4 + 1 + 1 + 1
+    expected = 5 + 1 + 1 + 1
     wait(lambda: reference_rows() == expected, f"{expected} reference rows")
 
     results = []
@@ -54,7 +54,7 @@ def git_references_stay_responsive():
     wait(lambda: reference_rows() == expected, "rows restored after switching back")
 
     set_text(control(ID.REF_FILTER), "branch_004")
-    wait(lambda: reference_rows() == 4 + 1 + 10, "filtered rows")
+    wait(lambda: reference_rows() == 5 + 1 + 10, "filtered rows")
     set_text(control(ID.REF_FILTER), "")
     wait(lambda: reference_rows() == expected, "unfiltered rows")
 
