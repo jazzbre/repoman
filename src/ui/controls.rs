@@ -151,6 +151,7 @@ pub enum ContextCommand {
     UpdateSubmodule, OpenSubmodule, SyncSubmodule, CopySubmodulePath, AddSubmodule,
     CheckoutRevision, ResetToHere, CherryPick, RevertRevision, BranchFromRevision,
     StashChanges, StashFiles, StashApply, StashPop, StashDrop, StashRename,
+    BranchHere, CopyInfo,
 }
 
 impl ContextCommand {
@@ -159,10 +160,10 @@ impl ContextCommand {
         match self {
             Open | Reveal | Switch | Track | OpenSubmodule | CheckoutRevision | StashApply | StashPop => 0,
             History | Pull | Push | FastForward | UpdateSubmodule | SyncSubmodule => 1,
-            Prepare | Unstage | Restore | Create | Merge | PrimaryLines | AddSubmodule | BranchFromRevision | StashChanges | StashFiles => 2,
+            Prepare | Unstage | Restore | Create | Merge | PrimaryLines | AddSubmodule | BranchFromRevision | StashChanges | StashFiles | BranchHere => 2,
             CherryPick | RevertRevision => 10,
             Ignore | Rename | Delete | DiscardLines | ResetToHere | StashRename | StashDrop => 3,
-            CopyPath | CopyFullPath | CopyBranch | CopyRevision | CopySubmodulePath => 4,
+            CopyPath | CopyFullPath | CopyBranch | CopyRevision | CopySubmodulePath | CopyInfo => 4,
             CopyLines | CopyLinesAsDiff | SelectAllLines => 5,
             UseMine | UseTheirs | MergeTool => 6,
             MarkResolved | KeepFile | DeleteFile => 7,
@@ -179,7 +180,8 @@ impl ContextCommand {
             TakeOurs, TakeTheirs, TakeBoth, TakeBothTheirsFirst, SavePatch, CopyPatch, ApplyPatch, FastForward, CopyRevision,
             UpdateSubmodule, OpenSubmodule, SyncSubmodule, CopySubmodulePath, AddSubmodule,
             CheckoutRevision, ResetToHere, CherryPick, RevertRevision, BranchFromRevision,
-            StashChanges, StashFiles, StashApply, StashPop, StashDrop, StashRename]
+            StashChanges, StashFiles, StashApply, StashPop, StashDrop, StashRename,
+            BranchHere, CopyInfo]
             .into_iter().find(|command| *command as i32 == id)
     }
 }

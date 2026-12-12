@@ -14,6 +14,8 @@ const REPLAY_NO_COMMIT_FIELD: usize = 1;
 const REPLAY_PARENT_FIELD: usize = 2;
 const COPY_DESTINATION_FIELD: usize = 1;
 const COPY_MESSAGE_FIELD: usize = 2;
+const NEW_BRANCH_NAME_FIELD: usize = 1;
+const NEW_BRANCH_CHECKOUT_FIELD: usize = 2;
 const STASH_UNTRACKED_FIELD: usize = 1;
 const STASH_KEEP_STAGED_FIELD: usize = 2;
 
@@ -33,6 +35,7 @@ enum Target {
         summary: String,
         has_merge: bool,
         branch: Option<String>,
+        info: String,
     },
     Submodule(Option<Submodule>),
     Stash(Option<Reference>),
@@ -86,6 +89,7 @@ impl ContextCommand {
             Self::CherryPick => RevisionAction::CherryPick,
             Self::RevertRevision => RevisionAction::Revert,
             Self::BranchFromRevision => RevisionAction::Copy,
+            Self::BranchHere => RevisionAction::NewBranch,
             _ => return None,
         })
     }
@@ -203,6 +207,7 @@ impl ContextSelection {
                 if self.repository.kind == ProviderKind::Git {
                     if single {
                         add(CheckoutRevision, "Checkout Commit…".into());
+                        add(BranchHere, "New Branch Here…".into());
                         add(ResetToHere, format!("Reset '{}' to Here…", branch.as_deref().unwrap_or("HEAD")));
                     }
                     add(CherryPick, if single { "Cherry-pick Commit…".into() } else { format!("Cherry-pick {count} Commits…") });
@@ -232,6 +237,7 @@ impl ContextSelection {
                 add(SavePatch, save);
                 add(CopyPatch, copy);
                 add(CopyRevision, format!("{copy_label}\tCtrl+C"));
+                add(CopyInfo, if single { "Copy Info".into() } else { format!("Copy Info for {count} {items}") });
             }
             Target::Submodule(Some(submodule)) => {
                 let path = &submodule.path;
@@ -455,6 +461,11 @@ impl Desktop {
                     summary,
                     has_merge: selected.iter().any(|revision| revision.parents.len() > 1),
                     branch: log.current_branch().map(|branch| branch.name.clone()),
+                    info: selected
+                        .iter()
+                        .map(|revision| format!("{} {}\r\nAuthor: {} <{}>\r\nDate: {}", revision.id, revision.subject, revision.author, revision.email, revision.date))
+                        .collect::<Vec<_>>()
+                        .join("\r\n\r\n"),
                 }
             };
             (target, point)
@@ -720,7 +731,7 @@ impl Desktop {
         };
         let options = BranchOptions { checkout: true, autostash: false, merge: self.settings.branch.merge };
         let revision = command.revision_action().map(|action| default_revision_request(action, self.settings.branch.autostash));
-        let prompt = prompt.or_else(|| revision_prompt(&selection, command, self.settings.branch.autostash));
+        let prompt = prompt.or_else(|| revision_prompt(&selection, command, self.settings.branch.autostash, self.settings.branch.checkout));
         let stash = match (&selection.target, command) {
             (Target::Stash(Some(stash)), StashApply) => Some(StashRequest::Apply { hash: stash.target.clone() }),
             (Target::Stash(Some(stash)), StashPop) => Some(StashRequest::Pop { hash: stash.target.clone() }),
@@ -887,6 +898,7 @@ impl Desktop {
                     }
                     Target::Branch { branch, .. } => platform::copy_text(owner, &branch.name),
                     Target::Stash(stash) => platform::copy_text(owner, stash.as_ref().map_or("", |stash| stashes::message_of(&stash.name))),
+                    Target::Revisions { info, .. } if command == CopyInfo => platform::copy_text(owner, &info),
                     Target::Revisions { ids, .. } => platform::copy_text(owner, &ids.join("\r\n")),
                     Target::Submodule(submodule) => platform::copy_text(owner, submodule.as_ref().map_or("", |submodule| &submodule.path)),
                     Target::FileList => Ok(()),
@@ -1051,6 +1063,14 @@ impl Desktop {
                 }
                 String::new()
             }
+            ContextCommand::BranchHere => {
+                settings.branch.checkout = form.checked(NEW_BRANCH_CHECKOUT_FIELD);
+                request.revision = Some(RevisionRequest::NewBranch {
+                    name: form.text(NEW_BRANCH_NAME_FIELD).trim().to_owned(),
+                    checkout: settings.branch.checkout,
+                });
+                String::new()
+            }
             ContextCommand::BranchFromRevision => {
                 request.revision = Some(RevisionRequest::Copy {
                     destination: form.text(COPY_DESTINATION_FIELD).trim().to_owned(),
@@ -1212,11 +1232,12 @@ fn default_revision_request(action: RevisionAction, autostash: bool) -> Revision
         RevisionAction::CherryPick => RevisionRequest::CherryPick(Replay::default()),
         RevisionAction::Revert => RevisionRequest::Revert(Replay::default()),
         RevisionAction::Copy => RevisionRequest::Copy { destination: String::new(), message: String::new() },
+        RevisionAction::NewBranch => RevisionRequest::NewBranch { name: String::new(), checkout: true },
     }
 }
 
-fn revision_prompt(selection: &ContextSelection, command: ContextCommand, autostash: bool) -> Option<Prompt> {
-    let Target::Revisions { ids, summary, has_merge, branch } = &selection.target else {
+fn revision_prompt(selection: &ContextSelection, command: ContextCommand, autostash: bool, checkout: bool) -> Option<Prompt> {
+    let Target::Revisions { ids, summary, has_merge, branch, .. } = &selection.target else {
         return None;
     };
     let repository = selection.repository.name();
@@ -1268,6 +1289,16 @@ fn revision_prompt(selection: &ContextSelection, command: ContextCommand, autost
                     required: None,
                 },
                 Field::Note("Hard discards every uncommitted change in the working copy.".into()),
+            ],
+        },
+        ContextCommand::BranchHere => Form {
+            title: "New branch".into(),
+            intro: format!("Create a branch in {repository} at this commit"),
+            confirm: "Create",
+            fields: vec![
+                revision,
+                Field::Text { label: "&Name:", value: String::new(), lines: 1, required: Some("Enter a branch name."), suggested_from: None },
+                Field::Check { label: "&Check out after creating", checked: checkout, enabled_by: None },
             ],
         },
         ContextCommand::CheckoutRevision => Form {

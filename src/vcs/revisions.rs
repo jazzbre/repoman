@@ -9,6 +9,7 @@ pub enum RevisionAction {
     CherryPick,
     Revert,
     Copy,
+    NewBranch,
 }
 
 impl RevisionAction {
@@ -19,6 +20,7 @@ impl RevisionAction {
             Self::CherryPick => "Cherry-picking",
             Self::Revert => "Reverting commits",
             Self::Copy => "Creating branch or tag",
+            Self::NewBranch => "Creating branch",
         }
     }
 }
@@ -51,6 +53,7 @@ pub enum RevisionRequest {
     CherryPick(Replay),
     Revert(Replay),
     Copy { destination: String, message: String },
+    NewBranch { name: String, checkout: bool },
 }
 
 pub fn last_message(repository: &Repository, keys: &[PathBuf]) -> Outcome<String> {
@@ -124,6 +127,14 @@ pub fn apply(repository: &Repository, keys: &[PathBuf], newest_first: &[String],
             }
         }
         RevisionRequest::Copy { .. } => Err("Create branches from commits with New Branch.".into()),
+        RevisionRequest::NewBranch { name, checkout } => {
+            git().args(&["branch", "--", name, first]).output()?;
+            if *checkout {
+                git().args(&["switch", name]).output()?;
+                return Ok(format!("Created and checked out {name} at {}.", short(first)));
+            }
+            Ok(format!("Created {name} at {}.", short(first)))
+        }
     }
 }
 
@@ -150,6 +161,6 @@ fn apply_svn(repository: &Repository, keys: &[PathBuf], newest_first: &[String],
             svn().args(&["copy", "--non-interactive", "--parents", "-m", message, &source, destination]).output()?;
             Ok(format!("Copied r{first} to {destination}."))
         }
-        RevisionRequest::CherryPick(_) => Err("Cherry-pick needs Git.".into()),
+        RevisionRequest::CherryPick(_) | RevisionRequest::NewBranch { .. } => Err("This needs Git.".into()),
     }
 }
