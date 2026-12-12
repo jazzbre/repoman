@@ -52,6 +52,7 @@ enum Reply {
     MergeChecked(ContextRequest, Form),
     DiscardChecked(ContextRequest, String, Outcome<(Vec<String>, Vec<crate::vcs::submodules::InsideChanges>)>),
     LastMessage(Repository, Outcome<String>),
+    UndoneMessage(Repository, Outcome<String>),
     Batch(Vec<Reply>),
     AmendChecked(Repository, i32, Outcome<Option<String>>),
     Blame(Repository, String, Outcome<String>),
@@ -2691,6 +2692,7 @@ impl Desktop {
                 self.last_message_loaded(repository, result);
                 self.controls();
             }
+            Reply::UndoneMessage(repository, result) => self.undone_message_loaded(repository, result),
             Reply::AmendChecked(repository, id, result) => {
                 self.amend_checked(repository, id, result);
                 self.controls();
@@ -3051,6 +3053,10 @@ impl Desktop {
                     view.operation = Operation::Ready;
                 }
                 let mut clean_up_offer = None;
+                let restore_undone_message = action == Action::Revision(crate::vcs::revisions::RevisionAction::Undo)
+                    && result.is_ok()
+                    && view.draft.is_empty()
+                    && view.description.is_empty();
                 match result {
                     Ok(message) => {
                         view.notice = message;
@@ -3103,6 +3109,9 @@ impl Desktop {
                 let refresh_browser = active.as_ref() == Some(&repository.root);
                 if let Some((retry, question)) = clean_up_offer {
                     self.prompt(DialogTarget::CleanUp(repository.clone(), retry), Prompt::Confirm(question));
+                }
+                if restore_undone_message {
+                    self.load_undone_message(repository.clone());
                 }
                 self.scan(repository);
                 if refresh_browser {

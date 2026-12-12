@@ -38,6 +38,11 @@ const STASH_UNTRACKED_FIELD: usize = 1;
 const STASH_KEEP_STAGED_FIELD: usize = 2;
 
 #[derive(Clone)]
+struct HeadCommit {
+    pushed_to: Option<String>,
+}
+
+#[derive(Clone)]
 enum Target {
     Files {
         files: Arc<WorkingFiles>,
@@ -54,6 +59,7 @@ enum Target {
         has_merge: bool,
         branch: Option<String>,
         info: String,
+        head_commit: Option<HeadCommit>,
     },
     Submodule(Option<Submodule>),
     Stash(Option<Reference>),
@@ -117,6 +123,7 @@ impl ContextCommand {
             Self::RevertRevision => RevisionAction::Revert,
             Self::BranchFromRevision => RevisionAction::Copy,
             Self::BranchHere => RevisionAction::NewBranch,
+            Self::UndoCommit => RevisionAction::Undo,
             _ => return None,
         })
     }
@@ -274,10 +281,13 @@ impl ContextSelection {
                     }
                 }
             }
-            Target::Revisions { ids, branch, .. } => {
+            Target::Revisions { ids, branch, head_commit, .. } => {
                 let single = ids.len() == 1;
                 let count = ids.len();
                 if self.repository.kind == ProviderKind::Git {
+                    if let Some(head_commit) = head_commit {
+                        add(UndoCommit, if head_commit.pushed_to.is_some() { "Undo Commit…" } else { "Undo Commit" }.into());
+                    }
                     if single {
                         add(CheckoutRevision, "Checkout Commit…".into());
                         add(BranchHere, "New Branch Here…".into());
@@ -647,6 +657,9 @@ impl Desktop {
                         .map(|revision| format!("{} {}\r\nAuthor: {} <{}>\r\nDate: {}", revision.id, revision.subject, revision.author, revision.email, revision.date))
                         .collect::<Vec<_>>()
                         .join("\r\n\r\n"),
+                    head_commit: log.current_branch().filter(|branch| selected.len() == 1 && first.refs.split(", ").any(|name| name == branch.name)).map(|branch| HeadCommit {
+                        pushed_to: branch.upstream.as_ref().filter(|upstream| upstream.ahead == 0).map(|upstream| upstream.name.clone()),
+                    }),
                 }
             };
             (target, point)
@@ -1760,14 +1773,21 @@ fn default_revision_request(action: RevisionAction, autostash: bool) -> Revision
         RevisionAction::Revert => RevisionRequest::Revert(Replay::default()),
         RevisionAction::Copy => RevisionRequest::Copy { destination: String::new(), message: String::new() },
         RevisionAction::NewBranch => RevisionRequest::NewBranch { name: String::new(), checkout: true },
+        RevisionAction::Undo => RevisionRequest::Undo,
     }
 }
 
 fn revision_prompt(selection: &ContextSelection, command: ContextCommand, autostash: bool, checkout: bool) -> Option<Prompt> {
-    let Target::Revisions { ids, summary, has_merge, branch, .. } = &selection.target else {
+    let Target::Revisions { ids, summary, has_merge, branch, head_commit, .. } = &selection.target else {
         return None;
     };
     let repository = selection.repository.name();
+    if command == ContextCommand::UndoCommit {
+        let upstream = head_commit.as_ref()?.pushed_to.as_ref()?;
+        return Some(Prompt::Confirm(format!(
+            "The last commit is already on {upstream}.\n\nUndoing it rewrites the branch, so you will have to force push. Undo anyway?"
+        )));
+    }
     let revision = Field::Value { label: if ids.len() == 1 { "Revision:" } else { "Revisions:" }, value: summary.clone() };
     if selection.repository.kind == ProviderKind::Svn {
         let first = &ids[0];

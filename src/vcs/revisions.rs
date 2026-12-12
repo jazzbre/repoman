@@ -10,6 +10,7 @@ pub enum RevisionAction {
     Revert,
     Copy,
     NewBranch,
+    Undo,
 }
 
 impl RevisionAction {
@@ -21,6 +22,7 @@ impl RevisionAction {
             Self::Revert => "Reverting commits",
             Self::Copy => "Creating branch or tag",
             Self::NewBranch => "Creating branch",
+            Self::Undo => "Undoing the last commit",
         }
     }
 }
@@ -54,10 +56,15 @@ pub enum RevisionRequest {
     Revert(Replay),
     Copy { destination: String, message: String },
     NewBranch { name: String, checkout: bool },
+    Undo,
 }
 
 pub fn last_message(repository: &Repository, keys: &[PathBuf]) -> Outcome<String> {
-    let message = Client::new(ProviderKind::Git, &repository.root, keys).args(&["log", "-1", "--format=%B"]).output()?;
+    message_of(repository, keys, "HEAD")
+}
+
+pub fn message_of(repository: &Repository, keys: &[PathBuf], revision: &str) -> Outcome<String> {
+    let message = Client::new(ProviderKind::Git, &repository.root, keys).args(&["log", "-1", "--format=%B", revision, "--"]).output()?;
     Ok(String::from_utf8_lossy(&message).trim_end().to_owned())
 }
 
@@ -95,6 +102,21 @@ pub fn apply(repository: &Repository, keys: &[PathBuf], newest_first: &[String],
             else {
                 checkout()
             }
+        }
+        RevisionRequest::Undo => {
+            let head = git().args(&["rev-parse", "HEAD"]).output()?;
+            if String::from_utf8_lossy(&head).trim() != first {
+                return Err("The last commit changed. Refresh and try again.".into());
+            }
+            let parent = format!("{first}^");
+            if git().args(&["rev-parse", "--verify", "--quiet", &parent]).output().is_ok() {
+                git().args(&["reset", "--soft", &parent, "--"]).output()?;
+            }
+            else {
+                git().args(&["update-ref", "ORIG_HEAD", first]).output()?;
+                git().args(&["update-ref", "-d", "HEAD"]).output()?;
+            }
+            Ok(format!("Undid commit {}. Its changes are staged.", short(first)))
         }
         RevisionRequest::CherryPick(replay) | RevisionRequest::Revert(replay) => {
             let reverting = matches!(request, RevisionRequest::Revert(_));
@@ -161,6 +183,6 @@ fn apply_svn(repository: &Repository, keys: &[PathBuf], newest_first: &[String],
             svn().args(&["copy", "--non-interactive", "--parents", "-m", message, &source, destination]).output()?;
             Ok(format!("Copied r{first} to {destination}."))
         }
-        RevisionRequest::CherryPick(_) | RevisionRequest::NewBranch { .. } => Err("This needs Git.".into()),
+        RevisionRequest::CherryPick(_) | RevisionRequest::NewBranch { .. } | RevisionRequest::Undo => Err("This needs Git.".into()),
     }
 }

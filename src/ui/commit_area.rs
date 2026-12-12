@@ -106,6 +106,32 @@ impl Desktop {
         self.show_draft(&repository);
     }
 
+    pub(super) fn load_undone_message(&mut self, repository: Repository) {
+        let keys = self.settings.effective_keys(&repository.root).to_owned();
+        self.background(move || {
+            let result = revisions::message_of(&repository, &keys, "ORIG_HEAD");
+            Reply::UndoneMessage(repository, result)
+        });
+    }
+
+    pub(super) fn undone_message_loaded(&mut self, repository: Repository, result: Outcome<String>) {
+        let Some(view) = self.views.get_mut(&repository.root) else {
+            return;
+        };
+        let message = match result {
+            Ok(message) => message,
+            Err(error) => {
+                self.notice = format!("Could not read the undone commit's message. {error}");
+                return;
+            }
+        };
+        if !view.draft.is_empty() || !view.description.is_empty() || view.amend.is_some() {
+            return;
+        }
+        (view.draft, view.description) = split_message(&message);
+        self.show_draft(&repository);
+    }
+
     pub(super) fn check_amend(&mut self, repository: Repository, id: i32) {
         let view = self.views.get_mut(&repository.root).unwrap();
         if view.file_task.is_some() {
