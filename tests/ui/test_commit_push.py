@@ -6,6 +6,7 @@ def remote_subject(remote):
 
 
 def stage_and_commit(name, message, command_id=ID.COMMIT, changes=1):
+    settled()
     write(git / name, message + "\n")
     g("add", name)
     command(ID.REFRESH)
@@ -28,8 +29,8 @@ def body():
     wait(lambda: saved_library().get("commit", {}).get("push_after_commit") is True, "push after commit saved")
     stage_and_commit("b.txt", "first push")
     wait(lambda: remote_subject(remote) == "first push", "commit pushed")
-    assert g("rev-parse", "--abbrev-ref", "@{u}") == "origin/main", "upstream set on first push"
     wait(lambda: "Pushed main to origin" in status(), status())
+    assert g("rev-parse", "--abbrev-ref", "@{u}") == "origin/main", "upstream set on first push"
     shot(main, "commit-push.png", [ID.MESSAGE, ID.COMMIT])
 
     command(ID.PUSH_AFTER_COMMIT)
