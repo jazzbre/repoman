@@ -99,6 +99,15 @@ impl Provider for Git {
                     .with_input(message.as_bytes())?;
                 Ok("Committed staged changes.".into())
             }
+            Action::Amend => {
+                if message.trim().is_empty() {
+                    return Err("Enter a commit message.".into());
+                }
+                command()
+                    .args(&["commit", "--amend", "-F", "-"])
+                    .with_input(message.as_bytes())?;
+                Ok("Amended the last commit.".into())
+            }
             Action::Fetch => {
                 command().args(&["fetch"]).output()?;
                 Ok("Fetch complete.".into())

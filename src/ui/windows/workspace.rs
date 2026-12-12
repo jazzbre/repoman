@@ -839,6 +839,7 @@ impl Window {
             ] {
                 self.visible(id, local_changes);
             }
+            self.visible(AMEND, local_changes && surface.provider == Some(ProviderKind::Git));
             let sequence = surface.sequence_can_skip.filter(|_| local_changes);
             for id in [SEQUENCE_LABEL, CONTINUE_SEQUENCE, ABORT_SEQUENCE] {
                 self.visible(id, sequence.is_some());
@@ -950,6 +951,7 @@ impl Window {
                     36,
                 );
                 place(COMMIT, width - 149, height - 27, 139, 22);
+                place(AMEND, files_edge + 10, height - 27, 90, 22);
                 (files_edge, content_top + 28, height - 102)
             }
             else {

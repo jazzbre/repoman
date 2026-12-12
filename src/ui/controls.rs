@@ -100,6 +100,7 @@ pub const HISTORY_REGEX: i32 = 235;
 pub const ACTIVITY_LOG: i32 = 236;
 pub const CLEAN_UP: i32 = 237;
 pub const STASH: i32 = 165;
+pub const AMEND: i32 = 166;
 pub const REFERENCE_REGEX: i32 = 400;
 pub const RECENT_REFERENCES: i32 = 401;
 pub const RECENT_FILES: i32 = 402;

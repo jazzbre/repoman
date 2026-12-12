@@ -25,6 +25,7 @@ pub(super) struct Surface {
     pub menu_patch_target: Option<(usize, usize)>,
     pub menu_conflict_block: Option<usize>,
     pub search_states: [SearchState; 3],
+    pub amend: bool,
     pub sequence_can_skip: Option<bool>,
     pub message: String,
     pub page: Page,
@@ -65,6 +66,7 @@ impl Surface {
             menu_patch_target: None,
             menu_conflict_block: None,
             search_states: Default::default(),
+            amend: false,
             sequence_can_skip: None,
             message: String::new(),
             page: Page::Local,
@@ -686,6 +688,7 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
     let r = item.rcItem;
     let id = item.CtlID as i32;
     let on = match id {
+        AMEND => data.amend,
         LOCAL_PAGE => data.page == Page::Local,
         HISTORY_PAGE_BUTTON => data.page == Page::History,
         TAB_COMMIT => data.tab == Inspector::Commit,
@@ -880,6 +883,12 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
                 rect(r.left + s(34), r.top, r.right - s(5), r.bottom),
                 0,
             );
+        }
+        AMEND => {
+            fill(dc, r, colors.panel);
+            let (glyph, ink) = if on { ("\u{e73a}", colors.accent) } else { ("\u{e739}", fg) };
+            label(dc, data.fonts.small_icon, ink, glyph, rect(r.left, r.top, r.left + s(20), r.bottom), DT_CENTER);
+            label(dc, data.fonts.normal, fg, &text, rect(r.left + s(24), r.top, r.right, r.bottom), 0);
         }
         TAB_COMMIT | TAB_CHANGES | TAB_TREE => {
             fill(dc, r, colors.panel);

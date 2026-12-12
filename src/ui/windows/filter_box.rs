@@ -163,6 +163,12 @@ unsafe fn paint(window: HWND, dc: HDC) {
 }
 
 impl Window {
+    pub fn show_amend(&self, amend: bool) {
+        if std::mem::replace(&mut self.surface.borrow_mut().amend, amend) != amend {
+            unsafe { InvalidateRect(self.control(AMEND), null(), 0) };
+        }
+    }
+
     pub fn show_search(&self, search: SearchBox, regex: bool, invalid: bool) {
         let state = SearchState { regex, invalid };
         let mut surface = self.surface.borrow_mut();

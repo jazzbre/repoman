@@ -22,6 +22,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 #[path = "context.rs"]
 mod context;
+#[path = "commit_area.rs"]
+mod commit_area;
 use context::{ContextSelection, ContextRequest};
 
 enum Reply {
@@ -46,6 +48,8 @@ enum Reply {
     PatchRead(Repository, PathBuf, Outcome<(Vec<u8>, Vec<String>)>),
     MergeChecked(ContextRequest, Form),
     DiscardChecked(ContextRequest, String, Outcome<(Vec<String>, Vec<crate::vcs::submodules::InsideChanges>)>),
+    LastMessage(Repository, Outcome<String>),
+    AmendChecked(Repository, Outcome<Option<String>>),
 }
 
 enum LibraryState {
@@ -102,6 +106,7 @@ enum DialogTarget {
     Pull { repository: Repository, keys: Vec<PathBuf>, current: String },
     Sequence(Repository, i32),
     CleanUp(Repository, Option<i32>),
+    Amend(Repository),
     Font(i32),
     NewWorkspace,
     RenameWorkspace(String),
@@ -247,6 +252,8 @@ struct RepositoryView {
     trust_asked: bool,
     queued_write: Option<QueuedWrite>,
     working_since: Option<Instant>,
+    amend: Option<(String, String)>,
+    amend_confirmed: bool,
 }
 
 impl Default for RepositoryView {
@@ -276,6 +283,8 @@ impl Default for RepositoryView {
             trust_asked: false,
             queued_write: None,
             working_since: None,
+            amend: None,
+            amend_confirmed: false,
         }
     }
 }
@@ -292,6 +301,15 @@ impl RepositoryView {
             || self.reading_diff.is_some()
             || self.browser.loading_log
             || self.browser.busy.is_some()
+    }
+
+    fn commit_action(&self) -> Action {
+        if self.amend.is_some() {
+            Action::Amend
+        }
+        else {
+            Action::Commit
+        }
     }
 
     pub(super) fn busy_reading(&self) -> bool {
@@ -374,6 +392,7 @@ impl RepositoryView {
             (CommitSource::Index, Action::Commit) => {
                 !self.draft.trim().is_empty() && self.staged_count != 0 && !self.has_conflicts
             }
+            (CommitSource::Index, Action::Amend) => !self.draft.trim().is_empty() && !self.has_conflicts,
             (_, Action::Fetch | Action::Update) => features.toolbar_actions.contains(&action),
             (_, Action::Sequence(step)) => self
                 .snapshot
@@ -942,7 +961,7 @@ impl Desktop {
         );
         let Some(repository) = active else {
             self.window.show_sequence(None);
-            for id in [REFRESH, PREPARE, UNSTAGE, COMMIT, CONTINUE_SEQUENCE, SKIP_SEQUENCE, ABORT_SEQUENCE]
+            for id in [REFRESH, PREPARE, UNSTAGE, COMMIT, AMEND, CONTINUE_SEQUENCE, SKIP_SEQUENCE, ABORT_SEQUENCE]
                 .into_iter()
                 .chain(TOOLBAR_BUTTONS.map(|(id, _)| id))
             {
@@ -965,6 +984,7 @@ impl Desktop {
             context.update_menu(&self.window, view, self.dialog.is_some());
         }
         self.window.enable(REFRESH, ready);
+        self.window.enable(AMEND, repository.kind == ProviderKind::Git && ready && view.error.is_none());
         self.window.menu_enabled(MENU_REFRESH, ready);
         self.window.menu_enabled(CLEAN_UP, self.dialog.is_none() && !view.fetching && !matches!(view.operation, Operation::Writing(_)));
         self.window.menu_enabled(
@@ -998,7 +1018,7 @@ impl Desktop {
         for (id, action) in [
             (PREPARE, prepare),
             (UNSTAGE, Action::Unstage),
-            (COMMIT, Action::Commit),
+            (COMMIT, view.commit_action()),
             (CONTINUE_SEQUENCE, Action::Sequence(SequenceStep::Continue)),
             (SKIP_SEQUENCE, Action::Sequence(SequenceStep::Skip)),
             (ABORT_SEQUENCE, Action::Sequence(SequenceStep::Abort)),
@@ -1048,7 +1068,11 @@ impl Desktop {
             self.window.set_text(STAGED_LABEL, "Staged");
             self.window.set_text(LOCATION, repository.kind.name());
         }
-        let commit = if repository.kind.provider().features().commit_source == CommitSource::Index {
+        self.window.show_amend(view.amend.is_some());
+        let commit = if view.amend.is_some() {
+            "Amend last commit".to_owned()
+        }
+        else if repository.kind.provider().features().commit_source == CommitSource::Index {
             format!("Commit staged ({})", view.staged_count)
         }
         else {
@@ -1183,6 +1207,7 @@ impl Desktop {
                 | DialogTarget::TrustFolder(..)
                 | DialogTarget::Sequence(..)
                 | DialogTarget::CleanUp(..)
+                | DialogTarget::Amend(_)
                 | DialogTarget::Close => "Waiting for confirmation",
             };
             lines.push(description.into());
@@ -2017,6 +2042,7 @@ impl Desktop {
                     self.stash_changes(repository);
                 }
             }
+            AMEND => self.toggle_amend(),
             PREPARE | UNSTAGE | COMMIT | FETCH | UPDATE | CONTINUE_SEQUENCE => self.apply(id),
             SKIP_SEQUENCE | ABORT_SEQUENCE => {
                 if let Some(repository) = self.active() {
@@ -2184,6 +2210,10 @@ impl Desktop {
                 self.run_clean_up(repository, retry);
                 return;
             }
+            DialogTarget::Amend(repository) => {
+                self.amend_confirmed(repository);
+                return;
+            }
             DialogTarget::TrustFolder(repository, folder) => {
                 self.background(move || {
                     let result = folder.trust(&repository.root);
@@ -2311,7 +2341,7 @@ impl Desktop {
             UNSTAGE => Action::Unstage,
             FETCH => Action::Fetch,
             UPDATE => Action::Update,
-            COMMIT => Action::Commit,
+            COMMIT => self.views[&repository.root].commit_action(),
             CONTINUE_SEQUENCE => Action::Sequence(SequenceStep::Continue),
             SKIP_SEQUENCE => Action::Sequence(SequenceStep::Skip),
             ABORT_SEQUENCE => Action::Sequence(SequenceStep::Abort),
@@ -2321,15 +2351,20 @@ impl Desktop {
             return;
         }
         let view = self.views.get_mut(&repository.root).unwrap();
-        if action == Action::Commit {
+        let committing = matches!(action, Action::Commit | Action::Amend);
+        if committing {
             view.draft = self.window.text(MESSAGE);
         }
         if !view.allowed(action, features) {
             return;
         }
+        if action == Action::Amend && !std::mem::take(&mut view.amend_confirmed) {
+            self.check_amend(repository);
+            return;
+        }
         let snapshot = view.snapshot.clone().unwrap();
         let selection = if matches!(action, Action::Fetch | Action::Update | Action::Sequence(_))
-            || (action == Action::Commit && features.commit_source == CommitSource::Index)
+            || (committing && features.commit_source == CommitSource::Index)
         {
             Arc::default()
         }
@@ -2337,7 +2372,7 @@ impl Desktop {
             view.selection.clone()
         };
         let temporary_directory = self.store.as_ref().unwrap().temporary_directory();
-        let message = if action != Action::Commit {
+        let message = if !committing {
             String::new()
         }
         else if view.description.trim().is_empty() {
@@ -2498,6 +2533,14 @@ impl Desktop {
             Reply::SwitchBlocked(request, value, error) => self.switch_blocked(request, value, error),
             Reply::MergeChecked(request, form) => {
                 self.merge_checked(request, form);
+                self.controls();
+            }
+            Reply::LastMessage(repository, result) => {
+                self.last_message_loaded(repository, result);
+                self.controls();
+            }
+            Reply::AmendChecked(repository, result) => {
+                self.amend_checked(repository, result);
                 self.controls();
             }
             Reply::DiscardChecked(request, value, result) => {
@@ -2828,7 +2871,8 @@ impl Desktop {
                 match result {
                     Ok(message) => {
                         view.notice = message;
-                        if action == Action::Commit {
+                        if matches!(action, Action::Commit | Action::Amend) {
+                            view.amend = None;
                             view.draft.clear();
                             view.description.clear();
                             if active.as_ref() == Some(&repository.root) {
@@ -2870,7 +2914,7 @@ impl Desktop {
                 {
                     view.browser.scope = HistoryScope::All;
                 }
-                if matches!(action, Action::Commit | Action::Fetch | Action::Update | Action::Branch(_) | Action::Submodule(_) | Action::Sequence(_) | Action::Revision(_) | Action::Stash(_)) {
+                if matches!(action, Action::Commit | Action::Amend | Action::Fetch | Action::Update | Action::Branch(_) | Action::Submodule(_) | Action::Sequence(_) | Action::Revision(_) | Action::Stash(_)) {
                     view.browser.reload_history();
                 }
                 let refresh_browser = active.as_ref() == Some(&repository.root);

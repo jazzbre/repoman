@@ -53,6 +53,21 @@ pub enum RevisionRequest {
     Copy { destination: String, message: String },
 }
 
+pub fn last_message(repository: &Repository, keys: &[PathBuf]) -> Outcome<String> {
+    let message = Client::new(ProviderKind::Git, &repository.root, keys).args(&["log", "-1", "--format=%B"]).output()?;
+    Ok(String::from_utf8_lossy(&message).trim_end().to_owned())
+}
+
+pub fn pushed_upstream(repository: &Repository, keys: &[PathBuf]) -> Outcome<Option<String>> {
+    let git = || Client::new(ProviderKind::Git, &repository.root, keys);
+    let Ok(upstream) = git().args(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).output() else {
+        return Ok(None);
+    };
+    let upstream = String::from_utf8_lossy(&upstream).trim().to_owned();
+    let unpushed = git().args(&["rev-list", "--count", "HEAD", "--not", &upstream]).output()?;
+    Ok((String::from_utf8_lossy(&unpushed).trim() == "0").then_some(upstream))
+}
+
 pub fn short(id: &str) -> &str {
     &id[..id.len().min(8)]
 }
