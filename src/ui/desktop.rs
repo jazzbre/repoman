@@ -844,6 +844,7 @@ impl Desktop {
         }
         self.save_settings(settings, membership_changed);
         if self.settings.workspace().name == name {
+            let _painting = self.window.hold_painting();
             self.navigation();
             if selection_changed {
                 self.activate();
@@ -871,6 +872,7 @@ impl Desktop {
     }
 
     fn activate(&mut self) {
+        let _painting = self.window.hold_painting();
         self.context = None;
         if let Some(repository) = self.active() {
             let view = self.views.entry(repository.root.clone()).or_default();
@@ -1985,6 +1987,7 @@ impl Desktop {
                     }
                     workspace.active_repository = Some(repository.root.clone());
                 }
+                let _painting = self.window.hold_painting();
                 self.save_settings(settings, false);
                 if id == WORKSPACE {
                     self.navigation();
@@ -2420,6 +2423,7 @@ impl Desktop {
             }
         }
         self.save_settings(settings, true);
+        let _painting = self.window.hold_painting();
         self.navigation();
         self.activate();
     }
@@ -2756,6 +2760,7 @@ impl Desktop {
                         }
                         self.session_layout = self.window.session_layout();
                         self.library_state = LibraryState::Available;
+                        let _painting = self.window.hold_painting();
                         self.navigation();
                         self.activate();
                         if let Some(warning) = loaded.session_warning {

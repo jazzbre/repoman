@@ -65,6 +65,22 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 thread_local! {
     static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
     static SYNCING_REFERENCE_LIST: Cell<bool> = const { Cell::new(false) };
+    static PAINTING_HOLDS: Cell<u32> = const { Cell::new(0) };
+}
+
+pub struct PaintingHold(HWND);
+
+impl Drop for PaintingHold {
+    fn drop(&mut self) {
+        let holds = PAINTING_HOLDS.get() - 1;
+        PAINTING_HOLDS.set(holds);
+        if holds == 0 {
+            unsafe {
+                SendMessageW(self.0, WM_SETREDRAW, 1, 0);
+                RedrawWindow(self.0, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
+            }
+        }
+    }
 }
 
 fn queue(window: HWND, event: Event) {
@@ -826,6 +842,19 @@ impl Window {
             EnableWindow(self.control(id), enabled as i32);
         }
     }
+    pub fn hold_painting(&self) -> PaintingHold {
+        let holds = PAINTING_HOLDS.get();
+        if holds == 0 {
+            unsafe { SendMessageW(self.handle, WM_SETREDRAW, 0, 0) };
+        }
+        PAINTING_HOLDS.set(holds + 1);
+        PaintingHold(self.handle)
+    }
+
+    fn shown(&self, id: i32) -> bool {
+        unsafe { GetWindowLongW(self.control(id), GWL_STYLE) as u32 & WS_VISIBLE != 0 }
+    }
+
     pub fn visible(&self, id: i32, visible: bool) {
         unsafe {
             let control = self.control(id);
@@ -1234,7 +1263,7 @@ impl Window {
             let surface = self.surface.borrow();
             (surface.split(), surface.page == Page::Local || surface.tab != Inspector::Commit)
         };
-        if diff_visible && split != unsafe { IsWindowVisible(self.control(SPLIT_OLD)) != 0 } {
+        if diff_visible && split != self.shown(SPLIT_OLD) {
             self.layout();
         }
         self.restore_diff_position = (keep_position && !split).then(|| self.text_position(DIFF));

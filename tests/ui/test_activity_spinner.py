@@ -77,6 +77,7 @@ def body():
 
     choose(ID.WORKSPACE, 1)
     wait(lambda: label(ID.TITLE) == "Gamma", "other workspace opened")
+    assert u.IsWindowVisible(control(ID.CHANGES)), "painting resumes after a workspace switch"
     time.sleep(0.3)
     assert not animates(first_tab) and not animates(workspace_box), "the idle workspace stays still"
     choose(ID.WORKSPACE, 0)
