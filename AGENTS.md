@@ -32,7 +32,7 @@
 - Build Beef code with `beefbuild` before reporting it complete.
 - For C or C++, check for a workspace `.clang-format` and format changed files after editing. On Windows, try `C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Tools\Llvm\x64\bin\clang-format.exe`.
 - Whenever practical, write a small Python, C, C++, or other suitable script to verify the logic, for example when checking polygons or meshes.
-- UI tests live in `tests/ui` and run with `py -3 tests/ui/run.py [names]`. Add or update a test there when a change affects behavior. One-off scratch scripts stay in `.temp` and are never committed.
+- UI tests live in `tests/ui` and run with `py -3 tests/ui/run.py [names]`. They run on a hidden desktop so they don't take over the screen; set `REPOMAN_VISIBLE_TESTS=1` to watch them. Drag-and-drop tests need real input and always run visibly. Add or update a test there when a change affects behavior. One-off scratch scripts stay in `.temp` and are never committed.
 - As a general rule, ignore directories whose names start with `_` or `.`.
 - Use the workspace-local `.temp` directory for temporary files. Do not use `%TEMP%`. Periodically check free disk space and clean up old files you created and no longer need.
 

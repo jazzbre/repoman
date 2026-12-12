@@ -136,6 +136,7 @@ def checkout_with_stash(ids):
     refreshed()
     run_form(["base-setup"], MENU.CheckoutRevision, "Checkout commit", lambda box: set_checked(box, THIRD, True))
     wait(lambda: g("rev-parse", "HEAD") == ids["base-setup"], "detached at base-setup")
+    settled()
     assert run("git", "symbolic-ref", "-q", "HEAD", cwd=git, check=False) == "", "HEAD is detached"
     assert (git / "a.txt").read_text() == "local edit\n", "local changes reapplied"
     g("checkout", "-q", "--", "a.txt")

@@ -1,5 +1,6 @@
 import ctypes as c
 import json
+import msvcrt
 import os
 import re
 import shutil
@@ -90,6 +91,7 @@ for function, arguments, result in [
     (u.ScreenToClient, [w.HWND, c.POINTER(w.POINT)], w.BOOL),
     (u.ClientToScreen, [w.HWND, c.POINTER(w.POINT)], w.BOOL),
     (u.GetParent, [w.HWND], w.HWND),
+    (u.GetAncestor, [w.HWND, w.UINT], w.HWND),
     (u.GetDC, [w.HWND], w.HDC),
     (u.ReleaseDC, [w.HWND, w.HDC], c.c_int),
     (u.PrintWindow, [w.HWND, w.HDC, w.UINT], w.BOOL),
@@ -122,6 +124,91 @@ for function, arguments, result in [
 u.SetProcessDPIAware()
 send = u.SendMessageW
 post = u.PostMessageW
+
+TESTS_NEEDING_REAL_INPUT = {"test_patches", "test_repository_drop"}
+TEST_DESKTOP = None
+if os.environ.get("REPOMAN_VISIBLE_TESTS") != "1" and Path(sys.argv[0]).stem not in TESTS_NEEDING_REAL_INPUT:
+    u.CreateDesktopW.restype = w.HANDLE
+    u.CreateDesktopW.argtypes = [w.LPCWSTR, w.LPCWSTR, c.c_void_p, w.DWORD, w.DWORD, c.c_void_p]
+    u.SetThreadDesktop.argtypes = [w.HANDLE]
+    TEST_DESKTOP = f"RepoManTests{os.getpid()}"
+    desktop_handle = u.CreateDesktopW(TEST_DESKTOP, None, None, 0, 0x10000000, None)
+    if not desktop_handle or not u.SetThreadDesktop(desktop_handle):
+        raise OSError(c.get_last_error(), "could not switch to the hidden test desktop")
+
+
+class StartupInfo(c.Structure):
+    _fields_ = [("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR), ("title", w.LPWSTR), ("x", w.DWORD), ("y", w.DWORD),
+                ("width", w.DWORD), ("height", w.DWORD), ("columns", w.DWORD), ("rows", w.DWORD), ("fill", w.DWORD), ("flags", w.DWORD),
+                ("show", w.WORD), ("reserved_size", w.WORD), ("reserved_data", c.c_void_p), ("input", w.HANDLE), ("output", w.HANDLE),
+                ("error", w.HANDLE)]
+
+
+class ProcessInformation(c.Structure):
+    _fields_ = [("process", w.HANDLE), ("thread", w.HANDLE), ("process_id", w.DWORD), ("thread_id", w.DWORD)]
+
+
+k.CreateProcessW.argtypes = [w.LPCWSTR, w.LPWSTR, c.c_void_p, c.c_void_p, w.BOOL, w.DWORD, c.c_void_p, w.LPCWSTR,
+                             c.POINTER(StartupInfo), c.POINTER(ProcessInformation)]
+k.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
+k.WaitForSingleObject.restype = w.DWORD
+k.GetExitCodeProcess.argtypes = [w.HANDLE, c.POINTER(w.DWORD)]
+k.TerminateProcess.argtypes = [w.HANDLE, w.UINT]
+
+
+class DesktopProcess:
+    def __init__(self, arguments, environment, output_handle=None):
+        startup = StartupInfo(cb=c.sizeof(StartupInfo), desktop=TEST_DESKTOP)
+        if output_handle is not None:
+            startup.flags, startup.output, startup.error = 0x100, output_handle, output_handle
+        information = ProcessInformation()
+        block = "".join(f"{name}={value}\0" for name, value in sorted(environment.items(), key=lambda item: item[0].upper())) + "\0"
+        command_line = c.create_unicode_buffer(subprocess.list2cmdline(map(str, arguments)))
+        flags = 0x400 | (0x08000000 if output_handle is not None else 0)
+        if not k.CreateProcessW(None, command_line, None, None, output_handle is not None, flags, c.create_unicode_buffer(block), str(fixture),
+                                c.byref(startup), c.byref(information)):
+            raise OSError(c.get_last_error(), f"could not start {arguments}")
+        k.CloseHandle(information.thread)
+        self.handle = information.process
+        self.pid = information.process_id
+        self.returncode = None
+
+    def poll(self):
+        if self.returncode is None and k.WaitForSingleObject(self.handle, 0) == 0:
+            code = w.DWORD()
+            k.GetExitCodeProcess(self.handle, c.byref(code))
+            self.returncode = code.value
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if k.WaitForSingleObject(self.handle, 0xFFFFFFFF if timeout is None else int(timeout * 1000)) != 0:
+            raise subprocess.TimeoutExpired(str(self.pid), timeout)
+        return self.poll()
+
+    def kill(self):
+        if self.poll() is None:
+            k.TerminateProcess(self.handle, 1)
+
+
+def start_process(executable, environment):
+    if TEST_DESKTOP is None:
+        return subprocess.Popen([executable], env=environment)
+    return DesktopProcess([executable], environment)
+
+
+def run_on_test_desktop(*args):
+    if TEST_DESKTOP is None:
+        return run(*args)
+    output_path = fixture / f"desktop-output-{time.monotonic_ns()}.txt"
+    with open(output_path, "wb") as output:
+        handle = msvcrt.get_osfhandle(output.fileno())
+        os.set_handle_inheritable(handle, True)
+        process = DesktopProcess(args, env, handle)
+        process.wait(60)
+    text = output_path.read_bytes().decode("utf8", "replace").strip()
+    if process.returncode:
+        raise RuntimeError(f"{args} {text!r}")
+    return text
 
 
 class LiveWindow:
@@ -754,13 +841,18 @@ def rgb(red, green, blue):
     return red | (green << 8) | (blue << 16)
 
 
+def client_pixel(hwnd, x, y, image=None):
+    image = image or capture(u.GetAncestor(hwnd, 2))
+    origin = w.POINT(x, y)
+    u.ClientToScreen(hwnd, c.byref(origin))
+    red, green, blue = pixel(image, origin.x - image[0].left, origin.y - image[0].top)
+    return rgb(red, green, blue)
+
+
 def row_color(id, expected):
     hwnd = control(id)
-    dc = u.GetDC(hwnd)
-    try:
-        return any(gdi.GetPixel(dc, x, y) == expected for x in range(3, 55, 2) for y in range(2, 31, 2))
-    finally:
-        u.ReleaseDC(hwnd, dc)
+    image = capture(main.handle)
+    return any(client_pixel(hwnd, x, y, image) == expected for x in range(3, 55, 2) for y in range(2, 31, 2))
 
 
 def build_tool(name, output=None):
@@ -891,7 +983,7 @@ def responsive():
 
 def launch(executable=None):
     global app
-    app = subprocess.Popen([executable or EXECUTABLE], env=env)
+    app = start_process(executable or EXECUTABLE, env)
     main.handle = wait(lambda: next((hwnd for hwnd, caption in windows() if caption == "RepoMan" and child(hwnd, ID.CHANGES)), None), "main window")
     return app
 

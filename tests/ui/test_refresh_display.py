@@ -9,11 +9,7 @@ def pane_color(id):
     area = w.RECT()
     u.RedrawWindow(hwnd, None, None, 0x185)
     u.GetClientRect(hwnd, c.byref(area))
-    dc = u.GetDC(hwnd)
-    try:
-        return gdi.GetPixel(dc, area.right - 22, area.bottom - 17)
-    finally:
-        u.ReleaseDC(hwnd, dc)
+    return client_pixel(hwnd, area.right - 22, area.bottom - 17)
 
 
 def fetch_keeps_history_browsable():

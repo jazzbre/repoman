@@ -62,7 +62,7 @@ def pick_font(id, face, size, cancel=False):
 def text_style(id, needle):
     script = fixture / "inspect.ps1"
     script.write_text(INSPECT_TEXT, encoding="utf8")
-    return json.loads(run("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), str(control(id)), needle))
+    return json.loads(run_on_test_desktop("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), str(control(id)), needle))
 
 
 def body():

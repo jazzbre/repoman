@@ -12,13 +12,8 @@ def sample(id, x_fraction=.5, y_fraction=.75):
     assert u.IsWindowVisible(hwnd), id
     area = w.RECT()
     u.GetClientRect(hwnd, c.byref(area))
-    dc = u.GetDC(hwnd)
-    try:
-        color = gdi.GetPixel(dc, int(area.right * x_fraction), int(area.bottom * y_fraction))
-        assert color != 0xFFFFFFFF, (id, area.right, area.bottom)
-        return tuple((color >> offset) & 255 for offset in (0, 8, 16))
-    finally:
-        u.ReleaseDC(hwnd, dc)
+    color = client_pixel(hwnd, int(area.right * x_fraction), int(area.bottom * y_fraction))
+    return tuple((color >> offset) & 255 for offset in (0, 8, 16))
 
 
 def inspect(state, ids, enabled, colors):

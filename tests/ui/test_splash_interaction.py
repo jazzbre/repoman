@@ -64,7 +64,7 @@ def check_order(window, splash):
 def launch_with_splash():
     folder = Path(tempfile.mkdtemp(dir=fixture))
     environment = dict(os.environ, APPDATA=str(folder), TEMP=str(folder), TMP=str(folder))
-    process = subprocess.Popen([EXECUTABLE], env=environment)
+    process = start_process(EXECUTABLE, environment)
 
     def startup():
         found = windows_of(process)
