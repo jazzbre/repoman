@@ -663,7 +663,7 @@ impl Window {
     }
 
     pub(super) unsafe fn configure(&self) {
-        for id in [CHANGES, STAGED, REFS, HISTORY_LIST] {
+        for id in [CHANGES, STAGED, REFS, HISTORY_LIST, REVISION_FILES] {
             SetWindowSubclass(self.control(id), Some(context::context_mouse), id as usize, 0);
         }
         for id in [CHANGES, STAGED] {

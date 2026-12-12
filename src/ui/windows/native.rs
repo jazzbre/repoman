@@ -120,7 +120,7 @@ unsafe extern "system" fn main_proc(
     match message {
         WM_CONTEXTMENU => {
             let control = GetDlgCtrlID(parameter as HWND);
-            if matches!(control, CHANGES | STAGED | REFS | HISTORY_LIST | DIFF | SPLIT_OLD | SPLIT_NEW) {
+            if matches!(control, CHANGES | STAGED | REFS | HISTORY_LIST | REVISION_FILES | DIFF | SPLIT_OLD | SPLIT_NEW) {
                 let point = (data != -1).then_some((data as i16 as i32, (data >> 16) as i16 as i32));
                 queue(window, Event::Context { control, point, shortcut: None });
                 return 1;
@@ -480,6 +480,9 @@ impl FormattedDiff {
     }
     pub fn is_conflict(&self) -> bool {
         !self.conflicts.is_empty()
+    }
+    pub fn is_file(&self) -> bool {
+        self.plain && self.split.rows.is_empty() && self.conflicts.is_empty()
     }
     pub fn historical(text: &str, file: bool) -> Self {
         Self::format(
@@ -1218,11 +1221,11 @@ impl Window {
             surface.menu_patch_target = None;
             surface.menu_conflict_block = None;
         }
-        let (split, local) = {
+        let (split, diff_visible) = {
             let surface = self.surface.borrow();
-            (surface.split(), surface.page == Page::Local)
+            (surface.split(), surface.page == Page::Local || surface.tab != Inspector::Commit)
         };
-        if local && split != unsafe { IsWindowVisible(self.control(SPLIT_OLD)) != 0 } {
+        if diff_visible && split != unsafe { IsWindowVisible(self.control(SPLIT_OLD)) != 0 } {
             self.layout();
         }
         self.restore_diff_position = (keep_position && !split).then(|| self.text_position(DIFF));

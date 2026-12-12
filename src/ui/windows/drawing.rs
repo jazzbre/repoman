@@ -103,11 +103,12 @@ impl Surface {
     }
 
     pub fn split(&self) -> bool {
+        let unsplittable = self.diff.as_ref().is_some_and(|document| document.is_conflict() || document.is_file());
         if self.page == Page::Local {
-            self.split_local && !self.diff.as_ref().is_some_and(|document| document.is_conflict())
+            self.split_local && !unsplittable
         }
         else {
-            self.tab == Inspector::Changes && self.split_history
+            self.tab == Inspector::Changes && self.split_history && !unsplittable
         }
     }
     pub(super) fn folder_event(&self, group: usize, row: usize, expand: Option<bool>) -> Option<Event> {

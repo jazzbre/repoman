@@ -5,6 +5,7 @@ use crate::vcs::revisions::{self, Replay, ResetMode, RevisionAction, RevisionReq
 use crate::vcs::stashes::{self, StashAction, StashRequest};
 use crate::vcs::tags::{self, TagAction, TagRequest};
 use crate::vcs::remotes::{self, Remote, RemoteAction, RemoteRequest};
+use crate::vcs::blame::{self, BlameRequest};
 use crate::vcs::submodules::{self, Addition, InsideChanges, Submodule, SubmoduleAction, SubmoduleState};
 use crate::vcs::{can_save_as_patch, Change, IgnoreRule, PatchSource, Resolution};
 
@@ -56,6 +57,7 @@ enum Target {
     Tag(Reference),
     NewRemote { push_branch: Option<String>, push_after: bool },
     Remote(Remote),
+    RevisionFile(BlameRequest),
     FileList,
 }
 
@@ -118,7 +120,7 @@ impl ContextSelection {
     pub(super) fn update_menu(&self, window: &Window, view: &RepositoryView, dialog_open: bool) {
         let current = match &self.target {
             Target::Files { files, .. } => window.shows_files(files),
-            Target::Branch { .. } | Target::Revisions { .. } | Target::Submodule(_) | Target::Stash(_) | Target::Tag(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::FileList => true,
+            Target::Branch { .. } | Target::Revisions { .. } | Target::Submodule(_) | Target::Stash(_) | Target::Tag(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::RevisionFile(_) | Target::FileList => true,
         };
         let browsing = current && !dialog_open && view.operation.allows_browsing();
         let ready = browsing && view.ready_for_command() && view.error.is_none();
@@ -311,6 +313,7 @@ impl ContextSelection {
                 add(CopyBranch, "Copy Tag Name\tCtrl+C".into());
             }
             Target::NewRemote { .. } => add(RemoteAdd, "Add Remote…".into()),
+            Target::RevisionFile(request) => add(Blame, format!("Blame {}", crate::ui::working_files::filename(&request.path))),
             Target::Remote(remote) => {
                 let name = &remote.name;
                 add(RemoteFetch, format!("Fetch {name}"));
@@ -405,6 +408,9 @@ impl ContextSelection {
                 {
                     add(Restore, "Revert Changes…".into());
                 }
+                if single && !matches!(first.area, Area::Untracked | Area::Ignored | Area::Missing) {
+                    add(Blame, format!("Blame {}", crate::ui::working_files::filename(&first.path)));
+                }
                 add(CopyPath, "Copy Path\tCtrl+C".into());
                 add(CopyFullPath, "Copy Full Path\tCtrl+Shift+C".into());
                 if areas.iter().all(|&area| can_save_as_patch(self.repository.kind, area)) {
@@ -468,6 +474,10 @@ impl Desktop {
                     entries.push((ContextCommand::DiscardLines, format!("Discard {scope}…"), true));
                 }
             }
+            self.blame_commit = (control == DIFF).then(|| self.window.blame_commit_at(point)).flatten();
+            if let Some(commit) = &self.blame_commit {
+                entries.push((ContextCommand::BlameCommit, format!("Show Commit {commit} in History"), true));
+            }
             let anchor = patch.map(|(_, anchor)| anchor).or(point).unwrap_or_else(|| self.window.control_origin(control));
             self.window.set_diff_menu_control(control);
             self.window.show_context_menu(anchor, &entries);
@@ -505,6 +515,30 @@ impl Desktop {
                 return;
             }
         }
+        else if control == REVISION_FILES {
+            let Some(point) = self.window.context_row(REVISION_FILES, point) else {
+                return;
+            };
+            self.selection_changed(REVISION_FILES);
+            let browser = &self.views[&repository.root].browser;
+            let (Some(log), Some(files), Some(file)) = (&browser.log, &browser.files, browser.file) else {
+                return;
+            };
+            let Some(node) = files.nodes.get(file).filter(|node| !node.directory) else {
+                return;
+            };
+            let revision = match browser.comparison().filter(|_| browser.tab == Inspector::Changes) {
+                Some(comparison) => comparison.target,
+                None => browser.revision.and_then(|row| log.revisions.get(row)).map(|revision| revision.id.clone()),
+            };
+            let svn_url = if browser.tab == Inspector::Tree && !node.file.object.is_empty() {
+                node.file.object.clone()
+            }
+            else {
+                crate::vcs::history::escaped_url(&log.root_url, &node.file.path)
+            };
+            (Target::RevisionFile(BlameRequest { path: node.file.path.clone(), svn_url, revision }), point)
+        }
         else if control == HISTORY_LIST {
             if view.browser.page != Page::History {
                 return;
@@ -512,7 +546,7 @@ impl Desktop {
             let Some(log) = view.browser.log.clone() else {
                 return;
             };
-            let Some(point) = self.window.context_revision(point) else {
+            let Some(point) = self.window.context_row(HISTORY_LIST, point) else {
                 return;
             };
             self.selection_changed(HISTORY_LIST);
@@ -624,6 +658,71 @@ impl Desktop {
         self.views[&repository.root].browser.log.as_ref().map_or_else(Vec::new, |log| log.remotes.iter().map(|remote| remote.name.clone()).collect())
     }
 
+    fn start_blame(&mut self, repository: Repository, keys: Vec<PathBuf>, request: BlameRequest) {
+        let view = self.views.get_mut(&repository.root).unwrap();
+        if view.file_task.is_some() {
+            return;
+        }
+        view.file_task = Some("Reading blame");
+        self.background(move || {
+            let result = blame::blame(&repository, &keys, &request);
+            Reply::Blame(repository, request.path, result)
+        });
+        self.controls();
+    }
+
+    pub(super) fn blame_loaded(&mut self, repository: Repository, path: String, result: Outcome<String>) {
+        let active = self.active().as_ref() == Some(&repository);
+        let Some(view) = self.views.get_mut(&repository.root) else {
+            return;
+        };
+        view.file_task = None;
+        let text = match result {
+            Ok(text) => text,
+            Err(error) => {
+                view.notice = error;
+                return;
+            }
+        };
+        let document = Arc::new(FormattedDiff::historical(&text, true));
+        self.notice = format!("Blame of {path}. Right-click a line to open its commit.");
+        if view.browser.page == Page::History {
+            if view.browser.tab == Inspector::Commit {
+                view.browser.select_tab(Inspector::Changes);
+            }
+            view.browser.preview = Some(document);
+            if active {
+                self.update_browser();
+            }
+        }
+        else if active {
+            self.window.show_diff(document);
+        }
+    }
+
+    pub(super) fn show_blamed_commit(&mut self) {
+        let (Some(commit), Some(repository)) = (self.blame_commit.take(), self.active()) else {
+            return;
+        };
+        let browser = &mut self.views.get_mut(&repository.root).unwrap().browser;
+        let svn = repository.kind == ProviderKind::Svn;
+        let row = browser.log.as_ref().and_then(|log| log.revisions.iter().position(|revision| if svn { revision.id == commit } else { revision.id.starts_with(&commit) }));
+        match row {
+            Some(row) => {
+                browser.page = Page::History;
+                browser.selected_revisions = vec![row];
+                browser.select_revision(Some(row));
+            }
+            None if !svn => browser.show_history(HistoryScope::Reference(commit)),
+            None => {
+                self.notice = format!("r{commit} is older than the loaded history. Load older revisions to see it.");
+                return;
+            }
+        }
+        browser.select_tab(Inspector::Commit);
+        self.update_browser();
+    }
+
     pub(super) fn add_remote_to_push(&mut self, repository: Repository) {
         let push_branch = self.views[&repository.root].browser.log.as_deref().and_then(unpushed_branch);
         let selection = ContextSelection {
@@ -697,6 +796,18 @@ impl Desktop {
             browser.select_tab(Inspector::Changes);
             browser.refresh_file_source();
             self.update_browser();
+            return;
+        }
+        if command == Blame {
+            let request = match &selection.target {
+                Target::RevisionFile(request) => request.clone(),
+                Target::Files { files, indices, .. } => {
+                    let path = files.status.changes[indices[0]].path.clone();
+                    BlameRequest { svn_url: String::new(), path, revision: None }
+                }
+                _ => return,
+            };
+            self.start_blame(selection.repository, selection.keys, request);
             return;
         }
         if command == PastePatch {
@@ -982,7 +1093,7 @@ impl Desktop {
                         None => Err("Unsupported repository operation.".into()),
                     },
                     Target::Tag(_) => Err("There is no remote to push the tag to. Add a remote first.".into()),
-                    Target::FileList | Target::Stash(_) | Target::NewRemote { .. } | Target::Remote(_) => Err("Unsupported repository operation.".into()),
+                    Target::FileList | Target::Stash(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::RevisionFile(_) => Err("Unsupported repository operation.".into()),
                     Target::Files { files, indices, .. } => {
                         let (submodule_paths, wipe_inside) = match submodule_discard {
                             SubmoduleDiscard::Reset { paths, wipe_inside } => (paths, wipe_inside),
@@ -1073,6 +1184,7 @@ impl Desktop {
                     Target::Revisions { ids, .. } => platform::copy_text(owner, &ids.join("\r\n")),
                     Target::Submodule(submodule) => platform::copy_text(owner, submodule.as_ref().map_or("", |submodule| &submodule.path)),
                     Target::Remote(remote) => platform::copy_text(owner, &remote.url),
+                    Target::RevisionFile(request) => platform::copy_text(owner, &request.path),
                     Target::FileList | Target::NewRemote { .. } => Ok(()),
                     Target::Files { files, indices, .. } => {
                         if command == MergeTool {

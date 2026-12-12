@@ -591,7 +591,7 @@ fn child_text<'a>(node: roxmltree::Node<'a, 'a>, name: &str) -> &'a str {
         .unwrap_or_default()
 }
 
-fn escaped_url(root: &str, path: &str) -> String {
+pub fn escaped_url(root: &str, path: &str) -> String {
     let mut url = root.trim_end_matches('/').to_owned();
     url.push('/');
     for byte in path.trim_start_matches('/').bytes() {

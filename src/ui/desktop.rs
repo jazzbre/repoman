@@ -52,6 +52,7 @@ enum Reply {
     LastMessage(Repository, Outcome<String>),
     Batch(Vec<Reply>),
     AmendChecked(Repository, i32, Outcome<Option<String>>),
+    Blame(Repository, String, Outcome<String>),
 }
 
 enum LibraryState {
@@ -522,6 +523,7 @@ struct Desktop {
     checkouts: Vec<Arc<WorkspaceCheckout>>,
     dialog: Option<DialogTarget>,
     context: Option<ContextSelection>,
+    blame_commit: Option<String>,
     details_open: bool,
     checking_keys: Option<KeyScope>,
     notice: String,
@@ -558,6 +560,7 @@ pub(super) fn run(window: Window, library_directory: PathBuf) {
         checkouts: Vec::new(),
         dialog: None,
         context: None,
+        blame_commit: None,
         details_open: false,
         checking_keys: None,
         recent_search_target: None,
@@ -1845,6 +1848,7 @@ impl Desktop {
                 ContextCommand::from_id(id),
                 Some(ContextCommand::CopyLines | ContextCommand::CopyLinesAsDiff)
             ) => self.copy_diff(self.window.diff_menu_control(), id == ContextCommand::CopyLinesAsDiff as i32),
+            id if ContextCommand::from_id(id) == Some(ContextCommand::BlameCommit) => self.show_blamed_commit(),
             id if ContextCommand::from_id(id) == Some(ContextCommand::SelectAllLines) => {
                 self.window.select_all_diff(self.window.diff_menu_control());
             }
@@ -2614,6 +2618,10 @@ impl Desktop {
             }
             Reply::DiscardChecked(request, value, result) => {
                 self.discard_checked(request, value, result);
+                self.controls();
+            }
+            Reply::Blame(repository, path, result) => {
+                self.blame_loaded(repository, path, result);
                 self.controls();
             }
             Reply::PatchRead(repository, origin, result) => {

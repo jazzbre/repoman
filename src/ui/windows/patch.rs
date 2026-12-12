@@ -234,6 +234,12 @@ impl Window {
         }
     }
 
+    pub fn blame_commit_at(&self, point: Option<(i32, i32)>) -> Option<String> {
+        let line = self.diff_line_at(DIFF, self.client_point(DIFF, point?))?;
+        let text = self.displayed_diff.as_ref()?.text.lines().nth(line)?;
+        crate::vcs::blame::commit_of_line(text).map(str::to_owned)
+    }
+
     pub fn patch_context(&self, control: i32, point: Option<(i32, i32)>) -> Option<(bool, (i32, i32))> {
         let hunks = self.hunks()?;
         let selection = self.diff_selection(control).filter(|lines| hunks.has_changes(lines));

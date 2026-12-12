@@ -6,6 +6,7 @@ pub mod revisions;
 pub mod stashes;
 pub mod tags;
 pub mod remotes;
+pub mod blame;
 pub mod submodules;
 mod process;
 pub use process::activity_report;
