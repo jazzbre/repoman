@@ -155,7 +155,7 @@ def push_locks_only_its_repository():
     hold_push.touch()
     cleanups.append(lambda: hold_push.unlink(missing_ok=True))
     click(branch_menu("main"), MENU.Push)
-    confirm(answer=IDYES)
+    answer(dialog("Push"))
     wait(lambda: (git / ".git/push-entered").is_file(), "pre-push hook entered")
     assert not enable(ID.CHANGES) and not enable(ID.REFRESH) and enable(ID.WORKSPACE) and enable(ID.REPOSITORIES)
     choose(ID.WORKSPACE, 1)

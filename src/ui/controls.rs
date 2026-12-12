@@ -151,18 +151,18 @@ pub enum ContextCommand {
     UpdateSubmodule, OpenSubmodule, SyncSubmodule, CopySubmodulePath, AddSubmodule,
     CheckoutRevision, ResetToHere, CherryPick, RevertRevision, BranchFromRevision,
     StashChanges, StashFiles, StashApply, StashPop, StashDrop, StashRename,
-    BranchHere, CopyInfo,
+    BranchHere, CopyInfo, TagHere, TagCheckout, TagPush, TagDelete,
 }
 
 impl ContextCommand {
     pub fn menu_group(self) -> u8 {
         use ContextCommand::*;
         match self {
-            Open | Reveal | Switch | Track | OpenSubmodule | CheckoutRevision | StashApply | StashPop => 0,
-            History | Pull | Push | FastForward | UpdateSubmodule | SyncSubmodule => 1,
-            Prepare | Unstage | Restore | Create | Merge | PrimaryLines | AddSubmodule | BranchFromRevision | StashChanges | StashFiles | BranchHere => 2,
+            Open | Reveal | Switch | Track | OpenSubmodule | CheckoutRevision | StashApply | StashPop | TagCheckout => 0,
+            History | Pull | Push | FastForward | UpdateSubmodule | SyncSubmodule | TagPush => 1,
+            Prepare | Unstage | Restore | Create | Merge | PrimaryLines | AddSubmodule | BranchFromRevision | StashChanges | StashFiles | BranchHere | TagHere => 2,
             CherryPick | RevertRevision => 10,
-            Ignore | Rename | Delete | DiscardLines | ResetToHere | StashRename | StashDrop => 3,
+            Ignore | Rename | Delete | DiscardLines | ResetToHere | StashRename | StashDrop | TagDelete => 3,
             CopyPath | CopyFullPath | CopyBranch | CopyRevision | CopySubmodulePath | CopyInfo => 4,
             CopyLines | CopyLinesAsDiff | SelectAllLines => 5,
             UseMine | UseTheirs | MergeTool => 6,
@@ -181,7 +181,7 @@ impl ContextCommand {
             UpdateSubmodule, OpenSubmodule, SyncSubmodule, CopySubmodulePath, AddSubmodule,
             CheckoutRevision, ResetToHere, CherryPick, RevertRevision, BranchFromRevision,
             StashChanges, StashFiles, StashApply, StashPop, StashDrop, StashRename,
-            BranchHere, CopyInfo]
+            BranchHere, CopyInfo, TagHere, TagCheckout, TagPush, TagDelete]
             .into_iter().find(|command| *command as i32 == id)
     }
 }

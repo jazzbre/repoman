@@ -31,7 +31,7 @@ def pull(accept=True):
 def push():
     wait(lambda: enable(ID.PUSH), "push enabled")
     command(ID.PUSH)
-    confirm(answer=IDYES)
+    answer(dialog("Push"))
 
 
 def git_toolbar_and_busy_push():

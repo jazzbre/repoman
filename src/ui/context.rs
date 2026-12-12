@@ -3,6 +3,7 @@ use crate::vcs::branches::{self, BranchAction, BranchOptions, MergeKind, MERGE_K
 use crate::vcs::history::Reference;
 use crate::vcs::revisions::{self, Replay, ResetMode, RevisionAction, RevisionRequest, MAINLINE_PARENTS, RESET_MODES};
 use crate::vcs::stashes::{self, StashAction, StashRequest};
+use crate::vcs::tags::{self, TagAction, TagRequest};
 use crate::vcs::submodules::{self, Addition, InsideChanges, Submodule, SubmoduleAction, SubmoduleState};
 use crate::vcs::{can_save_as_patch, Change, PatchSource, Resolution};
 
@@ -16,6 +17,13 @@ const COPY_DESTINATION_FIELD: usize = 1;
 const COPY_MESSAGE_FIELD: usize = 2;
 const NEW_BRANCH_NAME_FIELD: usize = 1;
 const NEW_BRANCH_CHECKOUT_FIELD: usize = 2;
+const TAG_NAME_FIELD: usize = 1;
+const TAG_MESSAGE_FIELD: usize = 2;
+const TAG_PUSH_FIELD: usize = 3;
+const TAG_REMOTE_FIELD: usize = 4;
+const TAG_DELETE_REMOTE_FIELD: usize = 0;
+const TAG_DELETE_REMOTE_CHOICE: usize = 1;
+const PUSH_TAGS_FIELD: usize = 0;
 const STASH_UNTRACKED_FIELD: usize = 1;
 const STASH_KEEP_STAGED_FIELD: usize = 2;
 
@@ -39,6 +47,7 @@ enum Target {
     },
     Submodule(Option<Submodule>),
     Stash(Option<Reference>),
+    Tag(Reference),
     FileList,
 }
 
@@ -57,6 +66,7 @@ pub(super) struct ContextRequest {
     addition: Option<Addition>,
     revision: Option<RevisionRequest>,
     stash: Option<StashRequest>,
+    tag: Option<TagRequest>,
     submodule_discard: SubmoduleDiscard,
 }
 
@@ -99,7 +109,7 @@ impl ContextSelection {
     pub(super) fn update_menu(&self, window: &Window, view: &RepositoryView, dialog_open: bool) {
         let current = match &self.target {
             Target::Files { files, .. } => window.shows_files(files),
-            Target::Branch { .. } | Target::Revisions { .. } | Target::Submodule(_) | Target::Stash(_) | Target::FileList => true,
+            Target::Branch { .. } | Target::Revisions { .. } | Target::Submodule(_) | Target::Stash(_) | Target::Tag(_) | Target::FileList => true,
         };
         let browsing = current && !dialog_open && view.operation.allows_browsing();
         let ready = browsing && view.ready_for_command() && view.error.is_none();
@@ -126,6 +136,10 @@ impl ContextSelection {
             StashPop => return Some(Action::Stash(StashAction::Pop)),
             StashDrop => return Some(Action::Stash(StashAction::Drop)),
             StashRename => return Some(Action::Stash(StashAction::Rename)),
+            TagHere => return Some(Action::Tag(TagAction::Create)),
+            TagCheckout => return Some(Action::Tag(TagAction::Checkout)),
+            TagPush => return Some(Action::Tag(TagAction::Push)),
+            TagDelete => return Some(Action::Tag(TagAction::Delete)),
             _ => {}
         }
         let Target::Files { areas, .. } = &self.target else {
@@ -208,6 +222,7 @@ impl ContextSelection {
                     if single {
                         add(CheckoutRevision, "Checkout Commit…".into());
                         add(BranchHere, "New Branch Here…".into());
+                        add(TagHere, "New Tag Here…".into());
                         add(ResetToHere, format!("Reset '{}' to Here…", branch.as_deref().unwrap_or("HEAD")));
                     }
                     add(CherryPick, if single { "Cherry-pick Commit…".into() } else { format!("Cherry-pick {count} Commits…") });
@@ -265,6 +280,13 @@ impl ContextSelection {
                 add(SavePatch, "Save as Patch…".into());
                 add(CopyPatch, "Copy as Patch".into());
                 add(CopyBranch, "Copy Stash Message\tCtrl+C".into());
+            }
+            Target::Tag(tag) => {
+                let name = &tag.name;
+                add(TagCheckout, format!("Check Out {name}…"));
+                add(TagPush, format!("Push {name}…"));
+                add(TagDelete, format!("Delete {name}…"));
+                add(CopyBranch, "Copy Tag Name\tCtrl+C".into());
             }
             Target::FileList => add(ApplyPatch, "Apply Patch…".into()),
             Target::Files {
@@ -412,6 +434,9 @@ impl Desktop {
                 if branch.group == "Stashes" {
                     (Target::Stash(Some(branch)), point)
                 }
+                else if branch.group == "Tags" {
+                    (Target::Tag(branch), point)
+                }
                 else {
                     let current = log.current_branch().map(|branch| branch.target.clone());
                     (Target::Branch { branch, current }, point)
@@ -539,6 +564,12 @@ impl Desktop {
         self.context_command(selection, command);
     }
 
+    fn remotes(&self, repository: &Repository) -> Vec<String> {
+        self.views[&repository.root].browser.log.as_ref().map_or_else(Vec::new, |log| {
+            tags::remote_names(log.references.iter().filter(|reference| reference.group == "Remotes" && !reference.symbolic).map(|reference| &reference.name))
+        })
+    }
+
     pub(super) fn stash_changes(&mut self, repository: Repository) {
         let selection = ContextSelection {
             keys: self.settings.effective_keys(&repository.root).to_owned(),
@@ -655,9 +686,12 @@ impl Desktop {
                     Delete => Some(Prompt::Confirm(format!(
                         "Delete local branch {name} in {repo}?"
                     ))),
-                    Push => Some(Prompt::Confirm(format!(
-                        "Push {name} to {upstream} in {repo}?"
-                    ))),
+                    Push => Some(Prompt::Form(Form {
+                        title: "Push".into(),
+                        intro: format!("Push {name} to {upstream} in {repo}"),
+                        confirm: "Push",
+                        fields: vec![Field::Check { label: "Include &tags", checked: self.settings.branch.push_tags, enabled_by: None }],
+                    })),
                     _ => None,
                 }
             }
@@ -680,6 +714,7 @@ impl Desktop {
                     ],
                 }))
             }
+            _ if matches!(command, TagHere | TagPush | TagDelete | TagCheckout) => tag_prompt(&selection, command, &self.remotes(&selection.repository)),
             Target::Stash(Some(stash)) if command == StashDrop => Some(Prompt::Confirm(format!(
                 "Drop {} in {}?\n\nIts changes are lost.",
                 stash.name,
@@ -729,7 +764,7 @@ impl Desktop {
             }
             _ => None,
         };
-        let options = BranchOptions { checkout: true, autostash: false, merge: self.settings.branch.merge };
+        let options = BranchOptions { checkout: true, autostash: false, merge: self.settings.branch.merge, push_tags: self.settings.branch.push_tags };
         let revision = command.revision_action().map(|action| default_revision_request(action, self.settings.branch.autostash));
         let prompt = prompt.or_else(|| revision_prompt(&selection, command, self.settings.branch.autostash, self.settings.branch.checkout));
         let stash = match (&selection.target, command) {
@@ -738,7 +773,11 @@ impl Desktop {
             (Target::Stash(Some(stash)), StashDrop) => Some(StashRequest::Drop { hash: stash.target.clone() }),
             _ => None,
         };
-        let request = ContextRequest { selection, command, options, addition: None, revision, stash, submodule_discard: SubmoduleDiscard::Unchecked };
+        let tag = match (&selection.target, command) {
+            (Target::Tag(tag), TagCheckout) => Some(TagRequest::Checkout { name: tag.name.clone() }),
+            _ => None,
+        };
+        let request = ContextRequest { selection, command, options, addition: None, revision, stash, tag, submodule_discard: SubmoduleDiscard::Unchecked };
         if command == Merge {
             self.check_merge(request);
             return;
@@ -770,7 +809,7 @@ impl Desktop {
         let stash_retry = (!request.options.autostash
             && request.command.branch_action().is_some_and(|action| request.options.switches(action)))
         .then(|| (request.clone(), value.clone()));
-        let ContextRequest { selection, command, options, addition, revision, stash, submodule_discard } = request;
+        let ContextRequest { selection, command, options, addition, revision, stash, tag, submodule_discard } = request;
         let action = selection.action(command);
         let ContextSelection {
             repository,
@@ -791,6 +830,7 @@ impl Desktop {
             self.background(move || {
                 let result = match target {
                     _ if stash.is_some() => stashes::apply(&repository, &keys, stash.as_ref().unwrap()),
+                    _ if tag.is_some() => tags::apply(&repository, &keys, tag.as_ref().unwrap()),
                     Target::Branch { branch, current } => branches::apply(
                         &repository,
                         &keys,
@@ -811,6 +851,7 @@ impl Desktop {
                         Some(request) => revisions::apply(&repository, &keys, &ids, request),
                         None => Err("Unsupported repository operation.".into()),
                     },
+                    Target::Tag(_) => Err("There is no remote to push the tag to. Add a remote first.".into()),
                     Target::FileList | Target::Stash(_) => Err("Unsupported repository operation.".into()),
                     Target::Files { files, indices, .. } => {
                         let (submodule_paths, wipe_inside) = match submodule_discard {
@@ -896,7 +937,7 @@ impl Desktop {
                             }
                         })
                     }
-                    Target::Branch { branch, .. } => platform::copy_text(owner, &branch.name),
+                    Target::Branch { branch, .. } | Target::Tag(branch) => platform::copy_text(owner, &branch.name),
                     Target::Stash(stash) => platform::copy_text(owner, stash.as_ref().map_or("", |stash| stashes::message_of(&stash.name))),
                     Target::Revisions { info, .. } if command == CopyInfo => platform::copy_text(owner, &info),
                     Target::Revisions { ids, .. } => platform::copy_text(owner, &ids.join("\r\n")),
@@ -956,6 +997,7 @@ impl ContextSelection {
                 ids[0].chars().take(10).collect::<String>()
             ),
             Target::Stash(_) => "stash".to_owned(),
+            Target::Tag(tag) => tag.name.clone(),
             Target::Files { files, indices, .. } if indices.len() == 1 => {
                 let path = Path::new(&files.status.changes[indices[0]].path);
                 path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
@@ -1055,6 +1097,37 @@ impl Desktop {
                     keep_staged: form.checked(STASH_KEEP_STAGED_FIELD),
                     paths,
                 });
+                String::new()
+            }
+            ContextCommand::Push => {
+                settings.branch.push_tags = form.checked(PUSH_TAGS_FIELD);
+                request.options.push_tags = settings.branch.push_tags;
+                String::new()
+            }
+            ContextCommand::TagHere => {
+                if let Target::Revisions { ids, .. } = &request.selection.target {
+                    let push_to = (form.fields.len() > TAG_REMOTE_FIELD && form.checked(TAG_PUSH_FIELD)).then(|| form.text(TAG_REMOTE_FIELD).to_owned());
+                    request.tag = Some(TagRequest::Create {
+                        name: form.text(TAG_NAME_FIELD).trim().to_owned(),
+                        target: ids[0].clone(),
+                        message: form.text(TAG_MESSAGE_FIELD).trim().to_owned(),
+                        push_to,
+                    });
+                }
+                String::new()
+            }
+            ContextCommand::TagPush => {
+                if let Target::Tag(tag) = &request.selection.target {
+                    request.tag = Some(TagRequest::Push { name: tag.name.clone(), remote: form.text(1).to_owned() });
+                }
+                String::new()
+            }
+            ContextCommand::TagDelete => {
+                if let Target::Tag(tag) = &request.selection.target {
+                    let remote = (form.fields.len() > TAG_DELETE_REMOTE_CHOICE && form.checked(TAG_DELETE_REMOTE_FIELD))
+                        .then(|| form.text(TAG_DELETE_REMOTE_CHOICE).to_owned());
+                    request.tag = Some(TagRequest::Delete { name: tag.name.clone(), remote });
+                }
                 String::new()
             }
             ContextCommand::StashRename => {
@@ -1222,6 +1295,59 @@ impl Desktop {
             repository.name()
         );
         self.prompt(DialogTarget::StashAndRetry(request, value), Prompt::Confirm(question));
+    }
+}
+
+fn remote_choice(remotes: &[String]) -> Field {
+    Field::Choice {
+        label: "&Remote:",
+        options: remotes.to_vec(),
+        selected: if remotes.iter().any(|remote| remote == "origin") { "origin".into() } else { remotes[0].clone() },
+        filtered_by: None,
+        required: None,
+    }
+}
+
+fn tag_prompt(selection: &ContextSelection, command: ContextCommand, remotes: &[String]) -> Option<Prompt> {
+    let repository = selection.repository.name();
+    match (&selection.target, command) {
+        (Target::Revisions { summary, .. }, ContextCommand::TagHere) => {
+            let mut fields = vec![
+                Field::Value { label: "Commit:", value: summary.clone() },
+                Field::Text { label: "&Name:", value: String::new(), lines: 1, required: Some("Enter a tag name."), suggested_from: None },
+                Field::Text { label: "&Message:", value: String::new(), lines: 3, required: None, suggested_from: None },
+            ];
+            if !remotes.is_empty() {
+                fields.push(Field::Check { label: "&Push to remote", checked: false, enabled_by: None });
+                fields.push(remote_choice(remotes));
+            }
+            Some(Prompt::Form(Form {
+                title: "New tag".into(),
+                intro: format!("Tag a commit in {repository}. A message makes it an annotated tag."),
+                confirm: "Create",
+                fields,
+            }))
+        }
+        (Target::Tag(tag), ContextCommand::TagPush) if !remotes.is_empty() => Some(Prompt::Form(Form {
+            title: "Push tag".into(),
+            intro: format!("Push a tag from {repository}"),
+            confirm: "Push",
+            fields: vec![Field::Value { label: "Tag:", value: tag.name.clone() }, remote_choice(remotes)],
+        })),
+        (Target::Tag(tag), ContextCommand::TagDelete) => {
+            let mut fields = Vec::new();
+            if !remotes.is_empty() {
+                fields.push(Field::Check { label: "Also delete it on the &remote", checked: false, enabled_by: None });
+                fields.push(remote_choice(remotes));
+            }
+            fields.push(Field::Note(format!("Delete tag {} in {repository}?", tag.name)));
+            Some(Prompt::Form(Form { title: "Delete tag".into(), intro: format!("Delete {}", tag.name), confirm: "Delete", fields }))
+        }
+        (Target::Tag(tag), ContextCommand::TagCheckout) => Some(Prompt::Confirm(format!(
+            "Check out tag {} in {repository}?\n\nYou will be on a detached HEAD.",
+            tag.name
+        ))),
+        _ => None,
     }
 }
 

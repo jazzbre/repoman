@@ -30,7 +30,7 @@ def body():
     (remote / "hooks/pre-receive").write_bytes(b"#!/bin/sh\ntouch busy\nwhile test ! -f allow; do sleep 0.1; done\n")
     wait(lambda: enable(ID.PUSH), "push enabled")
     command(ID.PUSH)
-    confirm(answer=IDYES)
+    answer(dialog("Push"))
     wait(lambda: (remote / "busy").exists() and not enable(ID.REVISION_SUMMARY), "busy push")
     time.sleep(0.4)
     busy_color = summary_corner()

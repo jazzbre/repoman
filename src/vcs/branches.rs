@@ -118,11 +118,12 @@ pub struct BranchOptions {
     pub checkout: bool,
     pub autostash: bool,
     pub merge: MergeKind,
+    pub push_tags: bool,
 }
 
 impl Default for BranchOptions {
     fn default() -> Self {
-        Self { checkout: true, autostash: false, merge: MergeKind::Default }
+        Self { checkout: true, autostash: false, merge: MergeKind::Default, push_tags: false }
     }
 }
 
@@ -322,7 +323,8 @@ pub fn apply(
                 .as_ref()
                 .ok_or("Set an upstream for this branch first.")?;
             let refspec = format!("{target}:{}", upstream.destination);
-            git().args(&["push", "--no-follow-tags", "--", &upstream.remote, &refspec])
+            let tags = if options.push_tags { "--follow-tags" } else { "--no-follow-tags" };
+            git().args(&["push", tags, "--", &upstream.remote, &refspec])
         }
     };
     let summarize = |output: Vec<u8>| String::from_utf8_lossy(&output).lines().last().unwrap_or("Branch operation complete.").to_owned();

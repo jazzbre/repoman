@@ -2941,12 +2941,12 @@ impl Desktop {
                 )) && matches!(view.browser.scope, HistoryScope::Reference(_)) {
                     view.browser.scope = HistoryScope::All;
                 }
-                if matches!(action, Action::Stash(StashAction::Pop | StashAction::Drop | StashAction::Rename))
+                if matches!(action, Action::Stash(StashAction::Pop | StashAction::Drop | StashAction::Rename) | Action::Tag(crate::vcs::tags::TagAction::Delete))
                     && matches!(view.browser.scope, HistoryScope::Reference(_))
                 {
                     view.browser.scope = HistoryScope::All;
                 }
-                if matches!(action, Action::Commit | Action::Amend | Action::Fetch | Action::Update | Action::Branch(_) | Action::Submodule(_) | Action::Sequence(_) | Action::Revision(_) | Action::Stash(_)) {
+                if matches!(action, Action::Tag(_) | Action::Commit | Action::Amend | Action::Fetch | Action::Update | Action::Branch(_) | Action::Submodule(_) | Action::Sequence(_) | Action::Revision(_) | Action::Stash(_)) {
                     view.browser.reload_history();
                 }
                 let refresh_browser = active.as_ref() == Some(&repository.root);
