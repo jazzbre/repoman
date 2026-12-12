@@ -121,14 +121,14 @@ impl Provider for Subversion {
             return Err("Select one or more paths.".into());
         }
         let (area, result) = match action {
-            Action::Ignore => {
+            Action::Ignore(rule) => {
                 let [change] = changes else {
                     return Err("Select one untracked path.".into());
                 };
-                if change.area != Area::Untracked {
+                if change.area != Area::Untracked || rule == IgnoreRule::StopTracking {
                     return Err("Only untracked paths can be ignored.".into());
                 }
-                return ignore_file(repository, keys, &change.path);
+                return ignore_path(repository, keys, rule, &change.path);
             }
             Action::Revert => {
                 command = command.args(&["revert", "--depth", "empty"]);
@@ -276,14 +276,9 @@ impl Provider for Subversion {
     }
 }
 
-fn ignore_file(repository: &Repository, keys: &[PathBuf], path: &str) -> Outcome<String> {
-    let path = Path::new(path);
-    let name = path.file_name().and_then(|name| name.to_str()).ok_or("Invalid filename.")?;
-    if name.contains(['\n', '\r']) {
-        return Err("This filename cannot be represented in svn:ignore.".into());
-    }
-    let parent = path.parent().and_then(Path::to_str).unwrap_or("");
-    let parent = target(parent);
+fn ignore_path(repository: &Repository, keys: &[PathBuf], rule: IgnoreRule, path: &str) -> Outcome<String> {
+    let entry = rule.entry(path)?;
+    let parent = target(&entry.directory);
     let svn = || client(&repository.root, keys);
     let properties = svn().args(&["proplist", "--verbose", "--xml", "--", &parent]).output()?;
     let xml = std::str::from_utf8(&properties).map_err(|error| error.to_string())?;
@@ -293,22 +288,28 @@ fn ignore_file(repository: &Repository, keys: &[PathBuf], path: &str) -> Outcome
     if property.is_some_and(|node| node.has_attribute("encoding")) {
         return Err("The existing svn:ignore property is not plain text.".into());
     }
+    let mut pattern = if rule == IgnoreRule::Extension { "*.".to_owned() } else { String::new() };
+    for character in entry.name.chars() {
+        match character {
+            '*' => pattern.push_str("[*]"),
+            '?' => pattern.push_str("[?]"),
+            '[' => pattern.push_str("[[]"),
+            '\\' => pattern.push_str("\\\\"),
+            other => pattern.push(other),
+        }
+    }
     let mut patterns = property.and_then(|node| node.text()).unwrap_or_default().to_owned();
+    if patterns.lines().any(|line| line == pattern) {
+        return Ok(format!("{pattern} is already ignored."));
+    }
     if !patterns.is_empty() && !patterns.ends_with('\n') {
         patterns.push('\n');
     }
-    for character in name.chars() {
-        match character {
-            '*' => patterns.push_str("[*]"),
-            '?' => patterns.push_str("[?]"),
-            '[' => patterns.push_str("[[]"),
-            '\\' => patterns.push_str("\\\\"),
-            other => patterns.push(other),
-        }
-    }
+    patterns.push_str(&pattern);
     patterns.push('\n');
     svn().args(&["propset", "svn:ignore", "-F", "-", "--", &parent]).with_input(patterns.as_bytes())?;
-    Ok(format!("Ignored {name}."))
+    let folder = if entry.directory.is_empty() { "the working copy root".to_owned() } else { entry.directory.clone() };
+    Ok(format!("Added {pattern} to svn:ignore on {folder}."))
 }
 
 #[cfg(not(windows))]

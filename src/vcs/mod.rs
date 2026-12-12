@@ -272,7 +272,7 @@ pub enum Action {
     Amend,
     Fetch,
     Update,
-    Ignore,
+    Ignore(IgnoreRule),
     Discard,
     Revert,
     Resolve(Resolution),
@@ -298,7 +298,8 @@ impl Action {
             Self::Amend => "Amending the last commit",
             Self::Fetch => "Fetching",
             Self::Update => "Updating working copy",
-            Self::Ignore => "Ignoring file",
+            Self::Ignore(IgnoreRule::StopTracking) => "Untracking and ignoring file",
+            Self::Ignore(_) => "Ignoring",
             Self::Discard => "Discarding unstaged changes",
             Self::Revert => "Reverting changes",
             Self::Resolve(_) => "Resolving conflicts",
@@ -348,6 +349,37 @@ pub trait Provider: Sync + history::RevisionReader {
 pub enum PatchSource<'a> {
     Changes(&'a [Change]),
     Revisions(&'a [String]),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IgnoreRule {
+    File,
+    Extension,
+    Folder,
+    StopTracking,
+}
+
+pub struct IgnoreEntry {
+    pub directory: String,
+    pub name: String,
+}
+
+impl IgnoreRule {
+    pub fn entry(self, path: &str) -> Outcome<IgnoreEntry> {
+        let path = Path::new(path);
+        let parent = path.parent().unwrap_or(Path::new(""));
+        let (directory, name) = match self {
+            Self::File | Self::StopTracking => (parent, path.file_name()),
+            Self::Extension => (parent, path.extension()),
+            Self::Folder => (parent.parent().unwrap_or(Path::new("")), parent.file_name()),
+        };
+        let name = name.and_then(|name| name.to_str()).filter(|name| !name.is_empty()).ok_or("There is nothing to ignore for this path.")?;
+        if name.contains(['\n', '\r']) {
+            return Err("This name cannot be written to an ignore list.".into());
+        }
+        let directory = directory.to_str().ok_or("Invalid folder name.")?.replace('\\', "/");
+        Ok(IgnoreEntry { directory, name: name.to_owned() })
+    }
 }
 
 pub fn can_save_as_patch(kind: ProviderKind, area: Area) -> bool {

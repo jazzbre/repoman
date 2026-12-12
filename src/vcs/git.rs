@@ -1,6 +1,6 @@
 use super::process::Client;
 use super::*;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::Write;
 
 pub struct Git;
 
@@ -112,43 +112,27 @@ impl Provider for Git {
                 command().args(&["fetch"]).output()?;
                 Ok("Fetch complete.".into())
             }
-            Action::Ignore => {
+            Action::Ignore(rule) => {
                 let [change] = changes else {
-                    return Err("Select one untracked path.".into());
+                    return Err("Select one path.".into());
                 };
-                if change.area != Area::Untracked {
-                    return Err("Only untracked paths can be ignored.".into());
+                let tracked = matches!(change.area, Area::Working | Area::Staged);
+                if (rule == IgnoreRule::StopTracking) != tracked || !(tracked || change.area == Area::Untracked) {
+                    return Err("Only untracked paths can be ignored. Stop tracking a tracked file first.".into());
                 }
-                let path = Path::new(&change.path);
-                let parent = path.parent().ok_or("Missing parent directory.")?;
-                let name = path.file_name().and_then(|name| name.to_str()).ok_or("Invalid filename.")?;
-                if name.contains(['\n', '\r']) {
-                    return Err("This filename cannot be represented in .gitignore.".into());
+                let entry = rule.entry(&change.path)?;
+                let escaped = escape_ignore_name(&entry.name);
+                let (directory, pattern) = match rule {
+                    IgnoreRule::File | IgnoreRule::StopTracking => (entry.directory.as_str(), format!("/{escaped}")),
+                    IgnoreRule::Extension => ("", format!("*.{escaped}")),
+                    IgnoreRule::Folder => (entry.directory.as_str(), format!("/{escaped}/")),
+                };
+                if rule == IgnoreRule::StopTracking {
+                    command().args(&["rm", "--cached", "-q", "--", &change.path]).output()?;
                 }
-                let ignore_file = root.join(parent).join(".gitignore");
-                if fs::symlink_metadata(&ignore_file).is_ok_and(|entry| !entry.is_file() || entry.is_symlink()) {
-                    return Err("The .gitignore path must be a regular file.".into());
-                }
-                let mut pattern = String::from("/");
-                for character in name.chars() {
-                    if matches!(character, '*' | '?' | '[' | ']' | '\\' | ' ') {
-                        pattern.push('\\');
-                    }
-                    pattern.push(character);
-                }
-                let mut file = fs::OpenOptions::new().read(true).append(true).create(true)
-                    .open(ignore_file).map_err(|error| error.to_string())?;
-                if file.metadata().map_err(|error| error.to_string())?.len() > 0 {
-                    let mut last_byte = [0];
-                    file.seek(SeekFrom::End(-1)).and_then(|_| file.read_exact(&mut last_byte))
-                        .map_err(|error| error.to_string())?;
-                    if last_byte != [b'\n'] {
-                        pattern.insert(0, '\n');
-                    }
-                }
-                pattern.push('\n');
-                file.write_all(pattern.as_bytes()).map_err(|error| error.to_string())?;
-                Ok(format!("Ignored {}.", change.path))
+                append_ignore_pattern(&root.join(directory).join(".gitignore"), &pattern)?;
+                let ignore_file = if directory.is_empty() { ".gitignore".to_owned() } else { format!("{directory}/.gitignore") };
+                Ok(format!("Added {pattern} to {ignore_file}."))
             }
             Action::Stage | Action::Unstage | Action::Discard => {
                 if changes.is_empty() {
@@ -509,4 +493,28 @@ fn parse_status(bytes: &[u8], includes_ignored: bool) -> Outcome<Snapshot> {
         }
     }
     Ok(Snapshot::new(reference, changes, includes_ignored))
+}
+
+fn escape_ignore_name(name: &str) -> String {
+    let mut escaped = String::with_capacity(name.len());
+    for character in name.chars() {
+        if matches!(character, '*' | '?' | '[' | ']' | '\\' | ' ' | '!' | '#') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
+fn append_ignore_pattern(ignore_file: &Path, pattern: &str) -> Outcome<()> {
+    if fs::symlink_metadata(ignore_file).is_ok_and(|entry| !entry.is_file() || entry.is_symlink()) {
+        return Err("The .gitignore path must be a regular file.".into());
+    }
+    let existing = fs::read(ignore_file).unwrap_or_default();
+    if existing.split(|byte| *byte == b'\n').any(|line| line.strip_suffix(b"\r").unwrap_or(line) == pattern.as_bytes()) {
+        return Ok(());
+    }
+    let separator = if existing.is_empty() || existing.ends_with(b"\n") { "" } else { "\n" };
+    let mut file = fs::OpenOptions::new().append(true).create(true).open(ignore_file).map_err(|error| error.to_string())?;
+    file.write_all(format!("{separator}{pattern}\n").as_bytes()).map_err(|error| error.to_string())
 }

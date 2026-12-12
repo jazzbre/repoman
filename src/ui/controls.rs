@@ -153,6 +153,7 @@ pub enum ContextCommand {
     StashChanges, StashFiles, StashApply, StashPop, StashDrop, StashRename,
     BranchHere, CopyInfo, TagHere, TagCheckout, TagPush, TagDelete,
     RemoteAdd, RemoteFetch, RemotePrune, RemoteEditUrl, RemoteRename, RemoteRemove,
+    IgnoreExtension, IgnoreFolder, StopTracking,
 }
 
 impl ContextCommand {
@@ -163,7 +164,7 @@ impl ContextCommand {
             History | Pull | Push | FastForward | UpdateSubmodule | SyncSubmodule | TagPush | RemoteFetch | RemotePrune => 1,
             Prepare | Unstage | Restore | Create | Merge | PrimaryLines | AddSubmodule | BranchFromRevision | StashChanges | StashFiles | BranchHere | TagHere | RemoteAdd => 2,
             CherryPick | RevertRevision => 10,
-            Ignore | Rename | Delete | DiscardLines | ResetToHere | StashRename | StashDrop | TagDelete | RemoteEditUrl | RemoteRename | RemoteRemove => 3,
+            Ignore | IgnoreExtension | IgnoreFolder | StopTracking | Rename | Delete | DiscardLines | ResetToHere | StashRename | StashDrop | TagDelete | RemoteEditUrl | RemoteRename | RemoteRemove => 3,
             CopyPath | CopyFullPath | CopyBranch | CopyRevision | CopySubmodulePath | CopyInfo => 4,
             CopyLines | CopyLinesAsDiff | SelectAllLines => 5,
             UseMine | UseTheirs | MergeTool => 6,
@@ -183,7 +184,8 @@ impl ContextCommand {
             CheckoutRevision, ResetToHere, CherryPick, RevertRevision, BranchFromRevision,
             StashChanges, StashFiles, StashApply, StashPop, StashDrop, StashRename,
             BranchHere, CopyInfo, TagHere, TagCheckout, TagPush, TagDelete,
-            RemoteAdd, RemoteFetch, RemotePrune, RemoteEditUrl, RemoteRename, RemoteRemove]
+            RemoteAdd, RemoteFetch, RemotePrune, RemoteEditUrl, RemoteRename, RemoteRemove,
+            IgnoreExtension, IgnoreFolder, StopTracking]
             .into_iter().find(|command| *command as i32 == id)
     }
 }

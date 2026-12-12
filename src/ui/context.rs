@@ -6,7 +6,7 @@ use crate::vcs::stashes::{self, StashAction, StashRequest};
 use crate::vcs::tags::{self, TagAction, TagRequest};
 use crate::vcs::remotes::{self, Remote, RemoteAction, RemoteRequest};
 use crate::vcs::submodules::{self, Addition, InsideChanges, Submodule, SubmoduleAction, SubmoduleState};
-use crate::vcs::{can_save_as_patch, Change, PatchSource, Resolution};
+use crate::vcs::{can_save_as_patch, Change, IgnoreRule, PatchSource, Resolution};
 
 const MERGE_OPTION_FIELD: usize = 2;
 const MERGE_PREVIEW_FIELD: usize = 3;
@@ -165,7 +165,10 @@ impl ContextSelection {
             Prepare if areas.contains(&Area::Missing) => Action::MarkDeleted,
             Prepare => Action::Add,
             Unstage => Action::Unstage,
-            Ignore => Action::Ignore,
+            Ignore => Action::Ignore(IgnoreRule::File),
+            IgnoreExtension => Action::Ignore(IgnoreRule::Extension),
+            IgnoreFolder => Action::Ignore(IgnoreRule::Folder),
+            StopTracking => Action::Ignore(IgnoreRule::StopTracking),
             Restore if self.repository.kind == ProviderKind::Git => Action::Discard,
             Restore => Action::Revert,
             UseMine => Action::Resolve(Resolution::Mine),
@@ -372,7 +375,18 @@ impl ContextSelection {
                     add(Prepare, "Mark Deleted".into());
                 }
                 if single && all(Area::Untracked) {
-                    add(Ignore, "Ignore This File".into());
+                    for (command, rule, label) in [
+                        (Ignore, IgnoreRule::File, "Ignore {}"),
+                        (IgnoreExtension, IgnoreRule::Extension, "Ignore *.{}"),
+                        (IgnoreFolder, IgnoreRule::Folder, "Ignore Folder {}/"),
+                    ] {
+                        if let Ok(entry) = rule.entry(&first.path) {
+                            add(command, label.replace("{}", &entry.name));
+                        }
+                    }
+                }
+                if git && single && first.previous_path.is_none() && areas.iter().all(|area| matches!(area, Area::Working | Area::Staged)) {
+                    add(StopTracking, "Stop Tracking and Ignore".into());
                 }
                 if git && all(Area::Working) {
                     add(Restore, "Discard Unstaged Changes…".into());
