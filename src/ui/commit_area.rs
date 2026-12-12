@@ -68,7 +68,7 @@ impl Desktop {
         self.show_draft(&repository);
     }
 
-    pub(super) fn check_amend(&mut self, repository: Repository) {
+    pub(super) fn check_amend(&mut self, repository: Repository, id: i32) {
         let view = self.views.get_mut(&repository.root).unwrap();
         if view.file_task.is_some() {
             return;
@@ -77,37 +77,37 @@ impl Desktop {
         let keys = self.settings.effective_keys(&repository.root).to_owned();
         self.background(move || {
             let result = revisions::pushed_upstream(&repository, &keys);
-            Reply::AmendChecked(repository, result)
+            Reply::AmendChecked(repository, id, result)
         });
         self.controls();
     }
 
-    pub(super) fn amend_checked(&mut self, repository: Repository, result: Outcome<Option<String>>) {
+    pub(super) fn amend_checked(&mut self, repository: Repository, id: i32, result: Outcome<Option<String>>) {
         let Some(view) = self.views.get_mut(&repository.root) else {
             return;
         };
         view.file_task = None;
         match result {
-            Ok(None) => self.amend_confirmed(repository),
+            Ok(None) => self.amend_confirmed(repository, id),
             Ok(Some(upstream)) => {
                 if self.active().as_ref() == Some(&repository) && self.dialog.is_none() {
                     let question = format!(
                         "The last commit is already on {upstream}.\n\nAmending rewrites it, so you will have to force push. Amend anyway?"
                     );
-                    self.prompt(DialogTarget::Amend(repository), Prompt::Confirm(question));
+                    self.prompt(DialogTarget::Amend(repository, id), Prompt::Confirm(question));
                 }
             }
             Err(error) => self.notice = format!("Could not check the last commit. {error}"),
         }
     }
 
-    pub(super) fn amend_confirmed(&mut self, repository: Repository) {
+    pub(super) fn amend_confirmed(&mut self, repository: Repository, id: i32) {
         if self.active().as_ref() != Some(&repository) {
             return;
         }
         if let Some(view) = self.views.get_mut(&repository.root) {
             view.amend_confirmed = true;
-            self.apply(COMMIT);
+            self.apply(id);
         }
     }
 }

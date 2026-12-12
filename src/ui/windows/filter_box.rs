@@ -163,9 +163,15 @@ unsafe fn paint(window: HWND, dc: HDC) {
 }
 
 impl Window {
-    pub fn show_amend(&self, amend: bool) {
-        if std::mem::replace(&mut self.surface.borrow_mut().amend, amend) != amend {
-            unsafe { InvalidateRect(self.control(AMEND), null(), 0) };
+    pub fn show_commit_options(&self, amend: bool, push_after_commit: bool) {
+        let mut surface = self.surface.borrow_mut();
+        let changed = [
+            (AMEND, std::mem::replace(&mut surface.amend, amend) != amend),
+            (PUSH_AFTER_COMMIT, std::mem::replace(&mut surface.push_after_commit, push_after_commit) != push_after_commit),
+        ];
+        drop(surface);
+        for (id, _) in changed.into_iter().filter(|(_, changed)| *changed) {
+            unsafe { InvalidateRect(self.control(id), null(), 0) };
         }
     }
 

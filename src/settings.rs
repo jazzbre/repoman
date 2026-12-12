@@ -217,8 +217,22 @@ impl Searches {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommitOptions {
+    pub push_after_commit: bool,
+}
+
+impl CommitOptions {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default, skip_serializing_if = "CommitOptions::is_default")]
+    pub commit: CommitOptions,
     #[serde(default, skip_serializing_if = "Searches::is_default")]
     pub searches: Searches,
     #[serde(default, skip_serializing_if = "FileListOptions::is_default")]
@@ -249,6 +263,7 @@ impl Default for Settings {
             branch: BranchOptions::default(),
             history: HistoryOptions::default(),
             searches: Searches::default(),
+            commit: CommitOptions::default(),
             workspaces: vec![Workspace::new("Personal".into())],
             active_workspace: 0,
             ssh_keys: Vec::new(),

@@ -26,6 +26,7 @@ pub(super) struct Surface {
     pub menu_conflict_block: Option<usize>,
     pub search_states: [SearchState; 3],
     pub amend: bool,
+    pub push_after_commit: bool,
     pub sequence_can_skip: Option<bool>,
     pub message: String,
     pub page: Page,
@@ -67,6 +68,7 @@ impl Surface {
             menu_conflict_block: None,
             search_states: Default::default(),
             amend: false,
+            push_after_commit: false,
             sequence_can_skip: None,
             message: String::new(),
             page: Page::Local,
@@ -689,6 +691,7 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
     let id = item.CtlID as i32;
     let on = match id {
         AMEND => data.amend,
+        PUSH_AFTER_COMMIT => data.push_after_commit,
         LOCAL_PAGE => data.page == Page::Local,
         HISTORY_PAGE_BUTTON => data.page == Page::History,
         TAB_COMMIT => data.tab == Inspector::Commit,
@@ -884,7 +887,7 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
                 0,
             );
         }
-        AMEND => {
+        AMEND | PUSH_AFTER_COMMIT => {
             fill(dc, r, colors.panel);
             let (glyph, ink) = if on { ("\u{e73a}", colors.accent) } else { ("\u{e739}", fg) };
             label(dc, data.fonts.small_icon, ink, glyph, rect(r.left, r.top, r.left + s(20), r.bottom), DT_CENTER);

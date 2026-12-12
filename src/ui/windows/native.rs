@@ -864,6 +864,9 @@ impl Window {
             if (SHOW_STASHES..=FIRST_PARENT).contains(&id) {
                 return self.command_enabled(HISTORY_MENU);
             }
+            if id == COMMIT_AND_PUSH {
+                return self.command_enabled(COMMIT);
+            }
             if let Some(controls) = search_controls(id).filter(|controls| controls.field != id) {
                 return self.command_enabled(controls.field);
             }
@@ -1424,6 +1427,7 @@ impl Window {
                                 continue;
                             }
                         }
+                        VK_RETURN if control && GetKeyState(VK_MENU as i32) < 0 => return Some(Event::Command(COMMIT_AND_PUSH)),
                         VK_RETURN if control => return Some(Event::Command(COMMIT)),
                         0x4F if control => return Some(Event::Command(ADD_REPO)),
                         0x41 if control && GetFocus() == self.control(HISTORY_LIST) => {

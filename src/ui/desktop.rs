@@ -49,7 +49,8 @@ enum Reply {
     MergeChecked(ContextRequest, Form),
     DiscardChecked(ContextRequest, String, Outcome<(Vec<String>, Vec<crate::vcs::submodules::InsideChanges>)>),
     LastMessage(Repository, Outcome<String>),
-    AmendChecked(Repository, Outcome<Option<String>>),
+    Batch(Vec<Reply>),
+    AmendChecked(Repository, i32, Outcome<Option<String>>),
 }
 
 enum LibraryState {
@@ -106,7 +107,7 @@ enum DialogTarget {
     Pull { repository: Repository, keys: Vec<PathBuf>, current: String },
     Sequence(Repository, i32),
     CleanUp(Repository, Option<i32>),
-    Amend(Repository),
+    Amend(Repository, i32),
     Font(i32),
     NewWorkspace,
     RenameWorkspace(String),
@@ -961,7 +962,7 @@ impl Desktop {
         );
         let Some(repository) = active else {
             self.window.show_sequence(None);
-            for id in [REFRESH, PREPARE, UNSTAGE, COMMIT, AMEND, CONTINUE_SEQUENCE, SKIP_SEQUENCE, ABORT_SEQUENCE]
+            for id in [REFRESH, PREPARE, UNSTAGE, COMMIT, AMEND, PUSH_AFTER_COMMIT, CONTINUE_SEQUENCE, SKIP_SEQUENCE, ABORT_SEQUENCE]
                 .into_iter()
                 .chain(TOOLBAR_BUTTONS.map(|(id, _)| id))
             {
@@ -985,6 +986,7 @@ impl Desktop {
         }
         self.window.enable(REFRESH, ready);
         self.window.enable(AMEND, repository.kind == ProviderKind::Git && ready && view.error.is_none());
+        self.window.enable(PUSH_AFTER_COMMIT, repository.kind == ProviderKind::Git);
         self.window.menu_enabled(MENU_REFRESH, ready);
         self.window.menu_enabled(CLEAN_UP, self.dialog.is_none() && !view.fetching && !matches!(view.operation, Operation::Writing(_)));
         self.window.menu_enabled(
@@ -1068,7 +1070,7 @@ impl Desktop {
             self.window.set_text(STAGED_LABEL, "Staged");
             self.window.set_text(LOCATION, repository.kind.name());
         }
-        self.window.show_amend(view.amend.is_some());
+        self.window.show_commit_options(view.amend.is_some(), self.settings.commit.push_after_commit);
         let commit = if view.amend.is_some() {
             "Amend last commit".to_owned()
         }
@@ -1207,7 +1209,7 @@ impl Desktop {
                 | DialogTarget::TrustFolder(..)
                 | DialogTarget::Sequence(..)
                 | DialogTarget::CleanUp(..)
-                | DialogTarget::Amend(_)
+                | DialogTarget::Amend(..)
                 | DialogTarget::Close => "Waiting for confirmation",
             };
             lines.push(description.into());
@@ -2043,7 +2045,13 @@ impl Desktop {
                 }
             }
             AMEND => self.toggle_amend(),
-            PREPARE | UNSTAGE | COMMIT | FETCH | UPDATE | CONTINUE_SEQUENCE => self.apply(id),
+            PUSH_AFTER_COMMIT => {
+                let mut settings = (*self.settings).clone();
+                settings.commit.push_after_commit = !settings.commit.push_after_commit;
+                self.save_settings(settings, true);
+                self.controls();
+            }
+            PREPARE | UNSTAGE | COMMIT | COMMIT_AND_PUSH | FETCH | UPDATE | CONTINUE_SEQUENCE => self.apply(id),
             SKIP_SEQUENCE | ABORT_SEQUENCE => {
                 if let Some(repository) = self.active() {
                     let question = if id == SKIP_SEQUENCE {
@@ -2210,8 +2218,8 @@ impl Desktop {
                 self.run_clean_up(repository, retry);
                 return;
             }
-            DialogTarget::Amend(repository) => {
-                self.amend_confirmed(repository);
+            DialogTarget::Amend(repository, id) => {
+                self.amend_confirmed(repository, id);
                 return;
             }
             DialogTarget::TrustFolder(repository, folder) => {
@@ -2341,17 +2349,21 @@ impl Desktop {
             UNSTAGE => Action::Unstage,
             FETCH => Action::Fetch,
             UPDATE => Action::Update,
-            COMMIT => self.views[&repository.root].commit_action(),
+            COMMIT | COMMIT_AND_PUSH => self.views[&repository.root].commit_action(),
             CONTINUE_SEQUENCE => Action::Sequence(SequenceStep::Continue),
             SKIP_SEQUENCE => Action::Sequence(SequenceStep::Skip),
             ABORT_SEQUENCE => Action::Sequence(SequenceStep::Abort),
             _ => return,
         };
-        if self.waiting_for_keys(&repository, action) {
+        let committing = matches!(action, Action::Commit | Action::Amend);
+        let push_after = committing
+            && repository.kind == ProviderKind::Git
+            && (id == COMMIT_AND_PUSH || self.settings.commit.push_after_commit);
+        let push = Action::Branch(BranchAction::Push);
+        if self.waiting_for_keys(&repository, action) || (push_after && self.waiting_for_keys(&repository, push)) {
             return;
         }
         let view = self.views.get_mut(&repository.root).unwrap();
-        let committing = matches!(action, Action::Commit | Action::Amend);
         if committing {
             view.draft = self.window.text(MESSAGE);
         }
@@ -2359,7 +2371,7 @@ impl Desktop {
             return;
         }
         if action == Action::Amend && !std::mem::take(&mut view.amend_confirmed) {
-            self.check_amend(repository);
+            self.check_amend(repository, id);
             return;
         }
         let snapshot = view.snapshot.clone().unwrap();
@@ -2401,7 +2413,17 @@ impl Desktop {
                 &message,
                 &temporary_directory,
             );
-            Reply::Applied(repository, action, result)
+            if !push_after || result.is_err() {
+                return Reply::Applied(repository, action, result);
+            }
+            let pushed = crate::vcs::branches::push_current(&repository, &keys, action == Action::Amend);
+            match pushed {
+                Ok(summary) => Reply::Applied(repository, action, result.map(|committed| format!("{committed} {summary}"))),
+                Err(error) => Reply::Batch(vec![
+                    Reply::Applied(repository.clone(), action, result),
+                    Reply::Applied(repository, push, Err(error)),
+                ]),
+            }
         });
         self.controls();
     }
@@ -2535,12 +2557,17 @@ impl Desktop {
                 self.merge_checked(request, form);
                 self.controls();
             }
+            Reply::Batch(replies) => {
+                for reply in replies {
+                    self.accept(reply);
+                }
+            }
             Reply::LastMessage(repository, result) => {
                 self.last_message_loaded(repository, result);
                 self.controls();
             }
-            Reply::AmendChecked(repository, result) => {
-                self.amend_checked(repository, result);
+            Reply::AmendChecked(repository, id, result) => {
+                self.amend_checked(repository, id, result);
                 self.controls();
             }
             Reply::DiscardChecked(request, value, result) => {

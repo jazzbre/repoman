@@ -332,6 +332,31 @@ pub fn apply(
     with_stash(repository, keys, "RepoMan: switching branches", || command.output().map(summarize))
 }
 
+pub fn push_current(repository: &Repository, keys: &[PathBuf], force_with_lease: bool) -> Outcome<String> {
+    let git = || Client::new(ProviderKind::Git, &repository.root, keys);
+    let read = |arguments: &[&str]| {
+        git().args(arguments).output().ok().map(|output| String::from_utf8_lossy(&output).trim().to_owned()).filter(|value| !value.is_empty())
+    };
+    let branch = read(&["symbolic-ref", "--short", "-q", "HEAD"]).ok_or("Committed on a detached HEAD, so there is no branch to push.")?;
+    let lease = if force_with_lease { "--force-with-lease" } else { "--no-force" };
+    let configured_remote = read(&["config", "--get", &format!("branch.{branch}.remote")]);
+    let configured_merge = read(&["config", "--get", &format!("branch.{branch}.merge")]);
+    if let (Some(remote), Some(merge)) = (configured_remote, configured_merge) {
+        git().args(&["push", lease, "--no-follow-tags", "--", &remote, &format!("HEAD:{merge}")]).output()?;
+        return Ok(format!("Pushed {branch} to {remote}."));
+    }
+    let remotes = read(&["remote"]).unwrap_or_default();
+    let remotes: Vec<&str> = remotes.lines().collect();
+    let remote = match remotes.as_slice() {
+        [] => return Err("There is no remote to push to. Add a remote first.".into()),
+        [only] => *only,
+        _ if remotes.contains(&"origin") => "origin",
+        _ => return Err(format!("Set an upstream for {branch} so RepoMan knows which remote to push to.")),
+    };
+    git().args(&["push", "--set-upstream", lease, "--no-follow-tags", "--", remote, &branch]).output()?;
+    Ok(format!("Pushed {branch} to {remote} and set it as the upstream."))
+}
+
 pub(super) fn with_stash(
     repository: &Repository,
     keys: &[PathBuf],
