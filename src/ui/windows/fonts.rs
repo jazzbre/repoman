@@ -17,6 +17,10 @@ fn height(points: u16, dpi: u32) -> i32 {
     -((i32::from(points) * dpi as i32 + 36) / 72)
 }
 
+pub(super) fn pixel_font(family: &str, pixels: i32) -> HFONT {
+    unsafe { CreateFontIndirectW(&description(family, -pixels, 400)) }
+}
+
 pub(super) fn dialog_font(choice: &FontChoice) -> HFONT {
     unsafe {
         CreateFontIndirectW(&description(

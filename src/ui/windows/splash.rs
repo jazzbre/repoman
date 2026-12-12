@@ -1,17 +1,16 @@
 use super::*;
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
 use windows_sys::Win32::UI::HiDpi::{
-    GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE,
+    SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE,
 };
-
-fn units(window: HWND, size: i32) -> i32 {
-    unsafe { size * GetDpiForWindow(window).max(96) as i32 / 96 }
-}
 
 const SPLASH_PROPERTY: *const u16 = w!("RepoMan.StartupSplash");
 const ARTWORK_SCALE: i32 = 2;
 const DISMISS_TIMER: usize = 1;
 const DISPLAY_MILLISECONDS: u32 = 3_000;
+const VERSION_RIGHT_MARGIN_PIXELS: i32 = 12;
+const VERSION_BOTTOM_MARGIN_PIXELS: i32 = 10;
+const VERSION_FONT_PIXELS: i32 = 16;
 
 unsafe fn with_physical_pixels<T>(action: impl FnOnce() -> T) -> T {
     let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
@@ -197,16 +196,16 @@ unsafe extern "system" fn splash_proc(
                     DIB_RGB_COLORS,
                     SRCCOPY,
                 );
-                let margin = units(window, 12);
-                area.right -= margin;
-                area.bottom -= margin;
-                area.top = area.bottom - units(window, 20);
-                let font = SendMessageW(window, WM_GETFONT, 0, 0) as HFONT;
+                area.right -= VERSION_RIGHT_MARGIN_PIXELS;
+                area.bottom -= VERSION_BOTTOM_MARGIN_PIXELS;
+                area.top = area.bottom - VERSION_FONT_PIXELS * 3 / 2;
+                let font = fonts::pixel_font("Consolas", VERSION_FONT_PIXELS);
                 let mut shadow = area;
-                OffsetRect(&mut shadow, units(window, 1), units(window, 1));
+                OffsetRect(&mut shadow, 1, 1);
                 let version = env!("REPOMAN_BUILD_VERSION");
                 label(dc, font, DARK.chrome, version, shadow, DT_RIGHT);
                 label(dc, font, DARK.ink, version, area, DT_RIGHT);
+                DeleteObject(font);
             }
             if message == WM_PAINT {
                 EndPaint(window, &paint);
