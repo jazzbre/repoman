@@ -756,7 +756,9 @@ def drag(id, horizontal, distance=83):
     before = bounds(id)[axis]
     send(hwnd, 0x201, 1, 1 | (1 << 16))
     send(hwnd, 0x200, 1, distance << (16 if horizontal else 0))
+    assert u.GetWindowLongW(main.handle, -20) & 0x02000000, "the window paints composited while dragging"
     send(hwnd, 0x202, 0, 0)
+    assert not u.GetWindowLongW(main.handle, -20) & 0x02000000, "composited painting ends with the drag"
     wait(lambda: abs(bounds(id)[axis] - before) > 7, f"divider {id} moved")
 
 

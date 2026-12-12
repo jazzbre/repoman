@@ -72,6 +72,49 @@ impl Frame {
         }
     }
 }
+pub(super) const FULL_WIDTH_LISTS: [i32; 5] = [CHANGES, STAGED, HISTORY_LIST, REVISION_FILES, REFS];
+
+#[derive(Clone, Copy)]
+struct BackgroundBuffer {
+    dc: HDC,
+    bitmap: HBITMAP,
+    width: i32,
+    height: i32,
+}
+
+thread_local! {
+    static BACKGROUND_BUFFER: Cell<BackgroundBuffer> = const {
+        Cell::new(BackgroundBuffer { dc: null_mut(), bitmap: null_mut(), width: 0, height: 0 })
+    };
+}
+
+pub(super) unsafe fn paint_background_buffered(window: HWND, dc: HDC, dirty: RECT, data: &Surface) {
+    let mut area: RECT = zeroed();
+    GetClientRect(window, &mut area);
+    let mut buffer = BACKGROUND_BUFFER.get();
+    if buffer.dc.is_null() {
+        buffer.dc = CreateCompatibleDC(dc);
+    }
+    if buffer.width != area.right || buffer.height != area.bottom {
+        let bitmap = CreateCompatibleBitmap(dc, area.right.max(1), area.bottom.max(1));
+        SelectObject(buffer.dc, bitmap);
+        DeleteObject(buffer.bitmap);
+        buffer = BackgroundBuffer { bitmap, width: area.right, height: area.bottom, ..buffer };
+    }
+    let visible = CreateRectRgn(0, 0, 0, 0);
+    if GetRandomRgn(dc, visible, SYSRGN as i32) == 1 {
+        let mut origin = POINT { x: 0, y: 0 };
+        ClientToScreen(window, &mut origin);
+        OffsetRgn(visible, -origin.x, -origin.y);
+        SelectClipRgn(buffer.dc, visible);
+    }
+    DeleteObject(visible);
+    background(window, buffer.dc, data);
+    SelectClipRgn(buffer.dc, null_mut());
+    BitBlt(dc, dirty.left, dirty.top, dirty.right - dirty.left, dirty.bottom - dirty.top, buffer.dc, dirty.left, dirty.top, SRCCOPY);
+    BACKGROUND_BUFFER.set(buffer);
+}
+
 pub(super) unsafe fn background(window: HWND, dc: HDC, data: &Surface) {
     let colors = palette();
     let frame = Frame::new(window, data);
@@ -406,6 +449,18 @@ unsafe extern "system" fn description_hint(
     result
 }
 
+pub(super) unsafe fn paint_composited_while_dragging(window: HWND, dragging: bool) {
+    let style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    let composited = WS_EX_COMPOSITED as isize;
+    if (style & composited != 0) == dragging {
+        return;
+    }
+    SetWindowLongPtrW(window, GWL_EXSTYLE, if dragging { style | composited } else { style & !composited });
+    if !dragging {
+        RedrawWindow(window, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+    }
+}
+
 unsafe extern "system" fn divider_proc(
     window: HWND,
     message: u32,
@@ -431,6 +486,7 @@ unsafe extern "system" fn divider_proc(
             1
         }
         WM_LBUTTONDOWN => {
+            paint_composited_while_dragging(parent, true);
             SetCapture(window);
             0
         }
@@ -438,6 +494,11 @@ unsafe extern "system" fn divider_proc(
             ReleaseCapture();
             0
         }
+        WM_CAPTURECHANGED => {
+            paint_composited_while_dragging(parent, false);
+            0
+        }
+        WM_ERASEBKGND => 1,
         WM_MOUSEMOVE if GetCapture() == window => {
             if let Some(surface) = surface(parent) {
                 let mut point = POINT {
@@ -768,10 +829,30 @@ impl Window {
 
     fn place_control(&self, id: i32, x: i32, y: i32, width: i32, height: i32) {
         let scale = |value| units(self.handle, value);
-        unsafe {
-            SetWindowPos(self.control(id), null_mut(), scale(x), scale(y),
-                scale(width.max(1)), scale(height.max(1)), SWP_NOZORDER | SWP_NOACTIVATE | SWP_DEFERERASE);
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
+        if let Some(index) = FULL_WIDTH_LISTS.iter().position(|list| *list == id) {
+            let mut targets = self.list_target_widths.get();
+            targets[index] = scale(width.max(1));
+            self.list_target_widths.set(targets);
         }
+        unsafe {
+            let batch = self.pending_moves.get();
+            if batch.is_null() {
+                SetWindowPos(self.control(id), null_mut(), scale(x), scale(y), scale(width.max(1)), scale(height.max(1)), flags);
+            }
+            else {
+                self.pending_moves.set(DeferWindowPos(batch, self.control(id), null_mut(), scale(x), scale(y),
+                    scale(width.max(1)), scale(height.max(1)), flags));
+            }
+        }
+    }
+
+    fn set_column_width_quietly(&self, id: i32, width: i32) {
+        // A visible list repaints synchronously on every column change; the move already invalidated it.
+        self.send(id, WM_SETREDRAW, 0, 0);
+        self.send(id, LVM_SETCOLUMNWIDTH, 0, width as isize);
+        self.send(id, WM_SETREDRAW, 1, 0);
+        unsafe { InvalidateRect(self.control(id), null(), 0) };
     }
 
     fn size_history_list(&self, frame: &Frame, more: bool) {
@@ -783,6 +864,8 @@ impl Window {
     pub fn layout(&self) {
         unsafe {
             self.send(STATUS, WM_SIZE, 0, 0);
+            self.pending_moves.set(BeginDeferWindowPos(64));
+            self.list_target_widths.set([0; FULL_WIDTH_LISTS.len()]);
             let surface = self.surface.borrow();
             let frame = Frame::new(self.handle, &surface);
             let width = frame.width;
@@ -1056,11 +1139,6 @@ impl Window {
                     place(id, x, diff_top + 18, width, diff_bottom - diff_top - 18);
                 }
             }
-            for id in [CHANGES, STAGED, HISTORY_LIST, REVISION_FILES, REFS] {
-                let mut area: RECT = zeroed();
-                GetClientRect(self.control(id), &mut area);
-                self.send(id, LVM_SETCOLUMNWIDTH, 0, area.right.max(1) as isize);
-            }
             place(
                 SIDEBAR_DIVIDER,
                 side - 2,
@@ -1090,6 +1168,30 @@ impl Window {
             place(INSPECTOR_DIVIDER, side, history_bottom - 2, width - side, 3);
             self.visible(STAGING_DIVIDER, local_changes && surface.shows_staging_area());
             place(STAGING_DIVIDER, side, staged_top - 2, files_edge - side, 3);
+            // Changing a column width is slow, and a column wider than its shrinking list shows a
+            // horizontal scroll bar for a frame, so shrink before the move and grow after it.
+            let placed_lists = FULL_WIDTH_LISTS.into_iter().zip(self.list_target_widths.get()).filter(|(_, target)| *target > 0);
+            for (id, target_width) in placed_lists.clone() {
+                let list = self.control(id);
+                let (mut outer, mut inner): (RECT, RECT) = (zeroed(), zeroed());
+                GetWindowRect(list, &mut outer);
+                GetClientRect(list, &mut inner);
+                let target_column = (target_width - (outer.right - outer.left - inner.right)).max(1);
+                if target_column < self.send(id, LVM_GETCOLUMNWIDTH, 0, 0) as i32 {
+                    self.set_column_width_quietly(id, target_column);
+                }
+            }
+            let batch = self.pending_moves.replace(null_mut());
+            if !batch.is_null() {
+                EndDeferWindowPos(batch);
+            }
+            for (id, _) in placed_lists {
+                let mut area: RECT = zeroed();
+                GetClientRect(self.control(id), &mut area);
+                if area.right.max(1) != self.send(id, LVM_GETCOLUMNWIDTH, 0, 0) as i32 {
+                    self.set_column_width_quietly(id, area.right.max(1));
+                }
+            }
             InvalidateRect(self.handle, null(), 0);
         }
     }

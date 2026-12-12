@@ -145,6 +145,10 @@ unsafe extern "system" fn main_proc(
             queue(window, Event::Resize);
             0
         }
+        WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
+            workspace::paint_composited_while_dragging(window, message == WM_ENTERSIZEMOVE);
+            0
+        }
         WM_NCDESTROY => {
             RemovePropW(window, placement::MAXIMIZED_PROPERTY);
             0
@@ -222,7 +226,7 @@ unsafe extern "system" fn main_proc(
             if let Some(surface) = surface(window) {
                 let mut paint: PAINTSTRUCT = zeroed();
                 let dc = BeginPaint(window, &mut paint);
-                workspace::background(window, dc, &surface.borrow());
+                workspace::paint_background_buffered(window, dc, paint.rcPaint, &surface.borrow());
                 EndPaint(window, &paint);
                 return 1;
             }
@@ -650,6 +654,8 @@ pub struct Window {
     patch_target: Cell<Option<(usize, usize)>>,
     diff_menu_control: Cell<i32>,
     conflict_actions: Cell<bool>,
+    pending_moves: Cell<HDWP>,
+    list_target_widths: Cell<[i32; workspace::FULL_WIDTH_LISTS.len()]>,
     conflict_block: Cell<Option<usize>>,
     next_diff_chunk: usize,
     restore_diff_position: Option<TextPosition>,
@@ -727,6 +733,8 @@ impl Window {
                 patch_target: Cell::new(None),
                 diff_menu_control: Cell::new(DIFF),
                 conflict_actions: Cell::new(false),
+                pending_moves: Cell::new(null_mut()),
+                list_target_widths: Cell::new([0; workspace::FULL_WIDTH_LISTS.len()]),
                 conflict_block: Cell::new(None),
                 next_diff_chunk: 0,
                 restore_diff_position: None,
