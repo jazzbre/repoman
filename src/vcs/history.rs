@@ -156,6 +156,31 @@ pub trait RevisionReader {
         file: &RevisionFile,
         tree: bool,
     ) -> Outcome<String>;
+    fn comparison_files(&self, repository: &Repository, keys: &[PathBuf], history: &History, base: &str, target: Option<&str>) -> Outcome<Vec<RevisionFile>>;
+    fn comparison_preview(
+        &self,
+        repository: &Repository,
+        keys: &[PathBuf],
+        history: &History,
+        base: &str,
+        target: Option<&str>,
+        file: &RevisionFile,
+    ) -> Outcome<String>;
+}
+
+fn parse_name_status(output: &[u8]) -> Outcome<Vec<RevisionFile>> {
+    let mut files = Vec::new();
+    let mut entries = utf8(output)?.split_terminator('\0');
+    while let Some(code) = entries.next() {
+        let mut path = entries.next().ok_or("Missing changed path.")?;
+        let mut previous = None;
+        if code.starts_with(['R', 'C']) {
+            previous = Some(path.to_owned());
+            path = entries.next().ok_or("Missing renamed path.")?;
+        }
+        files.push(RevisionFile { path: path.into(), previous, status: code.chars().take(1).collect(), object: String::new() });
+    }
+    Ok(files)
 }
 
 fn utf8(bytes: &[u8]) -> Outcome<&str> {
@@ -483,24 +508,35 @@ impl RevisionReader for super::git::Git {
                     "--",
                 ])
             };
-            let output = command.output()?;
-            let mut entries = utf8(&output)?.split_terminator('\0');
-            while let Some(code) = entries.next() {
-                let mut path = entries.next().ok_or("Missing changed path.")?;
-                let mut previous = None;
-                if code.starts_with(['R', 'C']) {
-                    previous = Some(path.to_owned());
-                    path = entries.next().ok_or("Missing renamed path.")?;
-                }
-                files.push(RevisionFile {
-                    path: path.into(),
-                    previous,
-                    status: code.chars().take(1).collect(),
-                    object: String::new(),
-                });
-            }
+            files = parse_name_status(&command.output()?)?;
         }
         Ok(files)
+    }
+
+    fn comparison_files(&self, repository: &Repository, keys: &[PathBuf], _: &History, base: &str, target: Option<&str>) -> Outcome<Vec<RevisionFile>> {
+        let output = Client::new(ProviderKind::Git, &repository.root, keys)
+            .args(&["diff", "--name-status", "-z", "-M", base])
+            .args(target.as_slice())
+            .args(&["--"])
+            .output()?;
+        parse_name_status(&output)
+    }
+
+    fn comparison_preview(
+        &self,
+        repository: &Repository,
+        keys: &[PathBuf],
+        _: &History,
+        base: &str,
+        target: Option<&str>,
+        file: &RevisionFile,
+    ) -> Outcome<String> {
+        Client::new(ProviderKind::Git, &repository.root, keys)
+            .args(&["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", base])
+            .args(target.as_slice())
+            .args(&["--", &file.path])
+            .args(file.previous.as_deref().as_slice())
+            .preview()
     }
 
     fn revision_preview(
@@ -771,4 +807,75 @@ impl RevisionReader for super::svn::Subversion {
         ])
         .preview()
     }
+
+    fn comparison_files(&self, repository: &Repository, keys: &[PathBuf], history: &History, base: &str, target: Option<&str>) -> Outcome<Vec<RevisionFile>> {
+        let target = target.ok_or("SVN compares two selected revisions only.")?;
+        let output = Client::new(ProviderKind::Svn, &repository.root, keys)
+            .args(&[
+                "diff",
+                "--summarize",
+                "--xml",
+                &format!("--old={}@{base}", history.project_url),
+                &format!("--new={}@{target}", history.project_url),
+            ])
+            .output()?;
+        let document = roxmltree::Document::parse(utf8(&output)?).map_err(|error| error.to_string())?;
+        let prefix = format!("{}/", history.project_url.trim_end_matches('/'));
+        Ok(document
+            .descendants()
+            .filter(|node| node.has_tag_name("path") && node.attribute("kind") != Some("dir"))
+            .map(|node| {
+                let url = node.text().unwrap_or_default();
+                let relative = url.strip_prefix(&prefix).unwrap_or(url);
+                RevisionFile {
+                    path: percent_decoded(relative),
+                    previous: None,
+                    status: node.attribute("item").and_then(|item| item.chars().next()).map_or("M".into(), |letter| letter.to_ascii_uppercase().to_string()),
+                    object: String::new(),
+                }
+            })
+            .collect())
+    }
+
+    fn comparison_preview(
+        &self,
+        repository: &Repository,
+        keys: &[PathBuf],
+        history: &History,
+        base: &str,
+        target: Option<&str>,
+        file: &RevisionFile,
+    ) -> Outcome<String> {
+        let target = target.ok_or("SVN compares two selected revisions only.")?;
+        Client::new(ProviderKind::Svn, &repository.root, keys)
+            .args(&[
+                "diff",
+                "--internal-diff",
+                &format!("--old={}@{base}", history.project_url),
+                &format!("--new={}@{target}", history.project_url),
+                "--",
+                &file.path,
+            ])
+            .preview()
+    }
+}
+
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = bytes.get(index + 1..index + 3).and_then(|pair| std::str::from_utf8(pair).ok()).and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        match (bytes[index], hex) {
+            (b'%', Some(value)) => {
+                decoded.push(value);
+                index += 3;
+            }
+            (byte, _) => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }

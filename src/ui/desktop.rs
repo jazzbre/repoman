@@ -1,4 +1,4 @@
-use super::browser::{Browser, Inspector, Page, Read, ReadResult};
+use super::browser::{Browser, Comparison, Inspector, Page, Read, ReadResult};
 use super::controls::*;
 use super::conflicts::{self, Pick};
 use super::working_files::{CollapsedFolders, WorkingFiles};
@@ -1647,11 +1647,15 @@ impl Desktop {
             }
             (Page::History, HISTORY_LIST) => {
                 let (selected, rows) = self.window.history_selection();
+                if selected != view.browser.revision || rows != view.browser.selected_revisions {
+                    view.browser.compare = None;
+                }
                 view.browser.selected_revisions = rows;
                 if selected != view.browser.revision {
                     view.browser.select_revision(selected);
-                    self.update_browser();
                 }
+                view.browser.refresh_file_source();
+                self.update_browser();
             }
             (Page::History, REVISION_FILES) => {
                 let selected = self.window.file_selection();

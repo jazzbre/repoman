@@ -107,6 +107,18 @@ impl FilePage {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comparison {
+    pub base: String,
+    pub target: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum FileSource {
+    Revision { row: usize, tree: bool },
+    Comparison(Comparison),
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum Read {
     Log {
@@ -115,13 +127,11 @@ pub enum Read {
         limit: usize,
     },
     Files {
-        revision: usize,
-        tree: bool,
+        source: FileSource,
     },
     Preview {
-        revision: usize,
+        source: FileSource,
         file: usize,
-        tree: bool,
     },
 }
 
@@ -130,7 +140,8 @@ impl Read {
         match self {
             Self::Log { filter, .. } if filter.is_searching() => "Searching history",
             Self::Log { .. } => "Loading history",
-            Self::Files { tree: true, .. } => "Loading file tree",
+            Self::Files { source: FileSource::Revision { tree: true, .. } } => "Loading file tree",
+            Self::Files { source: FileSource::Comparison(_) } => "Comparing",
             Self::Files { .. } => "Loading changed paths",
             Self::Preview { .. } => "Reading historical file",
         }
@@ -157,6 +168,8 @@ pub struct Browser {
     pub revision: Option<usize>,
     pub selected_revisions: Vec<usize>,
     pub files: Option<Arc<FilePage>>,
+    files_source: Option<FileSource>,
+    pub compare: Option<Comparison>,
     pub file: Option<usize>,
     pub preview: Option<Arc<FormattedDiff>>,
     pub scope: HistoryScope,
@@ -182,6 +195,8 @@ impl Default for Browser {
             revision: None,
             selected_revisions: Vec::new(),
             files: None,
+            files_source: None,
+            compare: None,
             file: None,
             preview: None,
             scope: HistoryScope::All,
@@ -205,6 +220,7 @@ impl Browser {
         self.page = Page::History;
         if self.scope != scope || self.log_error.is_some() {
             self.scope = scope;
+            self.compare = None;
             self.limit = HISTORY_PAGE;
             self.request_log(HistoryRefresh::Revisions);
         }
@@ -239,6 +255,7 @@ impl Browser {
     pub fn select_revision(&mut self, revision: Option<usize>) {
         self.revision = revision;
         self.files = None;
+        self.files_source = None;
         self.expanded.clear();
         self.select_file(None);
     }
@@ -250,11 +267,34 @@ impl Browser {
     }
 
     pub fn select_tab(&mut self, tab: Inspector) {
-        if (self.tab == Inspector::Tree) != (tab == Inspector::Tree) {
-            self.select_revision(self.revision);
-        }
         self.error = None;
         self.tab = tab;
+        self.refresh_file_source();
+    }
+
+    pub fn comparison(&self) -> Option<Comparison> {
+        if let Some(compare) = &self.compare {
+            return Some(compare.clone());
+        }
+        let log = self.log.as_ref()?;
+        let [first, second] = self.selected_revisions[..] else {
+            return None;
+        };
+        let (newer, older) = (first.min(second), first.max(second));
+        Some(Comparison { base: log.revisions.get(older)?.id.clone(), target: Some(log.revisions.get(newer)?.id.clone()) })
+    }
+
+    fn wanted_file_source(&self) -> Option<FileSource> {
+        match self.comparison().filter(|_| self.tab == Inspector::Changes) {
+            Some(comparison) => Some(FileSource::Comparison(comparison)),
+            None => Some(FileSource::Revision { row: self.revision?, tree: self.tab == Inspector::Tree }),
+        }
+    }
+
+    pub fn refresh_file_source(&mut self) {
+        if self.files_source.is_some() && self.files_source != self.wanted_file_source() {
+            self.select_revision(self.revision);
+        }
     }
 
     pub fn wanted_log(&self, kind: ProviderKind, options: HistoryOptions) -> Option<Read> {
@@ -270,21 +310,16 @@ impl Browser {
         if self.error.is_some() || self.page != Page::History {
             return None;
         }
-        let revision = self.revision?;
-        let tree = self.tab == Inspector::Tree;
-        if self.files.is_none() {
-            return Some(Read::Files { revision, tree });
+        let source = self.wanted_file_source()?;
+        if self.files.is_none() || self.files_source.as_ref() != Some(&source) {
+            return Some(Read::Files { source });
         }
         let file = self.file?;
         if self.tab != Inspector::Commit
             && self.preview.is_none()
             && !self.files.as_ref()?.nodes.get(file)?.directory
         {
-            return Some(Read::Preview {
-                revision,
-                file,
-                tree,
-            });
+            return Some(Read::Preview { source, file });
         }
         None
     }
@@ -324,6 +359,9 @@ impl Browser {
             Ok(ReadResult::Files(files)) => {
                 self.select_file((!files.nodes.is_empty()).then_some(0));
                 self.files = Some(files);
+                if let Read::Files { source } = read {
+                    self.files_source = Some(source.clone());
+                }
             }
             Ok(ReadResult::Preview(preview)) => self.preview = Some(preview),
             Err(error) if matches!(read, Read::Log { .. }) => self.log_error = Some(error),
@@ -370,32 +408,26 @@ impl Browser {
                             ReadResult::Log(Arc::new(result), Vec::new())
                         }
                     }),
-                Read::Files { revision, tree } => {
+                Read::Files { source } => {
                     let log = log.ok_or("History is unavailable.")?;
-                    let files = provider.revision_files(
-                        &repository,
-                        &keys,
-                        &log,
-                        &log.revisions[revision],
-                        tree,
-                    )?;
+                    let (files, tree) = match source {
+                        FileSource::Revision { row, tree } => (provider.revision_files(&repository, &keys, &log, &log.revisions[row], tree)?, tree),
+                        FileSource::Comparison(comparison) => {
+                            (provider.comparison_files(&repository, &keys, &log, &comparison.base, comparison.target.as_deref())?, false)
+                        }
+                    };
                     Ok(ReadResult::Files(Arc::new(FilePage::build(files, tree))))
                 }
-                Read::Preview {
-                    revision,
-                    file,
-                    tree,
-                } => {
+                Read::Preview { source, file } => {
                     let log = log.ok_or("History is unavailable.")?;
                     let files = files.ok_or("File listing is unavailable.")?;
-                    let text = provider.revision_preview(
-                        &repository,
-                        &keys,
-                        &log,
-                        &log.revisions[revision],
-                        &files.nodes[file].file,
-                        tree,
-                    )?;
+                    let file = &files.nodes[file].file;
+                    let (text, tree) = match source {
+                        FileSource::Revision { row, tree } => (provider.revision_preview(&repository, &keys, &log, &log.revisions[row], file, tree)?, tree),
+                        FileSource::Comparison(comparison) => {
+                            (provider.comparison_preview(&repository, &keys, &log, &comparison.base, comparison.target.as_deref(), file)?, false)
+                        }
+                    };
                     Ok(ReadResult::Preview(Arc::new(FormattedDiff::historical(
                         &text, tree,
                     ))))

@@ -1151,6 +1151,11 @@ impl Window {
             }
             None => scope_name.to_owned(),
         };
+        let changes_tab = if browser.comparison().is_some() { "Comparison" } else { "Changes" };
+        if self.text(TAB_CHANGES) != changes_tab {
+            self.set_text(TAB_CHANGES, changes_tab);
+            unsafe { InvalidateRect(self.control(TAB_CHANGES), null(), 0); }
+        }
         if self.text(HISTORY_TITLE) != history_title {
             self.set_text(HISTORY_TITLE, &history_title);
         }
@@ -1329,6 +1334,11 @@ impl Window {
                     )
                 }),
             );
+            if let Some(comparison) = browser.comparison().filter(|_| browser.tab == Inspector::Changes) {
+                let short = |id: &str| id.strip_prefix("refs/heads/").or_else(|| id.strip_prefix("refs/remotes/")).unwrap_or(id).chars().take(if id.starts_with("refs/") { usize::MAX } else { 8 }).collect::<String>();
+                let target = comparison.target.as_deref().map_or_else(|| "local changes".to_owned(), short);
+                self.set_text(REVISION_TITLE, &format!("Comparing {} with {target}", short(&comparison.base)));
+            }
             if browser.tab != Inspector::Commit {
                 let node = browser
                     .files

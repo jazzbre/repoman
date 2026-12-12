@@ -154,7 +154,7 @@ pub enum ContextCommand {
     StashChanges, StashFiles, StashApply, StashPop, StashDrop, StashRename,
     BranchHere, CopyInfo, TagHere, TagCheckout, TagPush, TagDelete,
     RemoteAdd, RemoteFetch, RemotePrune, RemoteEditUrl, RemoteRename, RemoteRemove,
-    IgnoreExtension, IgnoreFolder, StopTracking, PastePatch,
+    IgnoreExtension, IgnoreFolder, StopTracking, PastePatch, CompareLocal, CompareCurrent,
 }
 
 impl ContextCommand {
@@ -162,7 +162,7 @@ impl ContextCommand {
         use ContextCommand::*;
         match self {
             Open | Reveal | Switch | Track | OpenSubmodule | CheckoutRevision | StashApply | StashPop | TagCheckout => 0,
-            History | Pull | Push | FastForward | UpdateSubmodule | SyncSubmodule | TagPush | RemoteFetch | RemotePrune => 1,
+            History | Pull | Push | FastForward | UpdateSubmodule | SyncSubmodule | TagPush | RemoteFetch | RemotePrune | CompareLocal | CompareCurrent => 1,
             Prepare | Unstage | Restore | Create | Merge | PrimaryLines | AddSubmodule | BranchFromRevision | StashChanges | StashFiles | BranchHere | TagHere | RemoteAdd => 2,
             CherryPick | RevertRevision => 10,
             Ignore | IgnoreExtension | IgnoreFolder | StopTracking | Rename | Delete | DiscardLines | ResetToHere | StashRename | StashDrop | TagDelete | RemoteEditUrl | RemoteRename | RemoteRemove => 3,
@@ -186,7 +186,7 @@ impl ContextCommand {
             StashChanges, StashFiles, StashApply, StashPop, StashDrop, StashRename,
             BranchHere, CopyInfo, TagHere, TagCheckout, TagPush, TagDelete,
             RemoteAdd, RemoteFetch, RemotePrune, RemoteEditUrl, RemoteRename, RemoteRemove,
-            IgnoreExtension, IgnoreFolder, StopTracking, PastePatch]
+            IgnoreExtension, IgnoreFolder, StopTracking, PastePatch, CompareLocal, CompareCurrent]
             .into_iter().find(|command| *command as i32 == id)
     }
 }

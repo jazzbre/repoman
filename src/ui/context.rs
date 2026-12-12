@@ -226,6 +226,9 @@ impl ContextSelection {
                         add(command, label);
                     }
                 }
+                if let Some(current_name) = destination.filter(|_| !checked_out && self.repository.kind == ProviderKind::Git) {
+                    add(CompareCurrent, format!("Compare with {current_name}"));
+                }
                 add(CopyBranch, "Copy Branch Name\tCtrl+C".into());
                 if diverged {
                     if let Some(entry) = entries.iter_mut().find(|(command, ..)| *command == FastForward) {
@@ -242,6 +245,7 @@ impl ContextSelection {
                         add(BranchHere, "New Branch Here…".into());
                         add(TagHere, "New Tag Here…".into());
                         add(ResetToHere, format!("Reset '{}' to Here…", branch.as_deref().unwrap_or("HEAD")));
+                        add(CompareLocal, "Compare with Local Changes".into());
                     }
                     add(CherryPick, if single { "Cherry-pick Commit…".into() } else { format!("Cherry-pick {count} Commits…") });
                     add(RevertRevision, if single { "Revert Commit…".into() } else { format!("Revert {count} Commits…") });
@@ -677,6 +681,22 @@ impl Desktop {
         }
         if command == ApplyPatch {
             self.prompt(DialogTarget::ChoosePatch(selection.repository), Prompt::OpenPatch);
+            return;
+        }
+        if matches!(command, CompareLocal | CompareCurrent) {
+            let browser = &mut self.views.get_mut(&selection.repository.root).unwrap().browser;
+            match &selection.target {
+                Target::Revisions { ids, .. } => browser.compare = Some(Comparison { base: ids[0].clone(), target: None }),
+                Target::Branch { branch, current: Some(current) } => {
+                    let current_name = current.strip_prefix("refs/heads/").unwrap_or(current);
+                    browser.show_history(HistoryScope::Reference(format!("{current_name}...{}", branch.name)));
+                    browser.compare = Some(Comparison { base: current.clone(), target: Some(branch.target.clone()) });
+                }
+                _ => return,
+            }
+            browser.select_tab(Inspector::Changes);
+            browser.refresh_file_source();
+            self.update_browser();
             return;
         }
         if command == PastePatch {
