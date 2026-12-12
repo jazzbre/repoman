@@ -6,6 +6,7 @@ use super::platform::{self, FormattedDiff, Window};
 use crate::settings::{Appearance, ColorScheme, FileListOptions, FileSort, FontChoice, LoadedSettings, PullOptions, SearchBox, SessionLayout, Settings, SettingsStore, Workspace, RECENT_SEARCH_LIMIT};
 use crate::vcs::branches::PullRequest;
 use crate::vcs::history::{HistoryScope, HISTORY_PAGE};
+use crate::vcs::bisect::BisectMark;
 use crate::vcs::branches::BranchAction;
 use crate::vcs::remotes::RemoteAction;
 use crate::vcs::stashes::StashAction;
@@ -218,6 +219,8 @@ impl Refresh {
     }
 }
 
+const BISECT_BUTTONS: [(i32, BisectMark); 4] = [(BISECT_GOOD, BisectMark::Good), (BISECT_BAD, BisectMark::Bad), (BISECT_SKIP, BisectMark::Skip), (BISECT_RESET, BisectMark::Reset)];
+
 #[derive(Clone, Copy)]
 enum Operation {
     Ready,
@@ -421,6 +424,7 @@ impl RepositoryView {
                     SequenceStep::Skip => state.kind != SequenceKind::Merge,
                     SequenceStep::Abort => true,
                 }),
+            (_, Action::Bisect(_)) => self.browser.log.as_ref().is_some_and(|log| log.bisect.is_some()),
             (_, Action::Stash(_)) => {
                 features.toolbar_actions.contains(&action)
                     && self.snapshot.as_ref().is_some_and(|files| {
@@ -1048,7 +1052,7 @@ impl Desktop {
             (CONTINUE_SEQUENCE, Action::Sequence(SequenceStep::Continue)),
             (SKIP_SEQUENCE, Action::Sequence(SequenceStep::Skip)),
             (ABORT_SEQUENCE, Action::Sequence(SequenceStep::Abort)),
-        ].into_iter().chain(TOOLBAR_BUTTONS) {
+        ].into_iter().chain(TOOLBAR_BUTTONS).chain(BISECT_BUTTONS.map(|(id, mark)| (id, Action::Bisect(mark)))) {
             self.window.enable(
                 id,
                 view.allowed(action, repository.kind.provider().features())
@@ -2089,7 +2093,7 @@ impl Desktop {
                 self.save_settings(settings, true);
                 self.controls();
             }
-            PREPARE | UNSTAGE | COMMIT | COMMIT_AND_PUSH | FETCH | UPDATE | CONTINUE_SEQUENCE => self.apply(id),
+            PREPARE | UNSTAGE | COMMIT | COMMIT_AND_PUSH | FETCH | UPDATE | CONTINUE_SEQUENCE | BISECT_GOOD | BISECT_BAD | BISECT_SKIP | BISECT_RESET => self.apply(id),
             SKIP_SEQUENCE | ABORT_SEQUENCE => {
                 if let Some(repository) = self.active() {
                     let question = if id == SKIP_SEQUENCE {
@@ -2391,7 +2395,10 @@ impl Desktop {
             CONTINUE_SEQUENCE => Action::Sequence(SequenceStep::Continue),
             SKIP_SEQUENCE => Action::Sequence(SequenceStep::Skip),
             ABORT_SEQUENCE => Action::Sequence(SequenceStep::Abort),
-            _ => return,
+            _ => match BISECT_BUTTONS.iter().find(|(button, _)| *button == id) {
+                Some((_, mark)) => Action::Bisect(*mark),
+                None => return,
+            },
         };
         let committing = matches!(action, Action::Commit | Action::Amend);
         let push_after = committing
@@ -2415,7 +2422,7 @@ impl Desktop {
             return;
         }
         let snapshot = view.snapshot.clone().unwrap();
-        let selection = if matches!(action, Action::Fetch | Action::Update | Action::Sequence(_))
+        let selection = if matches!(action, Action::Fetch | Action::Update | Action::Sequence(_) | Action::Bisect(_))
             || (committing && features.commit_source == CommitSource::Index)
         {
             Arc::default()
@@ -2991,7 +2998,7 @@ impl Desktop {
                 {
                     view.browser.scope = HistoryScope::All;
                 }
-                if matches!(action, Action::Tag(_) | Action::Remote(_) | Action::Worktree(_) | Action::Commit | Action::Amend | Action::Fetch | Action::Update | Action::Branch(_) | Action::Submodule(_) | Action::Sequence(_) | Action::Revision(_) | Action::Stash(_)) {
+                if matches!(action, Action::Tag(_) | Action::Remote(_) | Action::Worktree(_) | Action::Bisect(_) | Action::Commit | Action::Amend | Action::Fetch | Action::Update | Action::Branch(_) | Action::Submodule(_) | Action::Sequence(_) | Action::Revision(_) | Action::Stash(_)) {
                     view.browser.reload_history();
                 }
                 let refresh_browser = active.as_ref() == Some(&repository.root);

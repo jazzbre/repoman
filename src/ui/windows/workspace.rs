@@ -145,6 +145,9 @@ pub(super) unsafe fn background(window: HWND, dc: HDC, data: &Surface) {
     else {
         fill_region(frame.side, frame.view_top, frame.width, frame.view_top + HISTORY_HEADER_HEIGHT, colors.panel);
         fill_region(frame.side, frame.view_top + HISTORY_HEADER_HEIGHT - 1, frame.width, frame.view_top + HISTORY_HEADER_HEIGHT, colors.edge);
+        if data.bisect().is_some() {
+            fill_region(frame.side, frame.view_top + HISTORY_HEADER_HEIGHT, frame.width, frame.view_top + data.history_header_height(), colors.inactive_selection);
+        }
         fill_region(
             frame.side,
             frame.history_bottom,
@@ -183,7 +186,7 @@ pub(super) unsafe fn control_color(message: u32, parameter: usize, data: isize) 
         WORKSPACE_LABEL | REPOSITORIES => colors.chrome,
         REVISION_TITLE | FILES_HEADER => colors.inspect,
         MESSAGE | DESCRIPTION | REF_FILTER | FILE_FILTER | HISTORY_SEARCH => colors.field,
-        SEQUENCE_LABEL => colors.inactive_selection,
+        SEQUENCE_LABEL | BISECT_LABEL => colors.inactive_selection,
         OLD_LABEL | NEW_LABEL | DIFF_HEADER => colors.canvas,
         _ => colors.panel,
     };
@@ -773,7 +776,7 @@ impl Window {
 
     fn size_history_list(&self, frame: &Frame, more: bool) {
         let reserved = if more { 24 } else { 0 };
-        let top = frame.view_top + HISTORY_HEADER_HEIGHT;
+        let top = frame.view_top + self.surface.borrow().history_header_height();
         self.place_control(HISTORY_LIST, frame.side, top, frame.width - frame.side, frame.history_bottom - top - reserved);
     }
 
@@ -848,6 +851,14 @@ impl Window {
                 self.visible(id, sequence.is_some());
             }
             self.visible(SKIP_SEQUENCE, sequence == Some(true));
+            let bisect = surface.bisect().filter(|_| !local_changes);
+            let testing = bisect.is_some_and(|bisect| !bisect.found());
+            for id in [BISECT_LABEL, BISECT_RESET] {
+                self.visible(id, bisect.is_some());
+            }
+            for id in [BISECT_GOOD, BISECT_BAD, BISECT_SKIP] {
+                self.visible(id, testing);
+            }
             for id in [STAGED_LABEL, STAGED, UNSTAGE] {
                 self.visible(id, local_changes && surface.shows_staging_area());
             }
@@ -959,6 +970,13 @@ impl Window {
                 place(HISTORY_TITLE, side + 9, content_top + 8, 240, 20);
                 place(HISTORY_SEARCH, side + 256, content_top + 5, search_right - side - 256, 23);
                 place(HISTORY_MENU, width - 36, content_top + 6, 27, 21);
+                let banner_top = content_top + HISTORY_HEADER_HEIGHT;
+                let mut button_right = width - 8;
+                for (id, width) in [(BISECT_RESET, 62), (BISECT_SKIP, 52), (BISECT_BAD, 52), (BISECT_GOOD, 56)] {
+                    place(id, button_right - width, banner_top + 5, width, 22);
+                    button_right -= width + 4;
+                }
+                place(BISECT_LABEL, side + 9, banner_top + 8, button_right - side - 13, 18);
                 self.size_history_list(&frame, more);
                 place(LOAD_MORE, width - 143, history_bottom - 23, 137, 21);
                 place(TAB_COMMIT, side, history_bottom + 1, 83, 31);
@@ -1085,7 +1103,8 @@ impl Window {
         let (layout_changed, pagination_changed, log_changed, files_changed, revision_changed, file_selection_changed) = {
             let d = self.surface.borrow();
             (
-                d.page != browser.page || d.tab != browser.tab || d.provider != provider || d.reflog != (browser.scope == HistoryScope::Reflog),
+                d.page != browser.page || d.tab != browser.tab || d.provider != provider || d.reflog != (browser.scope == HistoryScope::Reflog)
+                    || d.bisect().map(|bisect| bisect.found()) != browser.log.as_ref().and_then(|log| log.bisect.as_ref()).map(|bisect| bisect.found()),
                 d.log.as_ref().is_some_and(|log| log.more) != more,
                 !same(&d.log, &browser.log),
                 !same(&d.files, &browser.files) || d.expanded != browser.expanded,
@@ -1158,6 +1177,10 @@ impl Window {
         }
         if self.text(HISTORY_TITLE) != history_title {
             self.set_text(HISTORY_TITLE, &history_title);
+        }
+        let bisect_text = browser.log.as_ref().and_then(|log| log.bisect.as_ref()).map(|bisect| bisect.description()).unwrap_or_default();
+        if self.text(BISECT_LABEL) != bisect_text {
+            self.set_text(BISECT_LABEL, &bisect_text);
         }
         if layout_changed {
             let (inspector, history, older) = match provider {

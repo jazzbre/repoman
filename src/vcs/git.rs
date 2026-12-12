@@ -237,6 +237,7 @@ impl Provider for Git {
                 }
                 .into())
             }
+            Action::Bisect(mark) => super::bisect::apply(repository, keys, mark, None),
             _ => Err("Unsupported Git operation.".into()),
         }
     }
@@ -325,7 +326,7 @@ impl Provider for Git {
     }
 }
 
-fn git_directory(root: &Path) -> PathBuf {
+pub fn git_directory(root: &Path) -> PathBuf {
     let dot_git = root.join(".git");
     if let Some(linked) = fs::read_to_string(&dot_git)
         .ok()

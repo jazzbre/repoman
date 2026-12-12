@@ -101,6 +101,7 @@ pub struct History {
     pub submodules: Arc<[super::submodules::Submodule]>,
     pub remotes: Arc<[super::remotes::Remote]>,
     pub worktrees: Arc<[super::worktrees::Worktree]>,
+    pub bisect: Option<super::bisect::Bisect>,
     pub more: bool,
     pub project_url: String,
     pub root_url: String,
@@ -465,6 +466,7 @@ impl RevisionReader for super::git::Git {
             submodules,
             remotes,
             worktrees,
+            bisect: super::bisect::state(repository, keys)?,
             more,
             ..History::default()
         })
@@ -704,6 +706,7 @@ impl RevisionReader for super::svn::Subversion {
             submodules: Arc::default(),
             remotes: Arc::default(),
             worktrees: Arc::default(),
+            bisect: None,
             current_branch_index: None,
         })
     }

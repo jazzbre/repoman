@@ -1,4 +1,5 @@
 use super::*;
+use crate::vcs::bisect::BisectMark;
 use crate::ui::browser::{FilePage, Inspector, Page};
 use crate::ui::diff::LineKind;
 use crate::vcs::history::History;
@@ -94,6 +95,14 @@ impl Surface {
             chrome: CreateSolidBrush(palette().chrome),
         }
     }
+    pub fn bisect(&self) -> Option<&crate::vcs::bisect::Bisect> {
+        self.log.as_ref()?.bisect.as_ref()
+    }
+
+    pub fn history_header_height(&self) -> i32 {
+        if self.bisect().is_some() { 66 } else { 34 }
+    }
+
     pub fn shows_staging_area(&self) -> bool {
         self.provider.is_none_or(|provider| provider == ProviderKind::Git)
     }
@@ -486,13 +495,13 @@ pub(super) unsafe fn draw_row(window: HWND, control: i32, draw: &NMLVCUSTOMDRAW,
                         center_y,
                     );
                 }
-                dot(
-                    dc,
-                    graph_colors[graph.color % 6],
-                    lane_x(graph.lane),
-                    center_y,
-                    scale(3),
-                );
+                let (dot_color, dot_radius) = match data.bisect().and_then(|bisect| bisect.mark_of(&revision.id)) {
+                    Some(BisectMark::Good) => (colors.added_ink, scale(5)),
+                    Some(BisectMark::Bad) => (colors.removed_ink, scale(5)),
+                    Some(BisectMark::Skip | BisectMark::Reset) => (colors.disabled, scale(5)),
+                    None => (graph_colors[graph.color % 6], scale(3)),
+                };
+                dot(dc, dot_color, lane_x(graph.lane), center_y, dot_radius);
                 x = lane_x(max_lane) + scale(12);
                 let width = client.right;
                 let date_x = width - scale(112);

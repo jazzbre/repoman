@@ -105,6 +105,11 @@ pub const AMEND: i32 = 166;
 pub const PUSH_AFTER_COMMIT: i32 = 167;
 pub const COMMIT_AND_PUSH: i32 = 168;
 pub const REFLOG_PAGE: i32 = 169;
+pub const BISECT_LABEL: i32 = 170;
+pub const BISECT_GOOD: i32 = 171;
+pub const BISECT_BAD: i32 = 172;
+pub const BISECT_SKIP: i32 = 173;
+pub const BISECT_RESET: i32 = 174;
 pub const REFERENCE_REGEX: i32 = 400;
 pub const RECENT_REFERENCES: i32 = 401;
 pub const RECENT_FILES: i32 = 402;
@@ -155,7 +160,7 @@ pub enum ContextCommand {
     BranchHere, CopyInfo, TagHere, TagCheckout, TagPush, TagDelete,
     RemoteAdd, RemoteFetch, RemotePrune, RemoteEditUrl, RemoteRename, RemoteRemove,
     IgnoreExtension, IgnoreFolder, StopTracking, PastePatch, CompareLocal, CompareCurrent, Blame, BlameCommit,
-    WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune,
+    WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune, BisectGood, BisectBad,
 }
 
 impl ContextCommand {
@@ -173,6 +178,7 @@ impl ContextCommand {
             MarkResolved | KeepFile | DeleteFile => 7,
             TakeOurs | TakeTheirs | TakeBoth | TakeBothTheirsFirst => 8,
             SavePatch | CopyPatch | ApplyPatch | PastePatch => 9,
+            BisectGood | BisectBad => 11,
         }
     }
 
@@ -188,7 +194,7 @@ impl ContextCommand {
             BranchHere, CopyInfo, TagHere, TagCheckout, TagPush, TagDelete,
             RemoteAdd, RemoteFetch, RemotePrune, RemoteEditUrl, RemoteRename, RemoteRemove,
             IgnoreExtension, IgnoreFolder, StopTracking, PastePatch, CompareLocal, CompareCurrent, Blame, BlameCommit,
-            WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune]
+            WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune, BisectGood, BisectBad]
             .into_iter().find(|command| *command as i32 == id)
     }
 }

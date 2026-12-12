@@ -8,6 +8,7 @@ pub mod tags;
 pub mod remotes;
 pub mod blame;
 pub mod worktrees;
+pub mod bisect;
 pub mod submodules;
 mod process;
 pub use process::activity_report;
@@ -286,6 +287,7 @@ pub enum Action {
     Tag(tags::TagAction),
     Remote(remotes::RemoteAction),
     Worktree(worktrees::WorktreeAction),
+    Bisect(bisect::BisectMark),
     ApplyPatch,
     CleanUp,
 }
@@ -316,6 +318,7 @@ impl Action {
             Self::Tag(action) => action.progress(),
             Self::Remote(action) => action.progress(),
             Self::Worktree(action) => action.progress(),
+            Self::Bisect(mark) => mark.progress(),
             Self::CleanUp => "Cleaning up",
             Self::ApplyPatch => "Applying patch",
         }

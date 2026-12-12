@@ -7,6 +7,7 @@ use crate::vcs::tags::{self, TagAction, TagRequest};
 use crate::vcs::remotes::{self, Remote, RemoteAction, RemoteRequest};
 use crate::vcs::blame::{self, BlameRequest};
 use crate::vcs::worktrees::{self, WorktreeAction, WorktreeRequest};
+use crate::vcs::bisect::{self, BisectMark};
 use crate::vcs::submodules::{self, Addition, InsideChanges, Submodule, SubmoduleAction, SubmoduleState};
 use crate::vcs::{can_save_as_patch, Change, IgnoreRule, PatchSource, Resolution};
 
@@ -164,6 +165,8 @@ impl ContextSelection {
             WorktreeAdd => return Some(Action::Worktree(WorktreeAction::Add)),
             WorktreeRemove => return Some(Action::Worktree(WorktreeAction::Remove)),
             WorktreePrune => return Some(Action::Worktree(WorktreeAction::Prune)),
+            BisectGood => return Some(Action::Bisect(BisectMark::Good)),
+            BisectBad => return Some(Action::Bisect(BisectMark::Bad)),
             _ => {}
         }
         let Target::Files { areas, .. } = &self.target else {
@@ -255,6 +258,8 @@ impl ContextSelection {
                         add(TagHere, "New Tag Here…".into());
                         add(ResetToHere, format!("Reset '{}' to Here…", branch.as_deref().unwrap_or("HEAD")));
                         add(CompareLocal, "Compare with Local Changes".into());
+                        add(BisectGood, "Bisect: Mark Good".into());
+                        add(BisectBad, "Bisect: Mark Bad".into());
                     }
                     add(CherryPick, if single { "Cherry-pick Commit…".into() } else { format!("Cherry-pick {count} Commits…") });
                     add(RevertRevision, if single { "Revert Commit…".into() } else { format!("Revert {count} Commits…") });
@@ -1146,9 +1151,10 @@ impl Desktop {
                         let paths: Vec<String> = submodule.into_iter().map(|submodule| submodule.path).collect();
                         submodules::apply(&repository, &keys, submodule_action, &paths, addition.as_ref())
                     }
-                    Target::Revisions { ids, .. } => match &revision {
-                        Some(request) => revisions::apply(&repository, &keys, &ids, request),
-                        None => Err("Unsupported repository operation.".into()),
+                    Target::Revisions { ids, .. } => match (&revision, action) {
+                        (Some(request), _) => revisions::apply(&repository, &keys, &ids, request),
+                        (None, Action::Bisect(mark)) => bisect::apply(&repository, &keys, mark, ids.first().map(String::as_str)),
+                        (None, _) => Err("Unsupported repository operation.".into()),
                     },
                     Target::Tag(_) => Err("There is no remote to push the tag to. Add a remote first.".into()),
                     Target::FileList | Target::Stash(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::RevisionFile(_) | Target::NewWorktree | Target::Worktree(_) => Err("Unsupported repository operation.".into()),
