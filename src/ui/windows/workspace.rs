@@ -31,6 +31,7 @@ struct Frame {
     history_bottom: i32,
     staged_top: i32,
     toolbar_end: i32,
+    references_top: i32,
 }
 impl Frame {
     fn title_edges(&self) -> (i32, i32) {
@@ -67,6 +68,7 @@ impl Frame {
             history_bottom: view_top + (height - view_top) * data.panes.history_percent / 100,
             staged_top: view_top + (height - view_top) * data.panes.unstaged_percent / 100,
             toolbar_end: TOOLBAR_BUTTON_START + TOOLBAR_BUTTON_WIDTH * data.toolbar_actions().len() as i32,
+            references_top: view_top + if data.provider == Some(ProviderKind::Git) { 118 } else { 92 },
         }
     }
 }
@@ -95,13 +97,7 @@ pub(super) unsafe fn background(window: HWND, dc: HDC, data: &Surface) {
     fill_region(title_left, 2, title_right, 44, colors.panel);
     fill_region(0, 46, frame.width, 47, colors.edge);
     fill_region(0, 73, frame.width, 74, colors.edge);
-    fill_region(
-        0,
-        frame.view_top + 91,
-        frame.side - 1,
-        frame.view_top + 92,
-        colors.edge,
-    );
+    fill_region(0, frame.references_top - 1, frame.side - 1, frame.references_top, colors.edge);
     if data.page == Page::Local {
         fill_region(
             frame.side,
@@ -820,14 +816,17 @@ impl Window {
             place(SIDEBAR_TITLE, 14, content_top + 7, side - 26, 21);
             place(LOCAL_PAGE, 5, content_top + 34, side - 10, 25);
             place(HISTORY_PAGE_BUTTON, 5, content_top + 60, side - 10, 25);
-            place(BRANCH_LABEL, 13, content_top + 102, side - 25, 17);
-            place(REF_FILTER, 8, content_top + 124, side - 16, 23);
+            self.visible(REFLOG_PAGE, surface.provider == Some(ProviderKind::Git));
+            place(REFLOG_PAGE, 5, content_top + 86, side - 10, 25);
+            let references_top = frame.references_top;
+            place(BRANCH_LABEL, 13, references_top + 10, side - 25, 17);
+            place(REF_FILTER, 8, references_top + 32, side - 16, 23);
             place(
                 REFS,
                 5,
-                content_top + 155,
+                references_top + 63,
                 side - 10,
-                height - content_top - 158,
+                height - references_top - 66,
             );
             for id in [
                 FILE_FILTER,
@@ -1086,7 +1085,7 @@ impl Window {
         let (layout_changed, pagination_changed, log_changed, files_changed, revision_changed, file_selection_changed) = {
             let d = self.surface.borrow();
             (
-                d.page != browser.page || d.tab != browser.tab || d.provider != provider,
+                d.page != browser.page || d.tab != browser.tab || d.provider != provider || d.reflog != (browser.scope == HistoryScope::Reflog),
                 d.log.as_ref().is_some_and(|log| log.more) != more,
                 !same(&d.log, &browser.log),
                 !same(&d.files, &browser.files) || d.expanded != browser.expanded,
@@ -1109,6 +1108,7 @@ impl Window {
         {
             let mut data = self.surface.borrow_mut();
             data.page = browser.page;
+            data.reflog = browser.scope == HistoryScope::Reflog;
             data.tab = browser.tab;
             data.provider = provider;
             data.log = browser.log.clone();
@@ -1137,6 +1137,7 @@ impl Window {
                 .find_map(|prefix| reference.strip_prefix(prefix))
                 .unwrap_or(reference),
             HistoryScope::File(path) => crate::ui::working_files::filename(path),
+            HistoryScope::Reflog => "Reflog",
         };
         let history_title = match &browser.log {
             Some(log) => {
@@ -1198,7 +1199,7 @@ impl Window {
         }
         let selected_reference = match &browser.scope {
             HistoryScope::Reference(reference) | HistoryScope::File(reference) => Some(reference.as_str()),
-            HistoryScope::All => None,
+            HistoryScope::All | HistoryScope::Reflog => None,
         };
         self.update_references(browser.log.as_ref(), git, selected_reference, &browser.reference_toggles, reference_regex);
         if layout_changed {
@@ -1214,7 +1215,7 @@ impl Window {
                 } as isize,
             );
             self.layout();
-            for id in [LOCAL_PAGE, HISTORY_PAGE_BUTTON, TAB_COMMIT, TAB_CHANGES, TAB_TREE] {
+            for id in [LOCAL_PAGE, HISTORY_PAGE_BUTTON, REFLOG_PAGE, TAB_COMMIT, TAB_CHANGES, TAB_TREE] {
                 unsafe { InvalidateRect(self.control(id), null(), 0); }
             }
         }

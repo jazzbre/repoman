@@ -944,6 +944,7 @@ impl Desktop {
             STAGED,
             LOCAL_PAGE,
             HISTORY_PAGE_BUTTON,
+            REFLOG_PAGE,
             REF_FILTER,
             FILE_FILTER,
             HISTORY_SEARCH,
@@ -1671,6 +1672,7 @@ impl Desktop {
         let browser = &mut view.browser;
         match id {
             LOCAL_PAGE => browser.page = Page::Local,
+            REFLOG_PAGE => browser.show_history(HistoryScope::Reflog),
             HISTORY_PAGE_BUTTON | REFS => {
                 let reference = if id == REFS {
                     if let Some(submodule) = self.window.submodule_selection() {
@@ -1980,7 +1982,7 @@ impl Desktop {
                 };
                 self.edit_keys(scope, None);
             }
-            LOCAL_PAGE | HISTORY_PAGE_BUTTON | REFS | REF_FILTER | TAB_COMMIT | TAB_CHANGES
+            LOCAL_PAGE | HISTORY_PAGE_BUTTON | REFLOG_PAGE | REFS | REF_FILTER | TAB_COMMIT | TAB_CHANGES
             | TAB_TREE | FILE_OPEN | LOAD_MORE | DIFF_MODE => self.navigate_browser(id),
             RETRY_SETTINGS => match self.library_state {
                 LibraryState::LoadFailed(_) => self.load(),

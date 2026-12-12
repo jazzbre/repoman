@@ -31,6 +31,7 @@ pub(super) struct Surface {
     pub sequence_can_skip: Option<bool>,
     pub message: String,
     pub page: Page,
+    pub reflog: bool,
     pub tab: Inspector,
     pub provider: Option<ProviderKind>,
     pub panes: PaneDividers,
@@ -74,6 +75,7 @@ impl Surface {
             sequence_can_skip: None,
             message: String::new(),
             page: Page::Local,
+            reflog: false,
             tab: Inspector::Commit,
             provider: None,
             panes: PaneDividers::default(),
@@ -695,7 +697,8 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
         AMEND => data.amend,
         PUSH_AFTER_COMMIT => data.push_after_commit,
         LOCAL_PAGE => data.page == Page::Local,
-        HISTORY_PAGE_BUTTON => data.page == Page::History,
+        HISTORY_PAGE_BUTTON => data.page == Page::History && !data.reflog,
+        REFLOG_PAGE => data.page == Page::History && data.reflog,
         TAB_COMMIT => data.tab == Inspector::Commit,
         TAB_CHANGES => data.tab == Inspector::Changes,
         TAB_TREE => data.tab == Inspector::Tree,
@@ -851,7 +854,7 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
                 DT_CENTER,
             );
         }
-        LOCAL_PAGE | HISTORY_PAGE_BUTTON => {
+        LOCAL_PAGE | HISTORY_PAGE_BUTTON | REFLOG_PAGE => {
             fill(
                 dc,
                 r,
@@ -871,11 +874,10 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
                 else {
                     colors.muted
                 },
-                if id == LOCAL_PAGE {
-                    "\u{e8a5}"
-                }
-                else {
-                    "\u{e81c}"
+                match id {
+                    LOCAL_PAGE => "\u{e8a5}",
+                    REFLOG_PAGE => "\u{e7a7}",
+                    _ => "\u{e81c}",
                 },
                 rect(r.left + s(10), r.top, r.left + s(29), r.bottom),
                 0,

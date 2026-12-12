@@ -42,6 +42,7 @@ pub enum HistoryScope {
     All,
     Reference(String),
     File(String),
+    Reflog,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,12 +191,13 @@ fn revision_matches(pattern: &regex::Regex, revision: &Revision) -> bool {
 
 fn log_targets(scope: &HistoryScope, options: HistoryOptions, references: &[Reference], detached_head: bool) -> Vec<String> {
     let mut targets: Vec<String> = Vec::new();
-    if options.first_parent {
+    if options.first_parent && *scope != HistoryScope::Reflog {
         targets.push("--first-parent".into());
     }
     match scope {
         HistoryScope::File(path) => targets.extend(["--follow".into(), "HEAD".into(), "--".into(), path.clone()]),
         HistoryScope::Reference(reference) => targets.extend([reference.clone(), "--".into()]),
+        HistoryScope::Reflog => targets.extend(["HEAD".into(), "--".into()]),
         HistoryScope::All => {
             if detached_head {
                 targets.push("HEAD".into());
@@ -353,7 +355,8 @@ impl RevisionReader for super::git::Git {
         let log = git().args(&["log", "--decorate=short", "--no-show-signature", "--no-notes"]);
         let mut revisions = Vec::new();
         let searching = filter.pattern()?;
-        if let Some(pattern) = &searching {
+        let reflog = *scope == HistoryScope::Reflog;
+        if let Some(pattern) = searching.as_ref().filter(|_| !reflog) {
             let mut failure = None;
             log.args(&["--name-only", "--format=%x1e%H%x00%P%x00%an%x00%ae%x00%ai%x00%D%x00%B%x00"])
                 .args(&targets)
@@ -388,18 +391,31 @@ impl RevisionReader for super::git::Git {
         }
         else {
             let count = format!("--max-count={}", limit.saturating_add(1));
-            let output = log
-                .args(&["--topo-order", "-z", "--format=%H%x00%P%x00%an%x00%ae%x00%ai%x00%D%x00%B", &count])
-                .args(&targets)
-                .output()?;
+            let (order, format) = if reflog {
+                ("--walk-reflogs", "--format=%H%x00%P%x00%an%x00%ae%x00%ai%x00%gs%x00%B")
+            }
+            else {
+                ("--topo-order", "--format=%H%x00%P%x00%an%x00%ae%x00%ai%x00%D%x00%B")
+            };
+            let output = log.args(&[order, "-z", format, &count]).args(&targets).output()?;
             let mut fields = utf8(&output)?.split_terminator('\0');
             while let Some(id) = fields.next() {
                 revisions.push(next_revision(id, &mut fields)?);
             }
+            if reflog {
+                for revision in &mut revisions {
+                    let message = if revision.body.is_empty() { revision.subject.clone() } else { format!("{}\n\n{}", revision.subject, revision.body) };
+                    revision.subject = std::mem::take(&mut revision.refs);
+                    revision.body = message;
+                }
+                if let Some(pattern) = &searching {
+                    revisions.retain(|revision| revision_matches(pattern, revision));
+                }
+            }
         }
         let more = revisions.len() > limit;
         revisions.truncate(limit);
-        if searching.is_none() {
+        if searching.is_none() && !reflog {
             graph_rows(&mut revisions);
         }
         Ok(History {

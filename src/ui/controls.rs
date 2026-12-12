@@ -104,6 +104,7 @@ pub const STASH: i32 = 165;
 pub const AMEND: i32 = 166;
 pub const PUSH_AFTER_COMMIT: i32 = 167;
 pub const COMMIT_AND_PUSH: i32 = 168;
+pub const REFLOG_PAGE: i32 = 169;
 pub const REFERENCE_REGEX: i32 = 400;
 pub const RECENT_REFERENCES: i32 = 401;
 pub const RECENT_FILES: i32 = 402;
