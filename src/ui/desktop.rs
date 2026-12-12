@@ -2336,14 +2336,10 @@ impl Desktop {
             String::new()
         }
         else if view.description.trim().is_empty() {
-            view.draft.clone()
+            view.draft.replace("\r\n", "\n")
         }
         else {
-            format!(
-                "{}\n\n{}",
-                view.draft.trim_end(),
-                view.description.trim_end()
-            )
+            format!("{}\n\n{}", view.draft.trim_end(), view.description.trim_end()).replace("\r\n", "\n")
         };
         if action == Action::Fetch {
             view.fetching = true;
