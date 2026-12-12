@@ -46,7 +46,7 @@ enum Reply {
     Trusted(Repository, String, Outcome<()>),
     FileTool(Repository, Outcome<String>),
     SwitchBlocked(ContextRequest, String, String),
-    PatchRead(Repository, PathBuf, Outcome<(Vec<u8>, Vec<String>)>),
+    PatchRead(Repository, PatchOrigin, Outcome<(Vec<u8>, Vec<String>)>),
     MergeChecked(ContextRequest, Form),
     DiscardChecked(ContextRequest, String, Outcome<(Vec<String>, Vec<crate::vcs::submodules::InsideChanges>)>),
     LastMessage(Repository, Outcome<String>),
@@ -88,6 +88,21 @@ impl KeyScope {
             Self::Global => inherited && workspace.ssh_keys.is_empty(),
             Self::Workspace(name) => inherited && &workspace.name == name,
             Self::Repository(target) => root == target,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum PatchOrigin {
+    File(PathBuf),
+    Clipboard,
+}
+
+impl PatchOrigin {
+    fn describe(&self) -> String {
+        match self {
+            Self::File(path) => path.display().to_string(),
+            Self::Clipboard => "The clipboard".to_owned(),
         }
     }
 }
@@ -588,7 +603,7 @@ pub(super) fn run(window: Window, library_directory: PathBuf) {
             Event::PatchDropped(path) => {
                 if let Some(repository) = desktop.active() {
                     if desktop.dialog.is_none() && desktop.views[&repository.root].browser.page == Page::Local {
-                        desktop.read_patch(repository, path);
+                        desktop.read_patch(repository, PatchOrigin::File(path));
                     }
                 }
             }
@@ -2218,7 +2233,7 @@ impl Desktop {
                 return;
             }
             DialogTarget::ChoosePatch(repository) => {
-                self.read_patch(repository, PathBuf::from(value.trim()));
+                self.read_patch(repository, PatchOrigin::File(PathBuf::from(value.trim())));
                 return;
             }
             DialogTarget::Sequence(repository, id) => {
@@ -2493,7 +2508,7 @@ impl Desktop {
         self.controls();
     }
 
-    fn read_patch(&mut self, repository: Repository, path: PathBuf) {
+    fn read_patch(&mut self, repository: Repository, origin: PatchOrigin) {
         let Some(view) = self.views.get_mut(&repository.root) else {
             return;
         };
@@ -2501,22 +2516,25 @@ impl Desktop {
             return;
         }
         view.file_task = Some("Reading patch");
+        let owner = self.window.clipboard_owner();
         self.background(move || {
-            let result = std::fs::read(&path)
-                .map_err(|error| format!("Could not read {}. {error}", path.display()))
-                .and_then(|patch| {
-                    let paths = crate::vcs::patch_paths(&patch);
-                    if paths.is_empty() {
-                        return Err(format!("{} does not contain a patch.", path.display()));
-                    }
-                    Ok((patch, paths))
-                });
-            Reply::PatchRead(repository, path, result)
+            let loaded = match &origin {
+                PatchOrigin::File(path) => std::fs::read(path).map_err(|error| format!("Could not read {}. {error}", path.display())),
+                PatchOrigin::Clipboard => platform::paste_text(owner).map(String::into_bytes),
+            };
+            let result = loaded.and_then(|patch| {
+                let paths = crate::vcs::patch_paths(&patch);
+                if paths.is_empty() {
+                    return Err(format!("{} does not contain a patch.", origin.describe()));
+                }
+                Ok((patch, paths))
+            });
+            Reply::PatchRead(repository, origin, result)
         });
         self.controls();
     }
 
-    fn confirm_patch(&mut self, repository: Repository, path: PathBuf, result: Outcome<(Vec<u8>, Vec<String>)>) {
+    fn confirm_patch(&mut self, repository: Repository, origin: PatchOrigin, result: Outcome<(Vec<u8>, Vec<String>)>) {
         const LISTED_PATHS: usize = 15;
         let Some(view) = self.views.get_mut(&repository.root) else {
             return;
@@ -2529,7 +2547,10 @@ impl Desktop {
                 return;
             }
         };
-        let file_name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+        let file_name = match &origin {
+            PatchOrigin::File(path) => path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned()),
+            PatchOrigin::Clipboard => "the patch from the clipboard".to_owned(),
+        };
         let count = if paths.len() == 1 { String::new() } else { format!(" {} files", paths.len()) };
         let mut question = format!("Apply {file_name} to {}?\n\nIt changes{count}:\n", repository.name());
         for path in paths.iter().take(LISTED_PATHS) {
@@ -2589,8 +2610,8 @@ impl Desktop {
                 self.discard_checked(request, value, result);
                 self.controls();
             }
-            Reply::PatchRead(repository, path, result) => {
-                self.confirm_patch(repository, path, result);
+            Reply::PatchRead(repository, origin, result) => {
+                self.confirm_patch(repository, origin, result);
                 self.controls();
             }
             Reply::FileTool(repository, result) => {

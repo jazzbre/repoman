@@ -133,7 +133,7 @@ impl ContextSelection {
         if let Some(action) = command.revision_action() {
             return Some(Action::Revision(action));
         }
-        if command == ApplyPatch {
+        if matches!(command, ApplyPatch | PastePatch) {
             return Some(Action::ApplyPatch);
         }
         match command {
@@ -316,7 +316,10 @@ impl ContextSelection {
                 add(RemoteRemove, format!("Remove {name}…"));
                 add(CopyBranch, "Copy Remote URL\tCtrl+C".into());
             }
-            Target::FileList => add(ApplyPatch, "Apply Patch…".into()),
+            Target::FileList => {
+                add(ApplyPatch, "Apply Patch…".into());
+                add(PastePatch, "Apply Patch from Clipboard\tCtrl+V".into());
+            }
             Target::Files {
                 files,
                 indices,
@@ -405,6 +408,7 @@ impl ContextSelection {
                     add(CopyPatch, "Copy as Patch".into());
                 }
                 add(ApplyPatch, "Apply Patch…".into());
+                add(PastePatch, "Apply Patch from Clipboard\tCtrl+V".into());
             }
         }
         entries
@@ -673,6 +677,10 @@ impl Desktop {
         }
         if command == ApplyPatch {
             self.prompt(DialogTarget::ChoosePatch(selection.repository), Prompt::OpenPatch);
+            return;
+        }
+        if command == PastePatch {
+            self.read_patch(selection.repository, PatchOrigin::Clipboard);
             return;
         }
         if command == OpenSubmodule {

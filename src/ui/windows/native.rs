@@ -12,7 +12,7 @@ pub use fonts::choose_font;
 mod menu;
 #[path = "context.rs"]
 mod context;
-pub use context::{copy_text, open_path};
+pub use context::{copy_text, open_path, paste_text};
 pub use conflict_view::conflict_pick;
 #[path = "palette.rs"]
 mod palette;
@@ -1382,6 +1382,9 @@ impl Window {
                         0x41 if control && matches!(diff_focus, Some(SPLIT_OLD | SPLIT_NEW)) => {
                             self.select_all_diff(diff_focus.unwrap());
                             continue;
+                        }
+                        0x56 if control && [self.control(CHANGES), self.control(STAGED)].contains(&GetFocus()) => {
+                            return Some(Event::Context { control: GetDlgCtrlID(GetFocus()), point: None, shortcut: Some(ContextCommand::PastePatch) });
                         }
                         0x43 if control && [self.control(CHANGES), self.control(STAGED), self.control(REFS), self.control(HISTORY_LIST)].contains(&GetFocus()) => {
                             let id = GetDlgCtrlID(GetFocus());

@@ -153,7 +153,7 @@ pub enum ContextCommand {
     StashChanges, StashFiles, StashApply, StashPop, StashDrop, StashRename,
     BranchHere, CopyInfo, TagHere, TagCheckout, TagPush, TagDelete,
     RemoteAdd, RemoteFetch, RemotePrune, RemoteEditUrl, RemoteRename, RemoteRemove,
-    IgnoreExtension, IgnoreFolder, StopTracking,
+    IgnoreExtension, IgnoreFolder, StopTracking, PastePatch,
 }
 
 impl ContextCommand {
@@ -170,7 +170,7 @@ impl ContextCommand {
             UseMine | UseTheirs | MergeTool => 6,
             MarkResolved | KeepFile | DeleteFile => 7,
             TakeOurs | TakeTheirs | TakeBoth | TakeBothTheirsFirst => 8,
-            SavePatch | CopyPatch | ApplyPatch => 9,
+            SavePatch | CopyPatch | ApplyPatch | PastePatch => 9,
         }
     }
 
@@ -185,7 +185,7 @@ impl ContextCommand {
             StashChanges, StashFiles, StashApply, StashPop, StashDrop, StashRename,
             BranchHere, CopyInfo, TagHere, TagCheckout, TagPush, TagDelete,
             RemoteAdd, RemoteFetch, RemotePrune, RemoteEditUrl, RemoteRename, RemoteRemove,
-            IgnoreExtension, IgnoreFolder, StopTracking]
+            IgnoreExtension, IgnoreFolder, StopTracking, PastePatch]
             .into_iter().find(|command| *command as i32 == id)
     }
 }

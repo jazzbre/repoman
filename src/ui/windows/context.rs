@@ -234,6 +234,27 @@ pub fn copy_text(owner: usize, text: &str) -> Result<(), String> {
     }
 }
 
+pub fn paste_text(owner: usize) -> Result<String, String> {
+    unsafe {
+        if OpenClipboard(owner as HWND) == 0 {
+            return Err("Could not open the clipboard. Try again.".into());
+        }
+        let memory = GetClipboardData(CF_UNICODETEXT as u32);
+        let pointer = if memory.is_null() { null_mut() } else { GlobalLock(memory).cast::<u16>() };
+        let text = if pointer.is_null() {
+            None
+        }
+        else {
+            let length = (0..GlobalSize(memory) / 2).find(|&index| *pointer.add(index) == 0).unwrap_or(GlobalSize(memory) / 2);
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(pointer, length));
+            GlobalUnlock(memory);
+            Some(text)
+        };
+        CloseClipboard();
+        text.ok_or_else(|| "The clipboard does not contain text.".into())
+    }
+}
+
 pub fn open_path(path: &Path, reveal: bool) -> Result<(), String> {
     let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     unsafe {

@@ -69,7 +69,7 @@ def body():
     wait(lambda: count(ID.CHANGES) == 0 and count(ID.STAGED) == 0, "clean list")
     settled()
     menu = menu_at(ID.CHANGES, mouse=True)
-    assert list(menu[2]) == [MENU.ApplyPatch], menu[2]
+    assert list(menu[2]) == [MENU.ApplyPatch, MENU.PastePatch], menu[2]
     click(menu, MENU.ApplyPatch)
     file_dialog("Apply patch", combined)
     box = wait(lambda: next((h for h, _ in windows() if h != main.handle and child(h, 6) and child(h, 7)), None), "apply confirmation")
