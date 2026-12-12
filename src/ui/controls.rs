@@ -152,6 +152,7 @@ pub enum ContextCommand {
     CheckoutRevision, ResetToHere, CherryPick, RevertRevision, BranchFromRevision,
     StashChanges, StashFiles, StashApply, StashPop, StashDrop, StashRename,
     BranchHere, CopyInfo, TagHere, TagCheckout, TagPush, TagDelete,
+    RemoteAdd, RemoteFetch, RemotePrune, RemoteEditUrl, RemoteRename, RemoteRemove,
 }
 
 impl ContextCommand {
@@ -159,10 +160,10 @@ impl ContextCommand {
         use ContextCommand::*;
         match self {
             Open | Reveal | Switch | Track | OpenSubmodule | CheckoutRevision | StashApply | StashPop | TagCheckout => 0,
-            History | Pull | Push | FastForward | UpdateSubmodule | SyncSubmodule | TagPush => 1,
-            Prepare | Unstage | Restore | Create | Merge | PrimaryLines | AddSubmodule | BranchFromRevision | StashChanges | StashFiles | BranchHere | TagHere => 2,
+            History | Pull | Push | FastForward | UpdateSubmodule | SyncSubmodule | TagPush | RemoteFetch | RemotePrune => 1,
+            Prepare | Unstage | Restore | Create | Merge | PrimaryLines | AddSubmodule | BranchFromRevision | StashChanges | StashFiles | BranchHere | TagHere | RemoteAdd => 2,
             CherryPick | RevertRevision => 10,
-            Ignore | Rename | Delete | DiscardLines | ResetToHere | StashRename | StashDrop | TagDelete => 3,
+            Ignore | Rename | Delete | DiscardLines | ResetToHere | StashRename | StashDrop | TagDelete | RemoteEditUrl | RemoteRename | RemoteRemove => 3,
             CopyPath | CopyFullPath | CopyBranch | CopyRevision | CopySubmodulePath | CopyInfo => 4,
             CopyLines | CopyLinesAsDiff | SelectAllLines => 5,
             UseMine | UseTheirs | MergeTool => 6,
@@ -181,7 +182,8 @@ impl ContextCommand {
             UpdateSubmodule, OpenSubmodule, SyncSubmodule, CopySubmodulePath, AddSubmodule,
             CheckoutRevision, ResetToHere, CherryPick, RevertRevision, BranchFromRevision,
             StashChanges, StashFiles, StashApply, StashPop, StashDrop, StashRename,
-            BranchHere, CopyInfo, TagHere, TagCheckout, TagPush, TagDelete]
+            BranchHere, CopyInfo, TagHere, TagCheckout, TagPush, TagDelete,
+            RemoteAdd, RemoteFetch, RemotePrune, RemoteEditUrl, RemoteRename, RemoteRemove]
             .into_iter().find(|command| *command as i32 == id)
     }
 }

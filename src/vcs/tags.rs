@@ -29,18 +29,6 @@ pub enum TagRequest {
     Checkout { name: String },
 }
 
-pub fn remote_names(remote_branches: impl Iterator<Item = impl AsRef<str>>) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for branch in remote_branches {
-        if let Some((remote, _)) = branch.as_ref().split_once('/') {
-            if !names.iter().any(|name| name == remote) {
-                names.push(remote.to_owned());
-            }
-        }
-    }
-    names
-}
-
 pub fn apply(repository: &Repository, keys: &[PathBuf], request: &TagRequest) -> Outcome<String> {
     let git = || Client::new(ProviderKind::Git, &repository.root, keys);
     let push = |remote: &str, refspec: &str| git().args(&["push", "--", remote, refspec]).output();

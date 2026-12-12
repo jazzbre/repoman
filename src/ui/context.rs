@@ -1,9 +1,10 @@
 use super::*;
 use crate::vcs::branches::{self, BranchAction, BranchOptions, MergeKind, MERGE_KINDS};
-use crate::vcs::history::Reference;
+use crate::vcs::history::{History, Reference};
 use crate::vcs::revisions::{self, Replay, ResetMode, RevisionAction, RevisionRequest, MAINLINE_PARENTS, RESET_MODES};
 use crate::vcs::stashes::{self, StashAction, StashRequest};
 use crate::vcs::tags::{self, TagAction, TagRequest};
+use crate::vcs::remotes::{self, Remote, RemoteAction, RemoteRequest};
 use crate::vcs::submodules::{self, Addition, InsideChanges, Submodule, SubmoduleAction, SubmoduleState};
 use crate::vcs::{can_save_as_patch, Change, PatchSource, Resolution};
 
@@ -24,6 +25,11 @@ const TAG_REMOTE_FIELD: usize = 4;
 const TAG_DELETE_REMOTE_FIELD: usize = 0;
 const TAG_DELETE_REMOTE_CHOICE: usize = 1;
 const PUSH_TAGS_FIELD: usize = 0;
+const REMOTE_NAME_FIELD: usize = 0;
+const REMOTE_URL_FIELD: usize = 1;
+const REMOTE_FETCH_FIELD: usize = 2;
+const REMOTE_PUSH_FIELD: usize = 3;
+const REMOTE_EDITED_FIELD: usize = 1;
 const STASH_UNTRACKED_FIELD: usize = 1;
 const STASH_KEEP_STAGED_FIELD: usize = 2;
 
@@ -48,6 +54,8 @@ enum Target {
     Submodule(Option<Submodule>),
     Stash(Option<Reference>),
     Tag(Reference),
+    NewRemote { push_branch: Option<String>, push_after: bool },
+    Remote(Remote),
     FileList,
 }
 
@@ -67,6 +75,7 @@ pub(super) struct ContextRequest {
     revision: Option<RevisionRequest>,
     stash: Option<StashRequest>,
     tag: Option<TagRequest>,
+    remote: Option<RemoteRequest>,
     submodule_discard: SubmoduleDiscard,
 }
 
@@ -109,7 +118,7 @@ impl ContextSelection {
     pub(super) fn update_menu(&self, window: &Window, view: &RepositoryView, dialog_open: bool) {
         let current = match &self.target {
             Target::Files { files, .. } => window.shows_files(files),
-            Target::Branch { .. } | Target::Revisions { .. } | Target::Submodule(_) | Target::Stash(_) | Target::Tag(_) | Target::FileList => true,
+            Target::Branch { .. } | Target::Revisions { .. } | Target::Submodule(_) | Target::Stash(_) | Target::Tag(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::FileList => true,
         };
         let browsing = current && !dialog_open && view.operation.allows_browsing();
         let ready = browsing && view.ready_for_command() && view.error.is_none();
@@ -140,6 +149,12 @@ impl ContextSelection {
             TagCheckout => return Some(Action::Tag(TagAction::Checkout)),
             TagPush => return Some(Action::Tag(TagAction::Push)),
             TagDelete => return Some(Action::Tag(TagAction::Delete)),
+            RemoteAdd => return Some(Action::Remote(RemoteAction::Add)),
+            RemoteEditUrl => return Some(Action::Remote(RemoteAction::EditUrl)),
+            RemoteRename => return Some(Action::Remote(RemoteAction::Rename)),
+            RemoteRemove => return Some(Action::Remote(RemoteAction::Remove)),
+            RemoteFetch => return Some(Action::Remote(RemoteAction::Fetch)),
+            RemotePrune => return Some(Action::Remote(RemoteAction::Prune)),
             _ => {}
         }
         let Target::Files { areas, .. } = &self.target else {
@@ -287,6 +302,16 @@ impl ContextSelection {
                 add(TagPush, format!("Push {name}…"));
                 add(TagDelete, format!("Delete {name}…"));
                 add(CopyBranch, "Copy Tag Name\tCtrl+C".into());
+            }
+            Target::NewRemote { .. } => add(RemoteAdd, "Add Remote…".into()),
+            Target::Remote(remote) => {
+                let name = &remote.name;
+                add(RemoteFetch, format!("Fetch {name}"));
+                add(RemotePrune, format!("Prune {name}"));
+                add(RemoteEditUrl, format!("Edit URL of {name}…"));
+                add(RemoteRename, format!("Rename {name}…"));
+                add(RemoteRemove, format!("Remove {name}…"));
+                add(CopyBranch, "Copy Remote URL\tCtrl+C".into());
             }
             Target::FileList => add(ApplyPatch, "Apply Patch…".into()),
             Target::Files {
@@ -445,6 +470,15 @@ impl Desktop {
             else if let Some((submodule, point)) = self.window.context_submodule(point) {
                 (Target::Submodule(submodule), point)
             }
+            else if let Some((name, point)) = self.window.context_remote(point) {
+                match name {
+                    Some(name) => {
+                        let url = log.remotes.iter().find(|remote| remote.name == name).map_or_else(String::new, |remote| remote.url.clone());
+                        (Target::Remote(Remote { name, url }), point)
+                    }
+                    None => (Target::NewRemote { push_branch: unpushed_branch(log), push_after: false }, point),
+                }
+            }
             else {
                 return;
             }
@@ -565,9 +599,17 @@ impl Desktop {
     }
 
     fn remotes(&self, repository: &Repository) -> Vec<String> {
-        self.views[&repository.root].browser.log.as_ref().map_or_else(Vec::new, |log| {
-            tags::remote_names(log.references.iter().filter(|reference| reference.group == "Remotes" && !reference.symbolic).map(|reference| &reference.name))
-        })
+        self.views[&repository.root].browser.log.as_ref().map_or_else(Vec::new, |log| log.remotes.iter().map(|remote| remote.name.clone()).collect())
+    }
+
+    pub(super) fn add_remote_to_push(&mut self, repository: Repository) {
+        let push_branch = self.views[&repository.root].browser.log.as_deref().and_then(unpushed_branch);
+        let selection = ContextSelection {
+            keys: self.settings.effective_keys(&repository.root).to_owned(),
+            target: Target::NewRemote { push_branch, push_after: true },
+            repository,
+        };
+        self.context_command(selection, ContextCommand::RemoteAdd);
     }
 
     pub(super) fn stash_changes(&mut self, repository: Repository) {
@@ -714,6 +756,45 @@ impl Desktop {
                     ],
                 }))
             }
+            Target::NewRemote { push_branch, push_after } => {
+                let first = self.remotes(&selection.repository).is_empty();
+                let mut fields = vec![
+                    Field::Text { label: "&Name:", value: if first { "origin".into() } else { String::new() }, lines: 1, required: Some("Enter a remote name."), suggested_from: None },
+                    Field::Text { label: "&URL:", value: String::new(), lines: 1, required: Some("Enter the remote URL."), suggested_from: None },
+                    Field::Check { label: "&Fetch after adding", checked: true, enabled_by: None },
+                ];
+                if let Some(branch) = push_branch {
+                    fields.push(Field::Check { label: "&Push after adding", checked: *push_after, enabled_by: None });
+                    fields.push(Field::Note(format!("Pushing sets the remote as the upstream of {branch}.")));
+                }
+                let intro = if *push_after {
+                    format!("{} has no remote to push to. Add one.", selection.repository.name())
+                }
+                else {
+                    format!("Add a remote to {}", selection.repository.name())
+                };
+                Some(Prompt::Form(Form { title: "Add remote".into(), intro, confirm: "Add", fields }))
+            }
+            Target::Remote(remote) if command == RemoteEditUrl => Some(Prompt::Form(Form {
+                title: "Edit remote URL".into(),
+                intro: format!("Change where {} fetches from and pushes to", remote.name),
+                confirm: "Save",
+                fields: vec![
+                    Field::Value { label: "Remote:", value: remote.name.clone() },
+                    Field::Text { label: "&URL:", value: remote.url.clone(), lines: 1, required: Some("Enter the remote URL."), suggested_from: None },
+                ],
+            })),
+            Target::Remote(remote) if command == RemoteRename => Some(Prompt::Form(Form {
+                title: "Rename remote".into(),
+                intro: format!("New name for {} in {}", remote.name, selection.repository.name()),
+                confirm: "Rename",
+                fields: vec![Field::Text { label: "&Name:", value: remote.name.clone(), lines: 1, required: Some("Enter a remote name."), suggested_from: None }],
+            })),
+            Target::Remote(remote) if command == RemoteRemove => Some(Prompt::Confirm(format!(
+                "Remove remote {} from {}?\n\nIts remote-tracking branches are removed too.",
+                remote.name,
+                selection.repository.name()
+            ))),
             _ if matches!(command, TagHere | TagPush | TagDelete | TagCheckout) => tag_prompt(&selection, command, &self.remotes(&selection.repository)),
             Target::Stash(Some(stash)) if command == StashDrop => Some(Prompt::Confirm(format!(
                 "Drop {} in {}?\n\nIts changes are lost.",
@@ -777,7 +858,13 @@ impl Desktop {
             (Target::Tag(tag), TagCheckout) => Some(TagRequest::Checkout { name: tag.name.clone() }),
             _ => None,
         };
-        let request = ContextRequest { selection, command, options, addition: None, revision, stash, tag, submodule_discard: SubmoduleDiscard::Unchecked };
+        let remote = match (&selection.target, command) {
+            (Target::Remote(remote), RemoteFetch) => Some(RemoteRequest::Fetch { name: remote.name.clone() }),
+            (Target::Remote(remote), RemotePrune) => Some(RemoteRequest::Prune { name: remote.name.clone() }),
+            (Target::Remote(remote), RemoteRemove) => Some(RemoteRequest::Remove { name: remote.name.clone() }),
+            _ => None,
+        };
+        let request = ContextRequest { selection, command, options, addition: None, revision, stash, tag, remote, submodule_discard: SubmoduleDiscard::Unchecked };
         if command == Merge {
             self.check_merge(request);
             return;
@@ -809,7 +896,7 @@ impl Desktop {
         let stash_retry = (!request.options.autostash
             && request.command.branch_action().is_some_and(|action| request.options.switches(action)))
         .then(|| (request.clone(), value.clone()));
-        let ContextRequest { selection, command, options, addition, revision, stash, tag, submodule_discard } = request;
+        let ContextRequest { selection, command, options, addition, revision, stash, tag, remote, submodule_discard } = request;
         let action = selection.action(command);
         let ContextSelection {
             repository,
@@ -831,6 +918,7 @@ impl Desktop {
                 let result = match target {
                     _ if stash.is_some() => stashes::apply(&repository, &keys, stash.as_ref().unwrap()),
                     _ if tag.is_some() => tags::apply(&repository, &keys, tag.as_ref().unwrap()),
+                    _ if remote.is_some() => remotes::apply(&repository, &keys, remote.as_ref().unwrap()),
                     Target::Branch { branch, current } => branches::apply(
                         &repository,
                         &keys,
@@ -852,7 +940,7 @@ impl Desktop {
                         None => Err("Unsupported repository operation.".into()),
                     },
                     Target::Tag(_) => Err("There is no remote to push the tag to. Add a remote first.".into()),
-                    Target::FileList | Target::Stash(_) => Err("Unsupported repository operation.".into()),
+                    Target::FileList | Target::Stash(_) | Target::NewRemote { .. } | Target::Remote(_) => Err("Unsupported repository operation.".into()),
                     Target::Files { files, indices, .. } => {
                         let (submodule_paths, wipe_inside) = match submodule_discard {
                             SubmoduleDiscard::Reset { paths, wipe_inside } => (paths, wipe_inside),
@@ -942,7 +1030,8 @@ impl Desktop {
                     Target::Revisions { info, .. } if command == CopyInfo => platform::copy_text(owner, &info),
                     Target::Revisions { ids, .. } => platform::copy_text(owner, &ids.join("\r\n")),
                     Target::Submodule(submodule) => platform::copy_text(owner, submodule.as_ref().map_or("", |submodule| &submodule.path)),
-                    Target::FileList => Ok(()),
+                    Target::Remote(remote) => platform::copy_text(owner, &remote.url),
+                    Target::FileList | Target::NewRemote { .. } => Ok(()),
                     Target::Files { files, indices, .. } => {
                         if command == MergeTool {
                             crate::vcs::open_merge_tool(&repository, &keys, &files.status.changes[indices[0]].path)
@@ -1130,6 +1219,27 @@ impl Desktop {
                 }
                 String::new()
             }
+            ContextCommand::RemoteAdd => {
+                request.remote = Some(RemoteRequest::Add {
+                    name: form.text(REMOTE_NAME_FIELD).trim().to_owned(),
+                    url: form.text(REMOTE_URL_FIELD).trim().to_owned(),
+                    fetch: form.checked(REMOTE_FETCH_FIELD),
+                    push_current: form.fields.len() > REMOTE_PUSH_FIELD && form.checked(REMOTE_PUSH_FIELD),
+                });
+                String::new()
+            }
+            ContextCommand::RemoteEditUrl => {
+                if let Target::Remote(remote) = &request.selection.target {
+                    request.remote = Some(RemoteRequest::EditUrl { name: remote.name.clone(), url: form.text(REMOTE_EDITED_FIELD).trim().to_owned() });
+                }
+                String::new()
+            }
+            ContextCommand::RemoteRename => {
+                if let Target::Remote(remote) = &request.selection.target {
+                    request.remote = Some(RemoteRequest::Rename { name: remote.name.clone(), new_name: form.text(0).trim().to_owned() });
+                }
+                String::new()
+            }
             ContextCommand::StashRename => {
                 if let Target::Stash(Some(stash)) = &request.selection.target {
                     request.stash = Some(StashRequest::Rename { hash: stash.target.clone(), message: form.text(0).trim().to_owned() });
@@ -1296,6 +1406,10 @@ impl Desktop {
         );
         self.prompt(DialogTarget::StashAndRetry(request, value), Prompt::Confirm(question));
     }
+}
+
+fn unpushed_branch(log: &History) -> Option<String> {
+    log.current_branch().filter(|branch| branch.upstream.is_none()).map(|branch| branch.name.clone())
 }
 
 fn remote_choice(remotes: &[String]) -> Field {

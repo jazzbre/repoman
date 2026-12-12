@@ -174,6 +174,18 @@ impl Window {
         }
     }
 
+    pub fn context_remote(&self, point: Option<(i32, i32)>) -> Option<(Option<String>, (i32, i32))> {
+        let (row, anchor) = self.reference_context_row(point)?;
+        let surface = self.surface.borrow();
+        match *surface.reference_rows.get(row)? {
+            ReferenceRow::Group("Remotes") => Some((None, anchor)),
+            ReferenceRow::Folder { group: "Remotes", index, depth: 0, end, .. } => {
+                Some((Some(surface.reference_log.as_ref()?.tree_name("Remotes", index).get(..end as usize)?.to_owned()), anchor))
+            }
+            _ => None,
+        }
+    }
+
     pub fn submodule_selection(&self) -> Option<Submodule> {
         let row = *self.selected_rows(REFS).first()?;
         let surface = self.surface.borrow();

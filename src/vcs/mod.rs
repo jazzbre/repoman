@@ -5,6 +5,7 @@ pub mod history;
 pub mod revisions;
 pub mod stashes;
 pub mod tags;
+pub mod remotes;
 pub mod submodules;
 mod process;
 pub use process::activity_report;
@@ -281,6 +282,7 @@ pub enum Action {
     Revision(revisions::RevisionAction),
     Stash(stashes::StashAction),
     Tag(tags::TagAction),
+    Remote(remotes::RemoteAction),
     ApplyPatch,
     CleanUp,
 }
@@ -308,6 +310,7 @@ impl Action {
             Self::Revision(action) => action.progress(),
             Self::Stash(action) => action.progress(),
             Self::Tag(action) => action.progress(),
+            Self::Remote(action) => action.progress(),
             Self::CleanUp => "Cleaning up",
             Self::ApplyPatch => "Applying patch",
         }

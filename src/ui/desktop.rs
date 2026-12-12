@@ -7,6 +7,7 @@ use crate::settings::{Appearance, ColorScheme, FileListOptions, FileSort, FontCh
 use crate::vcs::branches::PullRequest;
 use crate::vcs::history::{HistoryScope, HISTORY_PAGE};
 use crate::vcs::branches::BranchAction;
+use crate::vcs::remotes::RemoteAction;
 use crate::vcs::stashes::StashAction;
 use crate::vcs::submodules::SubmoduleAction;
 use crate::vcs::ProviderKind;
@@ -414,8 +415,11 @@ impl RepositoryView {
             (_, Action::Branch(branch_action)) => {
                 features.toolbar_actions.contains(&action)
                     && self.browser.log_error.is_none()
-                    && self.browser.log.as_ref().and_then(|log| log.current_branch())
-                        .is_some_and(|branch| branch_action.available(branch, Some(&branch.target)))
+                    && self.browser.log.as_ref().is_some_and(|log| {
+                        log.current_branch().is_some_and(|branch| {
+                            branch_action.available(branch, Some(&branch.target)) || (branch_action == BranchAction::Push && log.remotes.is_empty())
+                        })
+                    })
             }
             (CommitSource::Selection, Action::Add) => all_selected(Area::Untracked),
             (CommitSource::Selection, Action::MarkDeleted) => all_selected(Area::Missing),
@@ -1088,6 +1092,7 @@ impl Desktop {
         let network = (repository.kind.provider().features().toolbar_actions.contains(&action)
             && action != Action::Branch(BranchAction::Create))
             || matches!(action, Action::Submodule(SubmoduleAction::Update | SubmoduleAction::Add))
+            || matches!(action, Action::Remote(RemoteAction::Add | RemoteAction::Fetch | RemoteAction::Prune))
             || (matches!(action, Action::Revision(_)) && repository.kind == ProviderKind::Svn)
             || (action == Action::Commit
                 && repository.kind.provider().features().commit_source == CommitSource::Selection);
@@ -2034,7 +2039,12 @@ impl Desktop {
             }
             PUSH => {
                 if let Some(repository) = self.active() {
-                    self.sync_current_branch(repository, ContextCommand::Push);
+                    if self.views[&repository.root].browser.log.as_ref().is_some_and(|log| log.remotes.is_empty()) {
+                        self.add_remote_to_push(repository);
+                    }
+                    else {
+                        self.sync_current_branch(repository, ContextCommand::Push);
+                    }
                 }
             }
             NEW_BRANCH => {
@@ -2941,12 +2951,12 @@ impl Desktop {
                 )) && matches!(view.browser.scope, HistoryScope::Reference(_)) {
                     view.browser.scope = HistoryScope::All;
                 }
-                if matches!(action, Action::Stash(StashAction::Pop | StashAction::Drop | StashAction::Rename) | Action::Tag(crate::vcs::tags::TagAction::Delete))
+                if matches!(action, Action::Stash(StashAction::Pop | StashAction::Drop | StashAction::Rename) | Action::Tag(crate::vcs::tags::TagAction::Delete) | Action::Remote(RemoteAction::Rename | RemoteAction::Remove))
                     && matches!(view.browser.scope, HistoryScope::Reference(_))
                 {
                     view.browser.scope = HistoryScope::All;
                 }
-                if matches!(action, Action::Tag(_) | Action::Commit | Action::Amend | Action::Fetch | Action::Update | Action::Branch(_) | Action::Submodule(_) | Action::Sequence(_) | Action::Revision(_) | Action::Stash(_)) {
+                if matches!(action, Action::Tag(_) | Action::Remote(_) | Action::Commit | Action::Amend | Action::Fetch | Action::Update | Action::Branch(_) | Action::Submodule(_) | Action::Sequence(_) | Action::Revision(_) | Action::Stash(_)) {
                     view.browser.reload_history();
                 }
                 let refresh_browser = active.as_ref() == Some(&repository.root);
