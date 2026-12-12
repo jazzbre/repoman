@@ -329,17 +329,21 @@ pub fn apply(
     if !(options.autostash && options.switches(action)) {
         return command.output().map(summarize);
     }
-    with_stash(&git, "RepoMan: switching branches", || command.output().map(summarize))
+    with_stash(repository, keys, "RepoMan: switching branches", || command.output().map(summarize))
 }
 
 pub(super) fn with_stash(
-    git: &impl Fn() -> Client,
+    repository: &Repository,
+    keys: &[PathBuf],
     stash_message: &str,
     operation: impl FnOnce() -> Outcome<String>,
 ) -> Outcome<String> {
+    let git = || Client::new(ProviderKind::Git, &repository.root, keys);
     let stash_top = || git().args(&["rev-parse", "-q", "--verify", "refs/stash"]).output().ok();
     let previous_stash = stash_top();
-    git().args(&["stash", "push", "--include-untracked", "-m", stash_message]).output()?;
+    Client::git_with_pathspec_magic(&repository.root, keys)
+        .args(&["stash", "push", "--include-untracked", "-m", stash_message])
+        .output()?;
     let stashed = stash_top() != previous_stash;
     let finished = operation();
     if !stashed {

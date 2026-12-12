@@ -51,9 +51,12 @@ def body():
     wait(lambda: u.IsWindowEnabled(child(box, AUTOSTASH)), "stash enabled with checkout")
     set_checked(box, AUTOSTASH, True)
     set_text(child(box, NAME), "stashed")
+    write(git / "untracked.txt", "new\n")
     answer(box)
     wait(lambda: g("branch", "--show-current") == "stashed", "stashed branch")
     settled()
+    assert g("stash", "list") == "", "untracked files are stashed and restored"
+    assert (git / "untracked.txt").read_text() == "new\n"
     assert (git / "a.txt").read_text().replace("\r", "") == "local 1\n2\nother 3\n", (git / "a.txt").read_text()
     assert saved_library().get("branch", {}).get("autostash"), saved_library().get("branch")
 

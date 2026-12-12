@@ -72,7 +72,7 @@ pub fn apply(repository: &Repository, keys: &[PathBuf], newest_first: &[String],
         RevisionRequest::Checkout { autostash } => {
             let checkout = || git().args(&["switch", "--detach", first]).output().map(|_| format!("Checked out {} on a detached HEAD.", short(first)));
             if *autostash {
-                super::branches::with_stash(&git, "RepoMan: checking out a commit", checkout)
+                super::branches::with_stash(repository, keys, "RepoMan: checking out a commit", checkout)
             }
             else {
                 checkout()
