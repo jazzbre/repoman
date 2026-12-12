@@ -86,8 +86,9 @@ def git_menu_labels():
 def revert_and_cherry_pick():
     run_form(["main-two"], MENU.RevertRevision, "Revert")
     wait(lambda: head_subject() == 'Revert "main-two"' and not (git / "two.txt").exists(), "reverted main-two")
-    run_form(["feature-pick"], MENU.CherryPick, "Cherry-pick")
+    run_form(["feature-pick"], MENU.CherryPick, "Cherry-pick", lambda box: set_checked(box, THIRD, True))
     wait(lambda: head_subject() == "feature-pick" and (git / "pick.txt").exists(), "cherry-picked feature-pick")
+    assert "(cherry picked from commit " in g("log", "-1", "--format=%b"), "-x records the original commit"
 
 
 def cherry_pick_conflict_continues():

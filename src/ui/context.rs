@@ -17,7 +17,7 @@ const MERGE_PREVIEW_FIELD: usize = 3;
 const RESET_MODE_FIELD: usize = 2;
 const CHECKOUT_AUTOSTASH_FIELD: usize = 2;
 const REPLAY_NO_COMMIT_FIELD: usize = 1;
-const REPLAY_PARENT_FIELD: usize = 2;
+const CHERRY_PICK_ORIGIN_FIELD: usize = 2;
 const COPY_DESTINATION_FIELD: usize = 1;
 const COPY_MESSAGE_FIELD: usize = 2;
 const NEW_BRANCH_NAME_FIELD: usize = 1;
@@ -1448,11 +1448,14 @@ impl Desktop {
                 String::new()
             }
             ContextCommand::CherryPick | ContextCommand::RevertRevision => {
-                let mainline = (form.fields.len() > REPLAY_PARENT_FIELD).then(|| {
-                    let selected = form.text(REPLAY_PARENT_FIELD);
+                let cherry_pick = request.command == ContextCommand::CherryPick;
+                let parent_field = if cherry_pick { CHERRY_PICK_ORIGIN_FIELD + 1 } else { CHERRY_PICK_ORIGIN_FIELD };
+                let mainline = (form.fields.len() > parent_field).then(|| {
+                    let selected = form.text(parent_field);
                     MAINLINE_PARENTS.iter().position(|label| *label == selected).map_or(1, |index| index as u8 + 1)
                 });
-                let replay = Replay { no_commit: form.checked(REPLAY_NO_COMMIT_FIELD), mainline };
+                let record_origin = cherry_pick && form.checked(CHERRY_PICK_ORIGIN_FIELD);
+                let replay = Replay { no_commit: form.checked(REPLAY_NO_COMMIT_FIELD), record_origin, mainline };
                 request.revision = Some(if request.command == ContextCommand::CherryPick {
                     RevisionRequest::CherryPick(replay)
                 }
@@ -1868,6 +1871,9 @@ fn revision_prompt(selection: &ContextSelection, command: ContextCommand, autost
                     enabled_by: None,
                 },
             ];
+            if cherry_pick {
+                fields.push(Field::Check { label: "Add \"(cherry picked from …)\" to the &message (-x)", checked: false, enabled_by: None });
+            }
             if *has_merge {
                 fields.push(parent_choice());
             }

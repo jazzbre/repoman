@@ -45,6 +45,7 @@ pub const MAINLINE_PARENTS: [&str; 2] = ["1: the branch merged into", "2: the me
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Replay {
     pub no_commit: bool,
+    pub record_origin: bool,
     pub mainline: Option<u8>,
 }
 
@@ -126,6 +127,9 @@ pub fn apply(repository: &Repository, keys: &[PathBuf], newest_first: &[String],
             }
             if replay.no_commit {
                 arguments.push("--no-commit");
+            }
+            if replay.record_origin && !reverting {
+                arguments.push("-x");
             }
             let mainline = replay.mainline.map(|parent| parent.to_string());
             if let Some(parent) = &mainline {
