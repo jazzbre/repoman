@@ -9,7 +9,7 @@ pub(super) const REFERENCE_FORMAT: &str = "--format=%(refname)%09%(HEAD)%09%(sym
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Upstream {
     pub name: String,
-    remote: String,
+    pub(crate) remote: String,
     destination: String,
     reference: String,
     pub ahead: u32,

@@ -36,6 +36,7 @@ pub struct GraphRow {
     pub incoming: bool,
 }
 
+#[cfg_attr(target_os = "linux", derive(Debug, Serialize, Deserialize))]
 #[derive(Clone, Default, PartialEq, Eq)]
 pub enum HistoryScope {
     #[default]

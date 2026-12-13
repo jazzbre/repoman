@@ -140,35 +140,41 @@ impl Client {
         if !keys.is_empty() {
             let mut ssh = ssh_argument(kind, ssh_executable());
             #[cfg(windows)]
-            {
-                let registration = crate::ssh::Registration::new(ssh_executable(), root, keys);
-                if let Ok(request) = &registration {
-                    match kind {
-                        ProviderKind::Git => {
-                            // Git also consults SSH_ASKPASS for HTTPS credentials. Scope it to the SSH transport.
-                            let mut transport = String::new();
-                            for (name, value) in request.environment() {
-                                transport.push_str(name);
-                                transport.push('=');
-                                transport.push_str(&shell_argument(&value.to_string_lossy()));
-                                transport.push(' ');
-                            }
-                            transport.push_str(&ssh);
-                            ssh = transport;
+            let environment = {
+                authentication = Some(crate::ssh::Registration::new(ssh_executable(), root, keys));
+                authentication.as_ref().and_then(|registration| registration.as_ref().ok())
+                    .map(|request| request.environment())
+            };
+            #[cfg(target_os = "linux")]
+            let helper = std::env::current_exe().ok().zip(serde_json::to_string(keys).ok());
+            #[cfg(target_os = "linux")]
+            let environment = helper.as_ref().map(|(executable, paths)| [
+                ("SSH_ASKPASS", executable.as_os_str()),
+                ("SSH_ASKPASS_REQUIRE", std::ffi::OsStr::new("force")),
+                ("REPOMAN_ASKPASS_KEYS", std::ffi::OsStr::new(paths)),
+            ]);
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let environment: Option<[(&str, &std::ffi::OsStr); 0]> = None;
+            if let Some(environment) = environment {
+                match kind {
+                    ProviderKind::Git => {
+                        // Git also consults SSH_ASKPASS for HTTPS credentials. Scope it to the SSH transport.
+                        let mut transport = String::new();
+                        for (name, value) in environment {
+                            let _ = write!(transport, "{name}={} ", shell_argument(&value.to_string_lossy()));
                         }
-                        ProviderKind::Svn => {
-                            command.envs(request.environment());
-                        }
+                        transport.push_str(&ssh);
+                        ssh = transport;
                     }
-                    ssh.push_str(" -o BatchMode=no -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no");
+                    ProviderKind::Svn => {
+                        command.envs(environment);
+                    }
                 }
-                else {
-                    ssh.push_str(" -o BatchMode=yes");
-                }
-                authentication = Some(registration);
+                ssh.push_str(" -o BatchMode=no -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no");
             }
-            #[cfg(not(windows))]
-            ssh.push_str(" -o BatchMode=yes");
+            else {
+                ssh.push_str(" -o BatchMode=yes");
+            }
             ssh.push_str(" -o IdentitiesOnly=yes");
             for key in keys {
                 ssh.push_str(" -i ");

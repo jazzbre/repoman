@@ -1,6 +1,8 @@
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+mod palette;
+#[cfg(any(windows, target_os = "linux"))]
 mod browser;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod diff;
 #[cfg(windows)]
 mod conflicts;
@@ -8,16 +10,19 @@ mod conflicts;
 mod controls;
 #[cfg(windows)]
 mod desktop;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod working_files;
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod platform;
 #[cfg(windows)]
 #[path = "windows/native.rs"]
 mod platform;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use platform::run;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn run() {
-    eprintln!("RepoMan currently has a Windows desktop interface.");
+    eprintln!("RepoMan supports Windows and Linux desktops.");
 }

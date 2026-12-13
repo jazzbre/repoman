@@ -1,0 +1,41 @@
+window, dialog, list, textview text { background: @rm_canvas; color: @rm_ink; }
+window { font-family: INTERFACE_FONT, sans-serif; font-size: INTERFACE_SIZE; }
+textview { color: @rm_ink; font-family: DIFF_FONT, monospace; font-size: DIFF_SIZE; }
+.header, .strip, .status { background: @rm_chrome; border-bottom: 1px solid @rm_edge; }
+.header { padding: 2px 10px 2px 4px; }
+.identity { min-width: 240px; background: @rm_panel; padding: 1px 15px; }
+.sidebar, .sidebar list, .heading, .editor { background: @rm_panel; }
+.sidebar { padding: 3px 6px; }
+.sidebar button { background: transparent; padding: 2px 7px; }
+.sidebar entry { margin: 3px 1px 9px; }
+.sidebar expander > title { font-weight: bold; padding: 5px 0; }
+.title { font-weight: bold; padding: 5px 6px; }
+.meta, .status { color: @rm_muted; font-size: 0.95em; }
+.status { padding: 4px 10px; }
+button, entry, popover contents { background: @rm_button; color: @rm_ink; border: 0; box-shadow: none; text-shadow: none; border-radius: 2px; min-height: 19px; padding: 3px 10px; }
+entry, .editor textview text { background: @rm_field; }
+button.tool { background: transparent; min-width: 50px; padding: 3px 4px; font-size: 0.95em; }
+.strip button { background: transparent; border-radius: 0; border-bottom: 2px solid transparent; padding: 4px 16px; }
+.strip button.repo { min-width: 104px; border-right: 1px solid @rm_edge; }
+.strip .dot { color: @rm_muted; font-size: 7pt; }
+.strip .active .dot { color: @rm_accent; }
+button:hover, row:hover { background: @rm_button; }
+button.active, .strip button.active { background: @rm_inactive; color: @rm_ink; border-bottom-color: @rm_accent; }
+.strip button.active { background: @rm_panel; color: @rm_accent; }
+row { padding: 0 7px; min-height: 23px; }
+row:selected, .primary, .avatar { background: @rm_selected; color: @rm_ink; }
+list:not(:focus-within) row:selected { background: @rm_inactive; }
+paned > separator { background: @rm_edge; min-width: 1px; min-height: 1px; }
+button:disabled { background: @rm_field; color: @rm_disabled; }
+.heading { padding: 3px 8px; font-weight: bold; border-bottom: 1px solid @rm_edge; }
+.editor { padding: 10px 13px; border-top: 1px solid @rm_edge; }
+.current { font-weight: bold; }
+.summary { background: @rm_inspect; padding: 10px 20px; }
+.avatar { padding: 10px; font-size: 13pt; border-radius: 3px; }
+.refs { background: @rm_inactive; color: @rm_ink; border-radius: 2px; padding: 0 5px; margin: 3px 0; font-size: 0.9em; }
+.badge { color: white; font-size: 8pt; border-radius: 2px; min-width: 15px; margin: 4px 0; }
+.added { background: #386eac; }
+.modified { background: #a07919; }
+.deleted { background: #b64752; }
+.new { background: #428b57; }
+.folder { background: #51403a; }

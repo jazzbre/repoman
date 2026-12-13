@@ -346,11 +346,29 @@ impl Default for PaneDividers {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(not(target_os = "linux"), derive(Copy))]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionLayout {
     pub window: Option<SavedWindow>,
     pub panes: PaneDividers,
+    #[cfg(target_os = "linux")]
+    pub views: BTreeMap<PathBuf, SavedView>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedView {
+    pub history: bool,
+    pub inspector: usize,
+    pub scope: crate::vcs::history::HistoryScope,
+    pub history_limit: usize,
+    pub historical_file: Option<String>,
+    pub revision: Option<String>,
+    pub file: Option<String>,
+    pub staged: bool,
+    pub dividers: BTreeMap<String, i32>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
