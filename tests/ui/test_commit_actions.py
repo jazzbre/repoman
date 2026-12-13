@@ -9,10 +9,6 @@ def head_subject():
     return g("log", "-1", "--format=%s")
 
 
-def is_clean():
-    return g("status", "--porcelain") == ""
-
-
 def banner():
     return label(ID.SEQUENCE_LABEL) if visible(ID.SEQUENCE_LABEL) else ""
 
@@ -62,7 +58,7 @@ def revision_menu(*subjects):
 
 
 def expect_preview(box, field, expected):
-    wait(lambda: text(child(box, field)), "conflict preview")
+    wait(lambda: text(child(box, field)), "revision preview")
     assert expected in text(child(box, field)), text(child(box, field))
 
 
@@ -122,17 +118,44 @@ def revert_two_without_committing():
 
 
 def reset_modes(ids):
+    write(git / "two.txt", "untracked content\n")
+    click(revision_menu("main-two"), MENU.ResetToHere)
+    box = dialog("Reset")
+    expect_preview(box, FOURTH, "two.txt")
+    answer(box, IDCANCEL)
+    assert (git / "two.txt").read_text() == "untracked content\n"
+    (git / "two.txt").unlink()
+
+    write(git / "a.txt", "staged edit\n")
+    g("add", "a.txt")
+    write(git / "a.txt", "a\n")
+    write(git / "shared.txt", "unstaged edit\n")
+    write(git / "unrelated.txt", "keep me\n")
+    for number in range(6):
+        write(git / f"staged {number}.txt", "new\n")
+    g("add", *[f"staged {number}.txt" for number in range(6)])
     click(revision_menu("main-one"), MENU.ResetToHere)
     box = dialog("Reset")
     modes, selected = combo_items(box, THIRD)
     assert modes[selected].startswith("Mixed"), modes
     assert text(child(box, FIRST)) == "main"
+    preview = text(child(box, FOURTH)).splitlines()
+    assert preview[1:] == sorted(["a.txt", "one.txt", "pick.txt", "shared.txt"] +
+                                 [f"staged {number}.txt" for number in range(6)]), preview
     shot(box, "commit-actions-reset.png")
     choose_combo(box, THIRD, 2)
+    answer(box, IDCANCEL)
+    assert g("show", ":a.txt") == "staged edit"
+    assert (git / "shared.txt").read_text() == "unstaged edit\n"
+    click(revision_menu("main-one"), MENU.ResetToHere)
+    box = dialog("Reset")
+    choose_combo(box, THIRD, 2)
     answer(box)
-    wait(lambda: g("rev-parse", "HEAD") == ids["main-one"] and is_clean(), "hard reset to main-one")
+    wait(lambda: g("rev-parse", "HEAD") == ids["main-one"] and g("status", "--porcelain") == "?? unrelated.txt", "hard reset to main-one")
+    (git / "unrelated.txt").unlink()
     refreshed()
-    run_form(["base-setup"], MENU.ResetToHere, "Reset", lambda box: choose_combo(box, THIRD, 0))
+    run_form(["base-setup"], MENU.ResetToHere, "Reset", lambda box: choose_combo(box, THIRD, 0),
+             (FOURTH, "No staged or unstaged changes found"))
     wait(lambda: g("rev-parse", "HEAD") == ids["base-setup"], "soft reset to base-setup")
     assert "one.txt" in g("diff", "--cached", "--name-only"), "soft reset keeps the changes staged"
     g("reset", "-q", "--hard", ids["main-one"])

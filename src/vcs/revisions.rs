@@ -83,6 +83,56 @@ pub fn short(id: &str) -> &str {
     &id[..id.len().min(8)]
 }
 
+pub fn hard_reset_preview(repository: &Repository, keys: &[PathBuf], target: &str) -> String {
+    let git = || Client::new(ProviderKind::Git, &repository.root, keys);
+    // A staged edit can be reversed in the working tree and disappear from a diff against HEAD.
+    let status = git().args(&["--no-optional-locks", "status", "--porcelain=v1", "--no-renames", "-uno", "-z"]).output();
+    let incoming = git().args(&["diff", "--cached", "-R", "--no-renames", "--diff-filter=A", "--name-only", "-z", target, "--"]).output();
+    let (Ok(status), Ok(incoming)) = (status, incoming) else {
+        return "Could not check which files Hard Reset may overwrite. Hard discards staged and unstaged changes.".into();
+    };
+    let status = String::from_utf8_lossy(&status);
+    let incoming = String::from_utf8_lossy(&incoming);
+    let mut paths: std::collections::BTreeSet<_> = status.split_terminator('\0')
+        .filter_map(|record| record.get(3..))
+        .collect();
+    // A path absent from the index can still block checkout of the target tree.
+    for path in incoming.split_terminator('\0') {
+        let mut candidate = path;
+        loop {
+            match repository.root.join(candidate).symlink_metadata() {
+                Ok(entry) => {
+                    if candidate == path || !entry.is_dir() || entry.is_symlink() {
+                        paths.insert(candidate);
+                    }
+                    break;
+                }
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+                    let Some((parent, _)) = candidate.rsplit_once('/') else {
+                        break;
+                    };
+                    candidate = parent;
+                }
+                Err(_) => return "Could not check all paths. Hard discards local changes and may overwrite untracked files.".into(),
+            }
+        }
+    }
+    if paths.is_empty() {
+        return "No staged or unstaged changes found. Hard resets the index and working tree to the selected commit.".into();
+    }
+    const DISPLAY_LIMIT: usize = 200;
+    let remaining = paths.len().saturating_sub(DISPLAY_LIMIT);
+    let mut note = String::from("Hard Reset may discard local changes or overwrite these paths:");
+    for path in paths.into_iter().take(DISPLAY_LIMIT) {
+        note.push_str("\r\n");
+        note.push_str(path);
+    }
+    if remaining > 0 {
+        note.push_str(&format!("\r\n… and {remaining} more paths."));
+    }
+    note
+}
+
 const REPLAY_PREVIEW_LIMIT: usize = 20;
 
 pub fn replay_preview(repository: &Repository, keys: &[PathBuf], newest_first: &[String], reverting: bool) -> String {

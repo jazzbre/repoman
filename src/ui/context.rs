@@ -1152,6 +1152,13 @@ impl Desktop {
                 form.fields.push(Field::Note(String::new()));
                 self.preview_form(request, form, "Checking for conflicts", move || revisions::replay_preview(&repository, &keys, &ids, reverting));
             }
+            (Some(Prompt::Form(form)), Target::Revisions { ids, .. }) if command == ResetToHere => {
+                let target = ids[0].clone();
+                let (repository, keys) = (request.selection.repository.clone(), request.selection.keys.clone());
+                self.preview_form(request, form, "Checking what Hard Reset would discard", move || {
+                    revisions::hard_reset_preview(&repository, &keys, &target)
+                });
+            }
             (Some(prompt), _) => self.prompt(DialogTarget::Context(request), prompt),
             (None, _) => self.run_context(request, String::new()),
         }
@@ -1847,7 +1854,7 @@ fn revision_prompt(selection: &ContextSelection, command: ContextCommand, autost
                     filtered_by: None,
                     required: None,
                 },
-                Field::Note("Hard discards every uncommitted change in the working copy.".into()),
+                Field::Note(String::new()),
             ],
         },
         ContextCommand::BranchHere => Form {

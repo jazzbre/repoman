@@ -102,6 +102,11 @@ fn template(form: &Form) -> Vec<u32> {
                 push_item(&mut words, BUTTON_CLASS, label, id, BS_AUTOCHECKBOX as u32 | WS_TABSTOP, bounds);
                 top += 15;
             }
+            Field::Note(text) if note_lines(text) > 5 => {
+                let style = (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL | WS_TABSTOP;
+                push_item(&mut words, EDIT_CLASS, text, id, style, [MARGIN, top + 2, FULL_WIDTH, 62]);
+                top += 69;
+            }
             Field::Note(text) => {
                 let height = 10 * note_lines(text);
                 push_item(&mut words, STATIC_CLASS, text, id, SS_NOPREFIX, [MARGIN, top + 2, FULL_WIDTH, height]);
