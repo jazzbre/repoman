@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=RepoMan
+Comment=Manage Git repositories and Subversion working copies
+Exec=repoman %F
+Icon=com.ambits.RepoMan
+Terminal=false
+Categories=Development;RevisionControl;
+StartupWMClass=repoman

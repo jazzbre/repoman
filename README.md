@@ -1,8 +1,53 @@
 # RepoMan
 
-RepoMan is a native Windows desktop client for local Git repositories and SVN working copies. A workspace can contain both. A repository can belong to several workspaces.
+RepoMan is a desktop client for local Git repositories and SVN working copies. It has a native Windows interface and an experimental GTK4 interface for Linux. A workspace can contain both repository types. A repository can belong to several workspaces.
 
-## Run
+## Run on Linux
+
+On Ubuntu 24.04 amd64, open the release package in App Center or run `sudo apt install ./repoman_0.1.4_amd64.deb` in its download directory. Launch **RepoMan** from the applications menu or run `repoman`.
+
+To build from source with Rust 1.87 or later, run
+
+~~~sh
+sudo apt install build-essential pkg-config libgtk-4-dev git subversion openssh-client libsecret-tools
+cargo build --locked --release
+./target/release/repoman
+~~~
+
+To build the installer, install `fakeroot dpkg-dev ffmpeg desktop-file-utils` and run `bash packaging/ubuntu.sh`. The package goes in the Cargo target directory.
+
+Drop local directories on the repository tab strip or pass them on the command line. **Local changes** supports Git staging, SVN additions and commits. The preview switches between side-by-side and unified diffs. **All commits** shows the graph and the **Commit**, **Changes** and **File Tree** tabs. Click a branch to browse it. Right-click a branch, file or commit for actions such as checkout, file history and soft reset. Git Pull and Push use the current branch's upstream.
+
+**Appearance** offers Dark, Light and Repo colors with separate interface and diff fonts. RepoMan restores window size, maximized state, pane dividers, active workspace, repository and selections on a normal exit. The desktop compositor controls window placement.
+
+| Linux shortcut | Action |
+| --- | --- |
+| Ctrl+O | Open repository |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous repository |
+| F5 or Ctrl+R | Refresh the current repository |
+| Ctrl+1 / Ctrl+2 | Local changes / All commits |
+| Ctrl+3 / Ctrl+4 / Ctrl+5 | Commit / Changes / File Tree in history |
+| Ctrl+F | Focus the Git reference filter |
+| Enter in a working file list | Stage, unstage or schedule the selected path |
+| Ctrl+Shift+S / Ctrl+Shift+U | Stage all / unstage all Git changes |
+| Ctrl+Enter | Commit from Local changes |
+| Ctrl+, / Ctrl+Q | Appearance / Quit |
+
+**SSH keys** accepts absolute private key paths, one per line. A repository list overrides its workspace list, which overrides the global list. Clear a list to inherit. With no configured keys, Git and SVN use their normal authentication. For configured keys, OpenSSH can use an agent or ask RepoMan to unlock the key. Check **Remember in desktop keyring** to save the passphrase through Secret Service (for example GNOME Keyring). To clear it, place the cursor on the key path and select **Forget passphrase for current line**. Settings live in `$XDG_CONFIG_HOME/repoman`, usually `~/.config/repoman`. The JSON files store key paths only.
+
+Under WSL, RepoMan defaults to Cairo software rendering to avoid WSLg graphics driver issues. Set `GSK_RENDERER` to override it. Native Linux uses GTK's default renderer.
+
+WSL runs Linux Git with its own configuration. If Windows and Linux report different changes for the same checkout, compare `git config --get core.autocrlf` in both environments before staging files. For a Windows checkout that uses `core.autocrlf=true`, try `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=true ./target/release/repoman` in WSL to match that setting for one run.
+
+To run the Linux UI smoke test, install `xvfb xauth xdotool dbus-daemon python3-pyatspi` and run
+
+~~~sh
+xvfb-run -a dbus-run-session -- /usr/bin/python3 tests/ui/linux_smoke.py target/release/repoman
+~~~
+
+The remaining sections describe the Windows client.
+
+## Run on Windows
 
 Install the Git and Subversion command-line clients you use and make them available on your PATH. To build from source, use Rust 1.87 or later with the Windows MSVC toolchain and Windows SDK.
 
