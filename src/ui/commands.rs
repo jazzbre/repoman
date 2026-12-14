@@ -257,7 +257,9 @@ pub(super) fn clean_up_question(repository: &Repository, failed: Option<Action>,
 
 pub(super) enum FileSelection<'a> {
     Rows(&'a [usize]),
+    #[cfg(target_os = "linux")]
     Visible(usize),
+    #[cfg(target_os = "linux")]
     All,
 }
 
@@ -278,9 +280,11 @@ pub(super) fn apply(
         let changes = &files.status.changes;
         match selection {
             FileSelection::Rows(indices) => indices.iter().map(|&index| changes[index].clone()).collect(),
+            #[cfg(target_os = "linux")]
             FileSelection::Visible(group) => {
                 files.rows[group].iter().filter_map(|row| row.change.map(|index| changes[index].clone())).collect()
             }
+            #[cfg(target_os = "linux")]
             FileSelection::All => changes
                 .iter()
                 .filter(|change| {
