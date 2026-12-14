@@ -4,7 +4,9 @@ git = fixture / "Git project"
 svn = fixture / "SVN café"
 svn_store = fixture / "store"
 tracked = git / "mix [é] @.txt"
-global_key, workspace_key, repository_key = [fixture / name for name in ["global 'key", "workspace $key", "repository key"]]
+global_key = fixture / ".ssh" / "global 'key"
+workspace_key = fixture / "workspace $key"
+repository_key = fixture / "repository key"
 BUSY_CONTROLS = (ID.REFRESH, ID.FETCH, ID.PREPARE, ID.UNSTAGE, ID.COMMIT)
 BROWSING_CONTROLS = (ID.CHANGES, ID.DIFF, ID.MESSAGE)
 BUSY_MENUS = (ID.REMOVE_REPOSITORY, ID.MENU_REFRESH, ID.REPOSITORY_KEYS)
@@ -56,7 +58,14 @@ def git_commit_stage_and_retry():
 
 
 def keys_by_scope():
-    edit(ID.GLOBAL_KEYS, "Global SSH keys", global_key)
+    run("attrib", "+H", str(global_key.parent))
+    run("attrib", "+H", str(global_key))
+    command(ID.GLOBAL_KEYS)
+    editor = dialog("Global SSH keys")
+    post(editor, 0x111, 302, 0)
+    file_dialog("Choose a private key", global_key)
+    wait(lambda: text(child(editor, 301)) == str(global_key), "selected hidden SSH key")
+    answer(editor)
     edit(ID.WORKSPACE_KEYS, "Workspace SSH keys", workspace_key)
     edit(ID.REPOSITORY_KEYS, "Repository SSH keys", f"{repository_key}\r\n{global_key}")
     wait(lambda: enable(ID.FETCH), "repository keys applied")

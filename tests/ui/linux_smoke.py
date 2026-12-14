@@ -80,7 +80,10 @@ if "WSL_DISTRO_NAME" not in os.environ and "WSL_INTEROP" not in os.environ:
 Path(".temp").mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=".temp") as directory:
     root = Path(directory).resolve()
-    os.environ["XDG_CONFIG_HOME"] = str(root / "config")
+    os.environ.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"), GSETTINGS_BACKEND="keyfile")
+    private_key = root / ".ssh" / ".test-key"
+    private_key.parent.mkdir()
+    private_key.touch()
     git = root / "git-demo"
     svn = root / "svn-demo"
     command("git", "init", "-q", git)
@@ -171,12 +174,21 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         click(find("Save"))
         click(find("SSH keys"))
         find("Global")
-        editors = [node for node in descendants(app)
-                   if node.getState().contains(pyatspi.STATE_EDITABLE) and node.getRoleName() == "text"]
-        editors[-3].queryEditableText().setTextContents(str(root / "test-key"))
+        click(find("Browse…"))
+        find("Private key")
+        window = command("xdotool", "search", "--onlyvisible", "--name", "^Private key$")
+        command("xdotool", "windowfocus", window, "key", "alt+Home")
+        for name in (private_key.parent.name, private_key.name):
+            item = find(name)
+            bounds = wait_for(lambda: item.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+                              if item.getState().contains(pyatspi.STATE_SHOWING) else None)
+            command("xdotool", "mousemove", "--window", window, str(bounds.x + bounds.width // 2),
+                    str(bounds.y + bounds.height // 2), "click", "--repeat", "2", "1")
+        wait_for(lambda: all(window is None or window.name != "Private key" for window in app))
+        assert command("gsettings", "get", "org.gtk.gtk4.Settings.FileChooser", "show-hidden") == "false"
         click(find("Save"))
         config = root / "config" / "repoman"
-        wait_for(lambda: json.loads((config / "workspaces.json").read_text()).get("ssh_keys") == [str(root / "test-key")])
+        wait_for(lambda: json.loads((config / "workspaces.json").read_text()).get("ssh_keys") == [str(private_key)])
         shortcut("ctrl+q")
         assert process.wait(timeout=10) == 0
         session = json.loads((config / "session.json").read_text())
@@ -190,7 +202,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         find("example.txt")
         wait_for(lambda: any(node.queryText().getText(0, -1).strip() == "initial"
                              for node in descendants(app) if node.getRoleName() == "text"))
-        print("Open repository, Git, SVN, split and unified diffs, history, checkout, shortcuts, settings and session restoration passed")
+        print("Open repository, Git, SVN, split and unified diffs, history, checkout, shortcuts, hidden SSH keys, settings and session restoration passed")
     except Exception:
         if process.poll() is None and "app" in globals():
             print([(node.getRoleName(), node.name) for node in descendants(app) if node.name])

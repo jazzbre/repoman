@@ -1726,7 +1726,7 @@ unsafe extern "system" fn editor_proc(
                     options.lpstrFile = path.as_mut_ptr();
                     options.nMaxFile = path.len() as u32;
                     options.lpstrTitle = w!("Choose a private key");
-                    options.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+                    options.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_FORCESHOWHIDDEN;
                     if GetOpenFileNameW(&mut options) != 0 {
                         let end = path
                             .iter()

@@ -3,6 +3,47 @@ use crate::settings::{Appearance, ColorScheme, FontChoice, SavedWindow};
 use crate::ui::palette::{Palette, DARK, LIGHT, REPO};
 use gtk::pango;
 
+fn choose_private_key(owner: &gtk::Dialog, buffer: gtk::TextBuffer) {
+    use gtk::ResponseType::{Accept, Cancel};
+
+    let dialog = gtk::FileChooserDialog::new(
+        Some("Private key"),
+        Some(owner),
+        gtk::FileChooserAction::Open,
+        &[("Cancel", Cancel), ("Open", Accept)],
+    );
+    dialog.set_modal(true);
+    dialog.set_default_response(Accept);
+    dialog.present();
+    let chooser = dialog
+        .content_area()
+        .first_child()
+        .and_downcast::<gtk::FileChooserWidget>();
+    let visibility_changed = Rc::new(Cell::new(false));
+    if let Some(chooser) = &chooser {
+        let changed = visibility_changed.clone();
+        chooser.connect_show_hidden(move |_| changed.set(!changed.get()));
+        if !gio::Settings::new("org.gtk.gtk4.Settings.FileChooser").boolean("show-hidden") {
+            chooser.emit_show_hidden();
+        }
+    }
+    dialog.connect_response(move |dialog, response| {
+        if response == Accept {
+            if let Some(path) = dialog.file().and_then(|file| file.path()) {
+                let prefix = if buffer.char_count() > 0 { "\n" } else { "" };
+                buffer.insert(&mut buffer.end_iter(), &format!("{prefix}{}", path.display()));
+            }
+        }
+        // GTK saves visibility on unmap. Hiding files earlier clears a hidden selection.
+        if visibility_changed.get() {
+            if let Some(chooser) = &chooser {
+                chooser.emit_show_hidden();
+            }
+        }
+        dialog.destroy();
+    });
+}
+
 fn color(rgb: u32) -> String {
     format!(
         "#{:02x}{:02x}{:02x}",
@@ -340,26 +381,7 @@ impl Desktop {
             let owner = dialog.clone();
             let buffer = editor.buffer();
             controls.append(&button("Browse…", move || {
-                let chooser = gtk::FileChooserNative::builder()
-                    .title("Private key")
-                    .transient_for(&owner)
-                    .modal(true)
-                    .action(gtk::FileChooserAction::Open)
-                    .build();
-                let buffer = buffer.clone();
-                chooser.connect_response(move |chooser, response| {
-                    if response == gtk::ResponseType::Accept {
-                        if let Some(path) = chooser.file().and_then(|file| file.path()) {
-                            let prefix = if buffer.char_count() > 0 { "\n" } else { "" };
-                            buffer.insert(
-                                &mut buffer.end_iter(),
-                                &format!("{prefix}{}", path.display()),
-                            );
-                        }
-                    }
-                    chooser.destroy();
-                });
-                chooser.show();
+                choose_private_key(&owner, buffer.clone());
             }));
             let buffer = editor.buffer();
             let activity = self.activity.clone();
