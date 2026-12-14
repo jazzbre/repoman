@@ -56,10 +56,58 @@ def right_click(node):
             str(bounds.y + bounds.height // 2), "click", "3")
 
 
-def shortcut(keys):
+def right_click_diff_line(marker):
+    view = wait_for(lambda: next((node for node in descendants(app)
+                                 if node.getRole() == pyatspi.ROLE_TEXT and node.getState().contains(pyatspi.STATE_SHOWING)
+                                 and marker in node.queryText().getText(0, -1)), None))
+    text = view.queryText()
+    content = text.getText(0, -1)
+    offset = content.index(marker)
+    try:
+        x, y, _, height = text.getCharacterExtents(offset, pyatspi.WINDOW_COORDS)
+        point = x + 2, y + height // 2
+    except GLib.Error:
+        # Ubuntu 24.04 GTK can expose the text but reject GetCharacterExtents.
+        # Both fixtures start at the top of an unscrolled, default-font diff.
+        bounds = view.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+        line = content.count("\n", 0, offset)
+        point = bounds.x + 12, bounds.y + 13 + line * 16
+    command("xdotool", "mousemove", str(point[0]), str(point[1]), "click", "3")
+
+
+def menu_option(name, index):
+    # GTK exposes these popover items without accessible names.
+    button = find(name)
+    click(next(node for node in descendants(button) if node.getRole() == pyatspi.ROLE_TOGGLE_BUTTON))
+
+    def activate_item():
+        items = [node for node in descendants(button) if node.getRole() == pyatspi.ROLE_MENU_ITEM]
+        if len(items) > index:
+            state = items[index].getState()
+            if state.contains(pyatspi.STATE_SHOWING) and state.contains(pyatspi.STATE_SENSITIVE):
+                return items[index].queryAction().doAction(0)
+
+    wait_for(activate_item)
+
+
+def focus_main_window():
+    if find("RepoMan").getState().contains(pyatspi.STATE_ACTIVE):
+        return
     window = command("xdotool", "search", "--onlyvisible", "--pid", str(process.pid),
                      "--name", "^RepoMan$").splitlines()[0]
-    command("xdotool", "windowfocus", window, "key", "--clearmodifiers", keys)
+    command("xdotool", "windowfocus", "--sync", window)
+    wait_for(lambda: find("RepoMan").getState().contains(pyatspi.STATE_ACTIVE))
+
+
+def return_to_clone():
+    # Xvfb has no window manager to restore focus. Activation can start a refresh.
+    focus_main_window()
+    wait_for(lambda: any("Ready  ·  clone" in node.name for node in descendants(app)))
+
+
+def shortcut(keys):
+    focus_main_window()
+    command("xdotool", "key", "--clearmodifiers", keys)
 
 
 def repository_dialog():
@@ -181,11 +229,11 @@ def check_menus():
     wait_for(lambda: any(node.name.startswith("clone: from ") for node in descendants(app)))
     click(wait_for(lambda: next((node for node in descendants(app) if node.name.startswith("Local changes")), None)))
     check_conflict(clone)
-    find("Ready  ·  clone")
+    return_to_clone()
     (clone / "sub").mkdir()
     for filename in ("one", "two"):
         (clone / "sub" / filename).write_text("new")
-    menu("r", "f")
+    shortcut("F5")
     find("Unstaged  (2)")
     find("Ready  ·  clone")
     shortcut("ctrl+f")
@@ -204,8 +252,7 @@ def check_menus():
     command("xdotool", "key", "Escape")
     find("Unstaged  (2)")
     find("Ready  ·  clone")
-    click(find("File list"))
-    command("xdotool", "key", "t")
+    menu_option("File list", 0)  # View as Tree
     find("sub")
     find("one")
     find("Ready  ·  clone")
@@ -219,15 +266,14 @@ def check_menus():
     find("Delete files")
     click(find("Cancel"))
     wait_for(lambda: all(window is None or window.getRole() not in (pyatspi.ROLE_DIALOG, pyatspi.ROLE_ALERT) for window in app))
-    find("Ready  ·  clone")
+    return_to_clone()
     assert (clone / "sub/one").exists()
     shortcut("ctrl+a")
     click(find("Stage"))
     find("Staged  (2)")
     assert command("git", "diff", "--cached", "--name-only", cwd=clone).splitlines() == ["sub/one", "sub/two"]
     find("Ready  ·  clone")
-    click(find("File list"))
-    command("xdotool", "key", "l")
+    menu_option("File list", 1)  # View as List
     wait_for(lambda: not settings().get("file_list", {}).get("tree"))
     find("Ready  ·  clone")
     draft()[0].queryEditableText().setTextContents("Subject")
@@ -265,24 +311,26 @@ def check_menus():
     wait_for(lambda: any("Choose an existing SSH key file" in node.name for node in descendants(app)))
     click(find("Cancel"))
     wait_for(lambda: all(window is None or window.name != "Global SSH keys" for window in app))
+    return_to_clone()
     lock = clone / ".git/index.lock"
     with lock.open("w"):
         menu("r", "c")
         click(find("Clean up"))
         wait_for(lambda: any("still uses index.lock" in node.name and "Ready" in node.name for node in descendants(app)))
         assert lock.exists()
+    return_to_clone()
     menu("r", "c")
     click(find("Clean up"))
     wait_for(lambda: any("Removed index.lock" in node.name and "Ready" in node.name for node in descendants(app)))
     assert not lock.exists()
     click(find("All commits"))
     find("Initial commit")
-    click(find("History"))
-    command("xdotool", "key", "f")
+    menu_option("History", 4)  # First Parent Only
     wait_for(lambda: settings().get("history", {}).get("first_parent"))
-    click(find("History"))
-    command("xdotool", "key", "f")
+    return_to_clone()
+    menu_option("History", 4)  # First Parent Only
     wait_for(lambda: not settings().get("history", {}).get("first_parent"))
+    return_to_clone()
     menu("r", "r")
     click(find("Remove"))
     find("Ready  ·  Renamed")
@@ -360,11 +408,7 @@ def check_conflict(repository):
     run_git("commit", "-qam", "Local version")
     assert subprocess.run(["git", "merge", "alternate"], cwd=repository).returncode == 1
     shortcut("F5")
-    diff = wait_for(lambda: next((node.queryText() for node in descendants(app)
-                                 if node.getRoleName() == "text" and "<<<<<<< HEAD" in node.queryText().getText(0, -1)
-                                 and node.getState().contains(pyatspi.STATE_SHOWING)), None))
-    x, y, width, height = diff.getCharacterExtents(2, pyatspi.WINDOW_COORDS)
-    command("xdotool", "mousemove", str(x + 2), str(y + height // 2), "click", "3")
+    right_click_diff_line("<<<<<<< HEAD")
     find("Take HEAD")
     find("Take alternate")
     click(find("Take Both (HEAD First)"))
@@ -455,12 +499,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
                              for node in descendants(app) if node.getRoleName() == "text"))
         click(find("Close"))
         wait_for(lambda: all(window is None or window.name != "Blame · example.txt" for window in app))
-        diff = wait_for(lambda: next((node.queryText() for node in descendants(app)
-                                     if node.getRoleName() == "text" and "+changed" in node.queryText().getText(0, -1)
-                                     and node.getState().contains(pyatspi.STATE_SHOWING)), None))
-        offset = diff.getText(0, -1).index("+changed")
-        x, y, width, height = diff.getCharacterExtents(offset, pyatspi.WINDOW_COORDS)
-        command("xdotool", "mousemove", str(x + 2), str(y + height // 2), "click", "3")
+        right_click_diff_line("+changed")
         click(find("Stage Block"))
         find("Staged  (1)")
         assert command("git", "diff", "--cached", "--name-only", cwd=git) == "example.txt"
