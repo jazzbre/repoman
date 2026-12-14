@@ -930,7 +930,7 @@ FAIL_WHEN = 'if std::env::var_os("REPOMAN_TEST_GATE").map(std::path::PathBuf::fr
 GATE_POINTS = [
     ("src/settings.rs", "pub fn open(", 'crate::gate("load");'),
     ("src/settings.rs", "pub fn save(", 'crate::gate("save");' + FAIL_WHEN.format(name="save").replace("Injected save failure", "Test write failure")),
-    ("src/ui/desktop.rs", "fn validate_keys(", 'crate::gate("keys");'),
+    ("src/settings.rs", "pub fn validate_keys(", 'crate::gate("keys");'),
     ("src/ui/working_files.rs", "pub fn build(", 'crate::gate("list");'),
     ("src/vcs/history.rs", "let detached_head = current_branch_index.is_none()", 'crate::gate(&format!("log-{}", repository.name()));' + FAIL_WHEN.format(name="log")),
     ("src/vcs/git.rs", "fn status(", 'crate::gate(&format!("scan-{}", repository.name()));' + FAIL_WHEN.format(name="status")),
