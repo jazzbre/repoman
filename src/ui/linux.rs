@@ -96,13 +96,14 @@ fn clear(container: &gtk::Box) {
 #[derive(Default)]
 struct Activity {
     bar: gtk::Label,
+    dialog: glib::WeakRef<gtk::Dialog>,
     running: RefCell<Vec<String>>,
     error: RefCell<String>,
     current: RefCell<String>,
 }
 
 impl Activity {
-    fn update(&self) {
+    fn details(&self) -> String {
         let jobs = self.running.borrow();
         let state = if jobs.is_empty() {
             format!("Ready  ·  {}", self.current.borrow())
@@ -111,14 +112,67 @@ impl Activity {
             jobs.join("    •    ")
         };
         let error = self.error.borrow();
-        let text = if error.is_empty() {
+        if error.is_empty() {
             state
         }
         else {
             format!("{error}    ·    {state}")
-        };
-        self.bar.set_tooltip_text(Some(&text));
+        }
+    }
+
+    fn update(&self) {
+        let text = self.details();
+        self.bar.set_tooltip_text(Some(&format!("{text}\nClick to open the activity log.")));
         self.bar.set_text(&text.replace('\n', " "));
+    }
+
+    fn show_log(&self, owner: &gtk::ApplicationWindow) {
+        if let Some(dialog) = self.dialog.upgrade() {
+            dialog.present();
+            return;
+        }
+        let dialog = gtk::Dialog::builder()
+            .title("Activity")
+            .transient_for(owner)
+            .destroy_with_parent(true)
+            .default_width(840)
+            .default_height(500)
+            .build();
+        self.dialog.set(Some(&dialog));
+        let report = gtk::TextView::builder()
+            .editable(false)
+            .monospace(true)
+            .left_margin(12)
+            .top_margin(10)
+            .build();
+        let buffer = report.buffer();
+        buffer.set_text(&format!("{}\n\nCommands, newest first\n\n", self.details()));
+        dialog.content_area().append(&scroll(&report));
+        dialog.add_button("Close", gtk::ResponseType::Close);
+        dialog.set_default_response(gtk::ResponseType::Close);
+        dialog.connect_response(|dialog, _| dialog.destroy());
+        dialog.present();
+
+        let buffer = buffer.downgrade();
+        background(
+            || Ok(crate::vcs::activity_report().replace("\r\n", "\n")),
+            move |result| {
+                let commands = result.unwrap_or_else(|error| error);
+                let mut start = 0;
+                glib::idle_add_local(move || {
+                    let Some(buffer) = buffer.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    let mut end = (start + 16384).min(commands.len());
+                    while !commands.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    buffer.insert(&mut buffer.end_iter(), &commands[start..end]);
+                    start = end;
+                    glib::ControlFlow::from(end < commands.len())
+                });
+            },
+        );
     }
 
     fn task<T: Send + 'static>(
@@ -257,8 +311,13 @@ impl Desktop {
         let bar = &desktop.activity.bar;
         bar.set_xalign(0.);
         bar.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        bar.add_css_class("status");
-        root.append(bar);
+        let app = desktop.clone();
+        let status = button("", move || app.activity.show_log(&app.window));
+        status.set_child(Some(bar));
+        status.add_css_class("status");
+        status.set_cursor_from_name(Some("pointer"));
+        status.update_property(&[gtk::accessible::Property::Label("Activity log")]);
+        root.append(&status);
         window.set_child(Some(&root));
         desktop.show_active();
         let paths: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
@@ -405,6 +464,9 @@ impl Desktop {
                 app.show_active();
             }));
         }
+        items.append(&gtk::Separator::new(Horizontal));
+        let app = self.clone();
+        item(&items, "Activity log…", move || app.activity.show_log(&app.window));
         menu.set_child(Some(&items));
         self.workspaces.set_popover(Some(&menu));
         clear(&self.tools);

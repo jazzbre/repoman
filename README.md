@@ -18,6 +18,8 @@ To build the installer, install `fakeroot dpkg-dev ffmpeg desktop-file-utils` an
 
 Drop local directories on the repository tab strip or pass them on the command line. **Local changes** supports Git staging, SVN additions and commits. The preview switches between side-by-side and unified diffs. **All commits** shows the graph and the **Commit**, **Changes** and **File Tree** tabs. Click a branch to browse it. Right-click a branch, file or commit for actions such as checkout, file history and soft reset. Git Pull and Push use the current branch's upstream.
 
+Click the status bar or choose **Activity log…** from the workspace menu to see the current status and the last 300 Git and SVN commands, newest first. You can keep working while the report is open. Close and reopen it for a fresh snapshot.
+
 **Appearance** offers Dark, Light and Repo colors with separate interface and diff fonts. RepoMan restores window size, maximized state, pane dividers, active workspace, repository and selections on a normal exit. The desktop compositor controls window placement.
 
 | Linux shortcut | Action |

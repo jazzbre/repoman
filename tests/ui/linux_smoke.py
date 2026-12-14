@@ -67,6 +67,39 @@ def open_repository_dialog():
     return dialog
 
 
+def activity_report():
+    dialog = find("Activity")
+    view = next(node for node in descendants(dialog) if node.getRole() == pyatspi.ROLE_TEXT)
+    assert not view.getState().contains(pyatspi.STATE_EDITABLE)
+    return view.queryText().getText(0, -1)
+
+
+def check_activity_log():
+    command("git", "remote", "add", "origin", str(root / "missing-remote.git"), cwd=git)
+    click(find("Fetch"))
+    status = wait_for(lambda: next((node for node in descendants(app)
+                                    if "missing-remote.git" in node.name and "Ready" in node.name), None))
+    click(status)
+    wait_for(lambda: " fetch" in activity_report() and "status --porcelain" in activity_report())
+    report = activity_report()
+    details, commands = report.split("Commands, newest first")
+    assert "missing-remote.git" in details and "git-demo" in details
+    assert "exit 128" in commands and "missing-remote.git" in commands
+    assert commands.index(" fetch") < commands.rindex("status --porcelain")
+    shortcut("ctrl+Tab")
+    find("Ready  ·  svn-demo")
+    assert activity_report() == report
+    click(find("Close"))
+    wait_for(lambda: all(window is None or window.name != "Activity" for window in app))
+    click(find("Personal"))
+    click(find("Activity log…"))
+    wait_for(lambda: "Ready  ·  svn-demo" in activity_report())
+    click(find("Close"))
+    wait_for(lambda: all(window is None or window.name != "Activity" for window in app))
+    click(find("git-demo"))
+    find("Ready  ·  git-demo")
+
+
 def commit(button, message):
     entry = wait_for(lambda: next((node for node in descendants(find(button).parent)
                                    if node.getState().contains(pyatspi.STATE_EDITABLE)), None))
@@ -115,6 +148,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         find("Working copy  (1)")
         click(find("git-demo"))
         find("Unstaged  (1)")
+        check_activity_log()
         click(wait_for(lambda: next((node for node in descendants(app) if node.name.endswith("example.txt")), None)))
         wait_for(lambda: any("+changed" in node.queryText().getText(0, -1)
                              for node in descendants(app) if node.getRoleName() == "text"))
@@ -202,7 +236,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         find("example.txt")
         wait_for(lambda: any(node.queryText().getText(0, -1).strip() == "initial"
                              for node in descendants(app) if node.getRoleName() == "text"))
-        print("Open repository, Git, SVN, split and unified diffs, history, checkout, shortcuts, hidden SSH keys, settings and session restoration passed")
+        print("Open repository, activity log, Git, SVN, split and unified diffs, history, checkout, shortcuts, hidden SSH keys, settings and session restoration passed")
     except Exception:
         if process.poll() is None and "app" in globals():
             print([(node.getRoleName(), node.name) for node in descendants(app) if node.name])
