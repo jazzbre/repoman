@@ -41,7 +41,7 @@ def find(name):
 
 
 def click(node):
-    if node.getRoleName() == "push button":
+    if node.getRole() == pyatspi.ROLE_PUSH_BUTTON and node.queryAction().nActions:
         assert node.queryAction().doAction(0)
         return
     bounds = node.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
@@ -53,6 +53,18 @@ def shortcut(keys):
     window = command("xdotool", "search", "--onlyvisible", "--pid", str(process.pid),
                      "--name", "^RepoMan$").splitlines()[0]
     command("xdotool", "windowfocus", window, "key", "--clearmodifiers", keys)
+
+
+def repository_dialog():
+    return next((window for window in app if window is not None and window.name == "Open repository"), None)
+
+
+def open_repository_dialog():
+    click(find("Open repository"))
+    dialog = wait_for(repository_dialog)
+    window = command("xdotool", "search", "--onlyvisible", "--name", "^Open repository$")
+    command("xdotool", "windowfocus", window)
+    return dialog
 
 
 def commit(button, message):
@@ -83,9 +95,20 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
     command("svn", "checkout", "-q", (root / "server").as_uri(), svn)
     (svn / "sample.txt").write_text("sample\n")
     desktop = pyatspi.Registry.getDesktop(0)
-    process = subprocess.Popen([sys.argv[1], git, svn])
+    process = subprocess.Popen([sys.argv[1], git])
     try:
         app = wait_for(lambda: next((item for item in desktop if item.get_process_id() == process.pid), None))
+        find("Ready  ·  git-demo")
+        open_repository_dialog()
+        command("xdotool", "key", "Escape")
+        wait_for(lambda: repository_dialog() is None)
+        dialog = open_repository_dialog()
+        command("xdotool", "key", "ctrl+l")
+        location = wait_for(lambda: next((node for node in descendants(dialog)
+                                          if node.getState().contains(pyatspi.STATE_EDITABLE)
+                                          and node.getState().contains(pyatspi.STATE_FOCUSED)), None))
+        location.queryEditableText().setTextContents(str(svn))
+        command("xdotool", "key", "Return")
         find("Working copy  (1)")
         click(find("git-demo"))
         find("Unstaged  (1)")
@@ -167,7 +190,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         find("example.txt")
         wait_for(lambda: any(node.queryText().getText(0, -1).strip() == "initial"
                              for node in descendants(app) if node.getRoleName() == "text"))
-        print("Git, SVN, split and unified diffs, history, checkout, shortcuts, settings and session restoration passed")
+        print("Open repository, Git, SVN, split and unified diffs, history, checkout, shortcuts, settings and session restoration passed")
     except Exception:
         if process.poll() is None and "app" in globals():
             print([(node.getRoleName(), node.name) for node in descendants(app) if node.name])

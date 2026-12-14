@@ -301,15 +301,14 @@ impl Desktop {
             .accept_label("Open")
             .build();
         let app = self.clone();
-        dialog.connect_response(move |dialog, response| {
-            if response == gtk::ResponseType::Accept {
+        glib::spawn_future_local(async move {
+            if dialog.run_future().await == gtk::ResponseType::Accept {
                 if let Some(path) = dialog.file().and_then(|file| file.path()) {
                     app.open(vec![path]);
                 }
             }
             dialog.destroy();
         });
-        dialog.show();
     }
 
     fn open(self: &Rc<Self>, paths: Vec<PathBuf>) {
