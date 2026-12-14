@@ -95,6 +95,7 @@ fn ssh_executable() -> &'static Path {
 }
 
 pub struct Client {
+    kind: ProviderKind,
     command: Command,
     #[cfg(windows)]
     authentication: Option<Result<crate::ssh::Registration, String>>,
@@ -192,6 +193,7 @@ impl Client {
             }
         }
         Self {
+            kind,
             command,
             #[cfg(windows)]
             authentication,
@@ -247,8 +249,25 @@ impl Client {
         entries.push_back(entry);
     }
 
-    fn record_launch_failure(&self, started: Instant, error: &io::Error) {
-        self.record(started, format!("could not start: {error}"), &[]);
+    fn launch_error(&self, started: Instant, error: io::Error) -> String {
+        let program = self.command.get_program().to_string_lossy();
+        let message = if let Some(folder) = self.command.get_current_dir().filter(|path| !path.is_dir()) {
+            format!("Working folder {} is unavailable. Check the path and permissions.", folder.display())
+        }
+        else if error.kind() == io::ErrorKind::NotFound {
+            let install = match self.kind {
+                ProviderKind::Git if cfg!(windows) => "Install Git for Windows with command-line support.",
+                ProviderKind::Git => "Install Git (Ubuntu: sudo apt install git).",
+                ProviderKind::Svn if cfg!(windows) => "Install the Subversion command-line tools (svn.exe).",
+                ProviderKind::Svn => "Install Subversion (Ubuntu: sudo apt install subversion).",
+            };
+            format!("{program} was not found on PATH. {install} Retry after installation. Restart RepoMan if PATH changed.")
+        }
+        else {
+            format!("Could not start {program}. {error}")
+        };
+        self.record(started, format!("could not start: {message}"), &[]);
+        message
     }
 
     pub fn output(&mut self) -> Outcome<Vec<u8>> {
@@ -261,10 +280,7 @@ impl Client {
 
     fn output_accepting(&mut self, exit_codes: &[i32]) -> Outcome<Vec<u8>> {
         let started = Instant::now();
-        let output = self.command.output().map_err(|error| {
-            self.record_launch_failure(started, &error);
-            self.launch_error(error)
-        })?;
+        let output = self.command.output().map_err(|error| self.launch_error(started, error))?;
         self.record_exit(started, output.status, &output.stderr);
         if !output.status.code().is_some_and(|code| exit_codes.contains(&code)) {
             return Err(self.failure(&output));
@@ -279,10 +295,7 @@ impl Client {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| {
-                self.record_launch_failure(started, &error);
-                self.launch_error(error)
-            })?;
+            .map_err(|error| self.launch_error(started, error))?;
         let mut stdout = child.stdout.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
         let errors = std::thread::spawn(move || {
@@ -336,10 +349,7 @@ impl Client {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| {
-                self.record_launch_failure(started, &error);
-                self.launch_error(error)
-            })?;
+            .map_err(|error| self.launch_error(started, error))?;
         let mut stdin = child.stdin.take().unwrap();
         std::thread::scope(|scope| {
             let written = scope.spawn(move || stdin.write_all(input));
@@ -370,10 +380,7 @@ impl Client {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| {
-                self.record_launch_failure(started, &error);
-                self.launch_error(error)
-            })?;
+            .map_err(|error| self.launch_error(started, error))?;
         let mut stdout = child.stdout.take().unwrap();
         let result = std::thread::scope(|scope| {
             let reader = scope.spawn(move || -> io::Result<Vec<u8>> {
@@ -429,10 +436,6 @@ impl Client {
         }
         command_error(&output.stderr, &output.stdout)
     }
-
-    fn launch_error(&self, error: io::Error) -> String {
-        format!("Could not start {}. Check that the command-line client is installed and the working folder is available.\n{error}", self.command.get_program().to_string_lossy())
-    }
 }
 
 fn command_error(stderr: &[u8], stdout: &[u8]) -> String {
@@ -444,6 +447,21 @@ fn command_error(stderr: &[u8], stdout: &[u8]) -> String {
     })
     .trim()
     .to_owned();
+    if details.contains("git-lfs: not found") || details.contains("git-lfs: command not found")
+        || details.contains("'lfs' is not a git command") {
+        return format!("{}\n{details}", super::lfs::INSTALL_GUIDE);
+    }
+    if details.contains("cannot run ssh: No such file or directory")
+        || details.contains("ssh: not found") || details.contains("ssh: command not found")
+        || details.contains("Can't create tunnel") && details.contains("No such file or directory") && details.contains("ssh") {
+        let guide = if cfg!(windows) {
+            "Enable OpenSSH Client in Windows Optional Features and check PATH."
+        }
+        else {
+            "Install the OpenSSH client (Ubuntu: sudo apt install openssh-client)."
+        };
+        return format!("SSH could not start. {guide}\n{details}");
+    }
     if details.is_empty() {
         "The repository command failed.".into()
     }
@@ -455,5 +473,32 @@ fn command_error(stderr: &[u8], stdout: &[u8]) -> String {
     }
     else {
         details
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_folder_is_not_a_missing_client() {
+        let directory = tempfile::tempdir().unwrap();
+        let client = Client::new(ProviderKind::Git, &directory.path().join("removed"), &[]);
+        let message = client.launch_error(Instant::now(), io::ErrorKind::NotFound.into());
+        assert!(message.contains("Working folder"));
+        assert!(!message.contains("Install"));
+    }
+
+    #[test]
+    fn missing_helpers_keep_the_original_error() {
+        for (error, tool) in [
+            ("error: cannot run ssh: No such file or directory", "OpenSSH"),
+            ("git-lfs filter-process: 1: git-lfs: not found", "Git LFS"),
+        ] {
+            let message = command_error(error.as_bytes(), &[]);
+            assert!(message.contains(tool) && message.contains(error));
+        }
+        let denied = "git@example.org: Permission denied (publickey).";
+        assert_eq!(command_error(denied.as_bytes(), &[]), denied);
     }
 }

@@ -15,7 +15,8 @@ mod process;
 pub use process::activity_report;
 mod svn;
 
-pub use git::{open_merge_tool, UntrustedFolder};
+pub use git::open_merge_tool;
+pub use git::UntrustedFolder;
 
 pub fn compile_search(text: &str, regex: bool) -> Result<Option<regex::Regex>, String> {
     if text.is_empty() {
@@ -97,6 +98,30 @@ pub struct RemoteCheckout {
 }
 
 impl RemoteCheckout {
+    pub const PROVIDERS: [ProviderKind; 2] = [ProviderKind::Git, ProviderKind::Svn];
+
+    pub fn suggested_folder(url: &str) -> String {
+        submodules::suggested_path(url.split(['?', '#']).next().unwrap_or_default())
+    }
+
+    pub fn from_fields(kind: ProviderKind, url: &str, parent: &str, name: &str) -> Result<Self, &'static str> {
+        let url = url.trim();
+        let parent = Path::new(parent.trim().trim_matches('"'));
+        let name = name.trim();
+        if url.is_empty() || url.starts_with('-') {
+            return Err("Enter the repository URL.");
+        }
+        if !parent.is_absolute() {
+            return Err("Choose an absolute path for the parent folder.");
+        }
+        if name.is_empty() || name.ends_with('.') || name.chars().any(|character| {
+            character.is_control() || r#"<>:"/\|?*"#.contains(character)
+        }) {
+            return Err("Enter a new folder name without a path or a trailing period.");
+        }
+        Ok(Self { kind, url: url.into(), destination: parent.join(name) })
+    }
+
     pub fn run(&self, keys: &[PathBuf]) -> Outcome<Repository> {
         let parent = self.destination.parent().ok_or("Choose a parent folder.")?;
         let name = self.destination.file_name().ok_or("Enter a folder name.")?;
@@ -124,6 +149,19 @@ pub struct Repository {
 }
 
 impl Repository {
+    pub fn detect_folders(folders: &[PathBuf]) -> (Vec<Self>, Vec<String>) {
+        let mut repositories = Vec::new();
+        let mut errors = Vec::new();
+        for folder in folders {
+            match Self::detect(folder) {
+                Ok(repository) => repositories.push(repository),
+                Err(error) => errors.push(format!("Could not open {}. {error}", folder.display())),
+            }
+        }
+        (repositories, errors)
+    }
+
+
     pub fn detect(directory: &Path) -> Outcome<Self> {
         let directory = dunce::canonicalize(directory).map_err(|error| error.to_string())?;
         if !directory.is_dir() {
@@ -241,10 +279,10 @@ pub fn has_conflict_markers(path: &Path) -> bool {
     false
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub in_progress: Option<InProgress>,
-    pub lfs: bool,
+    pub lfs: lfs::Availability,
     pub includes_ignored: bool,
     pub reference: String,
     pub changes: Vec<Change>,
@@ -259,7 +297,7 @@ impl Snapshot {
         }
         Self {
             in_progress: None,
-            lfs: false,
+            lfs: lfs::Availability::Unused,
             includes_ignored,
             reference,
             changes,
@@ -470,4 +508,22 @@ fn new_file_preview(root: &Path, change: &Change) -> Outcome<String> {
         preview.push_str("\n[Preview truncated]");
     }
     Ok(preview)
+}
+
+#[cfg(test)]
+mod checkout_tests {
+    use super::*;
+
+    #[test]
+    fn checkout_suggests_a_name_and_requires_a_single_destination_folder() {
+        let url = "ssh://example.org/group/project.git/?branch=main";
+        assert_eq!(RemoteCheckout::suggested_folder(url), "project");
+        let parent = std::env::current_dir().unwrap();
+        let checkout = |url, name| RemoteCheckout::from_fields(ProviderKind::Git, url, parent.to_str().unwrap(), name);
+        assert_eq!(checkout(url, "project").unwrap().destination, parent.join("project"));
+        assert!(checkout("--help", "project").is_err());
+        for invalid in ["", ".", "..", "sub/path", r"sub\path", "project."] {
+            assert!(checkout(url, invalid).is_err());
+        }
+    }
 }

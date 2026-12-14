@@ -1,20 +1,30 @@
 #[cfg(any(windows, target_os = "linux"))]
+mod activity;
+#[cfg(any(windows, target_os = "linux"))]
 mod palette;
 #[cfg(any(windows, target_os = "linux"))]
 mod browser;
 #[cfg(any(windows, target_os = "linux"))]
+mod references;
+#[cfg(any(windows, target_os = "linux"))]
 mod diff;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod conflicts;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod controls;
+#[cfg(any(windows, target_os = "linux"))]
+mod context;
+#[cfg(any(windows, target_os = "linux"))]
+mod commands;
 #[cfg(windows)]
 mod desktop;
 #[cfg(any(windows, target_os = "linux"))]
 mod working_files;
 #[cfg(target_os = "linux")]
-#[path = "linux.rs"]
-mod platform;
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as platform;
 #[cfg(windows)]
 #[path = "windows/native.rs"]
 mod platform;

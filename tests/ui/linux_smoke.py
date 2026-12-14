@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -49,6 +50,12 @@ def click(node):
             str(bounds.y + bounds.height // 2), "click", "1")
 
 
+def right_click(node):
+    bounds = node.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+    command("xdotool", "mousemove", str(bounds.x + min(12, bounds.width // 2)),
+            str(bounds.y + bounds.height // 2), "click", "3")
+
+
 def shortcut(keys):
     window = command("xdotool", "search", "--onlyvisible", "--pid", str(process.pid),
                      "--name", "^RepoMan$").splitlines()[0]
@@ -74,11 +81,249 @@ def activity_report():
     return view.queryText().getText(0, -1)
 
 
+def menu(group, key):
+    shortcut("alt+" + group)
+    command("xdotool", "key", key)
+
+
+def editors(widget):
+    return [node for node in descendants(widget) if node.getState().contains(pyatspi.STATE_EDITABLE)]
+
+
+def check_commit_selection():
+    row = find("Updated example")
+    while row.getRoleName() != "list item":
+        row = row.parent
+    commits = row.parent
+    selection = commits.querySelection()
+
+    def select(index, expected, *modifiers):
+        for key in modifiers:
+            command("xdotool", "keydown", key)
+        try:
+            click(commits[index])
+        finally:
+            for key in reversed(modifiers):
+                command("xdotool", "keyup", key)
+        selected = {i for i in range(commits.childCount) if selection.isChildSelected(i)}
+        assert selected == expected, (index, modifiers, selected, expected)
+
+    select(1, {1})
+    select(0, {0})
+    select(2, {0, 2}, "Control_L")
+    select(2, {0}, "Control_L")
+    select(1, {1})
+    select(3, {1, 2, 3}, "Shift_L")
+    select(0, {0})
+    select(2, {0, 2}, "Control_L")
+    select(3, {0, 2, 3}, "Control_L", "Shift_L")
+    select(0, {0})
+    select(1, {0, 1}, "Control_L")
+    right_click(commits[0])
+    find("Copy 2 SHAs")
+    find("Cherry-pick 2 Commits…")
+    command("xdotool", "key", "Escape")
+    select(0, {0})
+
+
+def check_menus():
+    def settings():
+        return json.loads((root / "config/repoman/workspaces.json").read_text())
+
+    def draft():
+        return editors(find("Commit staged").parent)
+
+    def draft_text():
+        return [node.queryText().getText(0, node.queryText().characterCount) for node in draft()]
+
+    assert [node.name for node in descendants(app) if node.getRole() == pyatspi.ROLE_MENU_ITEM][:4] == [
+        "Workspace", "Repository", "SSH keys", "Appearance"]
+    menu("w", "n")
+    editors(find("New workspace"))[0].queryEditableText().setTextContents("Trial")
+    click(find("Create"))
+    find("Ready  ·  Trial")
+    menu("w", "r")
+    editors(find("Rename workspace"))[0].queryEditableText().setTextContents("Renamed")
+    click(find("Rename"))
+    find("Ready  ·  Renamed")
+    menu("w", "a")
+    url, parent, folder = editors(find("Add from URL"))
+    url.queryEditableText().setTextContents(git.as_uri())
+    wait_for(lambda: folder.queryText().getText(0, folder.queryText().characterCount) == git.name)
+    folder.queryEditableText().setTextContents("clone")
+    click(find("Clone"))
+    clone = root / "clone"
+    find("Ready  ·  clone")
+    click(find("Pull"))
+    pull = wait_for(lambda: next((window for window in app if window and window.name == "Pull"), None))
+    confirm = wait_for(lambda: next((node for node in descendants(pull)
+                                     if node.name == "Pull" and node.getRole() == pyatspi.ROLE_PUSH_BUTTON), None))
+    click(confirm)
+    wait_for(lambda: all(window is None or window.name != "Pull" for window in app))
+    find("Ready  ·  clone")
+    for target, actions in [
+        ("Remotes", ["Add Remote…"]),
+        ("origin", ["Fetch origin", "Prune origin", "Edit URL of origin…", "Remove origin…"]),
+        ("Submodules", ["Add Submodule…", "Update All Submodules"]),
+        ("Worktrees", ["New Worktree…", "Prune Worktrees"]),
+        ("Stashes", ["Stash Changes…"]),
+    ]:
+        heading = wait_for(lambda: next((node for node in descendants(app)
+                                         if node.getRole() == pyatspi.ROLE_LABEL and node.name == target), None))
+        right_click(heading)
+        for action in actions:
+            find(action)
+        command("xdotool", "key", "Escape")
+    click(find("New Branch"))
+    find("New branch")
+    click(find("Cancel"))
+    click(find("Reflog"))
+    wait_for(lambda: any(node.name.startswith("clone: from ") for node in descendants(app)))
+    click(wait_for(lambda: next((node for node in descendants(app) if node.name.startswith("Local changes")), None)))
+    check_conflict(clone)
+    find("Ready  ·  clone")
+    (clone / "sub").mkdir()
+    for filename in ("one", "two"):
+        (clone / "sub" / filename).write_text("new")
+    menu("r", "f")
+    find("Unstaged  (2)")
+    find("Ready  ·  clone")
+    shortcut("ctrl+f")
+    command("xdotool", "type", "one")
+    find("Unstaged  (1 of 2)")
+    command("xdotool", "key", "Return")
+    wait_for(lambda: settings().get("searches", {}).get("files", [{}])[0].get("text") == "one")
+    command("xdotool", "key", "Escape")
+    find("Unstaged  (2)")
+    command("xdotool", "key", "Down")
+    wait_for(lambda: any(node.name == "one" and node.getRole() == pyatspi.ROLE_PUSH_BUTTON
+                         and node.getState().contains(pyatspi.STATE_SHOWING) for node in descendants(app)))
+    command("xdotool", "key", "Return")
+    find("Unstaged  (1 of 2)")
+    shortcut("ctrl+f")
+    command("xdotool", "key", "Escape")
+    find("Unstaged  (2)")
+    find("Ready  ·  clone")
+    click(find("File list"))
+    command("xdotool", "key", "t")
+    find("sub")
+    find("one")
+    find("Ready  ·  clone")
+    right_click(find("one"))
+    find("Ignore one")
+    find("Ignore Folder sub/")
+    delete = find("Delete…")
+    while delete.getRole() != pyatspi.ROLE_PUSH_BUTTON:
+        delete = delete.parent
+    click(delete)
+    find("Delete files")
+    click(find("Cancel"))
+    wait_for(lambda: all(window is None or window.getRole() not in (pyatspi.ROLE_DIALOG, pyatspi.ROLE_ALERT) for window in app))
+    find("Ready  ·  clone")
+    assert (clone / "sub/one").exists()
+    shortcut("ctrl+a")
+    click(find("Stage"))
+    find("Staged  (2)")
+    assert command("git", "diff", "--cached", "--name-only", cwd=clone).splitlines() == ["sub/one", "sub/two"]
+    find("Ready  ·  clone")
+    click(find("File list"))
+    command("xdotool", "key", "l")
+    wait_for(lambda: not settings().get("file_list", {}).get("tree"))
+    find("Ready  ·  clone")
+    draft()[0].queryEditableText().setTextContents("Subject")
+    draft()[1].queryEditableText().setTextContents("Body")
+    menu("a", "s")
+    wait_for(lambda: draft_text() == ["Subject\n\nBody"])
+    menu("a", "s")
+    wait_for(lambda: draft_text() == ["Subject", "Body"])
+    click(find("Amend"))
+    find("Amend last commit")
+    find("Ready  ·  clone")
+    click(find("Amend"))
+    wait_for(lambda: draft_text() == ["Subject", "Body"])
+    click(find("Push after commit"))
+    wait_for(lambda: settings().get("commit", {}).get("push_after_commit"))
+    click(find("Push after commit"))
+    wait_for(lambda: not settings().get("commit", {}).get("push_after_commit"))
+    destination = root / "push.git"
+    command("git", "init", "--bare", "-q", destination)
+    command("git", "remote", "set-url", "--push", "origin", str(destination), cwd=clone)
+    click(find("Commit and Push"))
+    branch = command("git", "branch", "--show-current", cwd=clone)
+    wait_for(lambda: (destination / "refs/heads" / branch).exists())
+    assert command("git", "log", "-1", "--format=%s", branch, cwd=destination) == "Subject"
+    find("Ready  ·  clone")
+    command("git", "bisect", "start", "HEAD", "HEAD~3", cwd=clone)
+    shortcut("F5")
+    click(find("Reset"))
+    wait_for(lambda: not (clone / ".git/BISECT_START").exists())
+    find("Ready  ·  clone")
+    menu("s", "g")
+    keys_dialog = find("Global SSH keys")
+    editors(keys_dialog)[0].queryEditableText().setTextContents(str(root / "missing-key"))
+    click(find("Save"))
+    wait_for(lambda: any("Choose an existing SSH key file" in node.name for node in descendants(app)))
+    click(find("Cancel"))
+    wait_for(lambda: all(window is None or window.name != "Global SSH keys" for window in app))
+    lock = clone / ".git/index.lock"
+    with lock.open("w"):
+        menu("r", "c")
+        click(find("Clean up"))
+        wait_for(lambda: any("still uses index.lock" in node.name and "Ready" in node.name for node in descendants(app)))
+        assert lock.exists()
+    menu("r", "c")
+    click(find("Clean up"))
+    wait_for(lambda: any("Removed index.lock" in node.name and "Ready" in node.name for node in descendants(app)))
+    assert not lock.exists()
+    click(find("All commits"))
+    find("Initial commit")
+    click(find("History"))
+    command("xdotool", "key", "f")
+    wait_for(lambda: settings().get("history", {}).get("first_parent"))
+    click(find("History"))
+    command("xdotool", "key", "f")
+    wait_for(lambda: not settings().get("history", {}).get("first_parent"))
+    menu("r", "r")
+    click(find("Remove"))
+    find("Ready  ·  Renamed")
+    assert clone.exists()
+    menu("w", "m")
+    click(find("Remove"))
+    find("Ready  ·  git-demo")
+    menu("r", "g")
+    find("Activity")
+    click(find("Close"))
+    wait_for(lambda: all(window is None or window.name != "Activity" for window in app))
+
+
 def check_activity_log():
     command("git", "remote", "add", "origin", str(root / "missing-remote.git"), cwd=git)
+    command("git", "config", "remote.origin.uploadpack",
+            'for i in $(seq 1 200); do [ -f .git/release-fetch ] && break; sleep 0.05; done; git upload-pack', cwd=git)
     click(find("Fetch"))
+    def fetching():
+        return any("Fetching git-demo" in node.name for node in descendants(app))
+    def visible_spinners():
+        return {node.name for node in descendants(app)
+                if node.name.startswith("Working in ") and node.getState().contains(pyatspi.STATE_SHOWING)}
+
+    expected = {"Working in repository git-demo", "Working in workspace Personal"}
+    wait_for(fetching)
+    wait_for(lambda: visible_spinners() == expected)
+    menu("r", "c")
+    assert not any(node.name == "Clean up" for node in descendants(app))
+    command("xdotool", "key", "Escape")
+    shortcut("ctrl+Tab")
+    find("Working copy  (1)")
+    assert fetching()
+    wait_for(lambda: visible_spinners() == expected)
+    shortcut("ctrl+Tab")
+    find("Unstaged  (1)")
+    (git / ".git/release-fetch").touch()
+    command("git", "config", "--unset", "remote.origin.uploadpack", cwd=git)
     status = wait_for(lambda: next((node for node in descendants(app)
                                     if "missing-remote.git" in node.name and "Ready" in node.name), None))
+    wait_for(lambda: not visible_spinners())
     click(status)
     wait_for(lambda: " fetch" in activity_report() and "status --porcelain" in activity_report())
     report = activity_report()
@@ -100,10 +345,49 @@ def check_activity_log():
     find("Ready  ·  git-demo")
 
 
+def check_conflict(repository):
+    filename = repository / "example.txt"
+    def run_git(*args):
+        return command("git", *args, cwd=repository)
+    run_git("config", "user.name", "Linux Test")
+    run_git("config", "user.email", "test@example.org")
+    branch = run_git("branch", "--show-current")
+    run_git("switch", "-qc", "alternate")
+    filename.write_text("alternate text\n")
+    run_git("commit", "-qam", "Other version")
+    run_git("switch", "-q", branch)
+    filename.write_text("local text\n")
+    run_git("commit", "-qam", "Local version")
+    assert subprocess.run(["git", "merge", "alternate"], cwd=repository).returncode == 1
+    shortcut("F5")
+    diff = wait_for(lambda: next((node.queryText() for node in descendants(app)
+                                 if node.getRoleName() == "text" and "<<<<<<< HEAD" in node.queryText().getText(0, -1)
+                                 and node.getState().contains(pyatspi.STATE_SHOWING)), None))
+    x, y, width, height = diff.getCharacterExtents(2, pyatspi.WINDOW_COORDS)
+    command("xdotool", "mousemove", str(x + 2), str(y + height // 2), "click", "3")
+    find("Take HEAD")
+    find("Take alternate")
+    click(find("Take Both (HEAD First)"))
+    wait_for(lambda: filename.read_text() == "local text\nalternate text\n")
+    wait_for(lambda: any("Ready" in node.name for node in descendants(app)))
+    right_click(find("example.txt"))
+    find("Resolve Using Mine…")
+    find("Resolve Using Theirs…")
+    click(find("Mark as Resolved"))
+    wait_for(lambda: run_git("ls-files", "-u") == "")
+    wait_for(lambda: any("Ready" in node.name for node in descendants(app)))
+    click(find("Abort…"))
+    click(find("Abort"))
+    wait_for(lambda: not (repository / ".git/MERGE_HEAD").exists())
+    find("Unstaged  (0)")
+
+
 def commit(button, message):
     entry = wait_for(lambda: next((node for node in descendants(find(button).parent)
                                    if node.getState().contains(pyatspi.STATE_EDITABLE)), None))
+    assert not find(button).getState().contains(pyatspi.STATE_SENSITIVE)
     entry.queryEditableText().setTextContents(message)
+    wait_for(lambda: find(button).getState().contains(pyatspi.STATE_SENSITIVE))
     click(find(button))
 
 
@@ -125,6 +409,8 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
     (git / "example.txt").write_text("initial\n")
     command("git", "add", "example.txt", cwd=git)
     command("git", "commit", "-qm", "Initial commit", cwd=git)
+    for subject in ("First checkpoint", "Second checkpoint"):
+        command("git", "commit", "--allow-empty", "-qm", subject, cwd=git)
     command("git", "branch", "feature", cwd=git)
     (git / "example.txt").write_text("changed\n")
     command("svnadmin", "create", root / "server")
@@ -135,6 +421,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
     try:
         app = wait_for(lambda: next((item for item in desktop if item.get_process_id() == process.pid), None))
         find("Ready  ·  git-demo")
+        check_menus()
         open_repository_dialog()
         command("xdotool", "key", "Escape")
         wait_for(lambda: repository_dialog() is None)
@@ -158,7 +445,23 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         find("Ready  ·  git-demo")
         wait_for(lambda: any("+changed" in node.queryText().getText(0, -1)
                              for node in descendants(app) if node.getRoleName() == "text"))
-        click(find("Stage"))
+        right_click(find("example.txt"))
+        find("Stash Selected Files…")
+        find("Discard Unstaged Changes…")
+        find("Save as Patch…")
+        click(find("Blame example.txt"))
+        find("Blame · example.txt")
+        wait_for(lambda: any(" │ changed" in node.queryText().getText(0, -1)
+                             for node in descendants(app) if node.getRoleName() == "text"))
+        click(find("Close"))
+        wait_for(lambda: all(window is None or window.name != "Blame · example.txt" for window in app))
+        diff = wait_for(lambda: next((node.queryText() for node in descendants(app)
+                                     if node.getRoleName() == "text" and "+changed" in node.queryText().getText(0, -1)
+                                     and node.getState().contains(pyatspi.STATE_SHOWING)), None))
+        offset = diff.getText(0, -1).index("+changed")
+        x, y, width, height = diff.getCharacterExtents(offset, pyatspi.WINDOW_COORDS)
+        command("xdotool", "mousemove", str(x + 2), str(y + height // 2), "click", "3")
+        click(find("Stage Block"))
         find("Staged  (1)")
         assert command("git", "diff", "--cached", "--name-only", cwd=git) == "example.txt"
         commit("Commit staged", "Updated example")
@@ -167,10 +470,22 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         click(find("All commits"))
         wait_for(lambda: any("Initial commit" in node.name for node in descendants(app)))
         find("Ready  ·  git-demo")
-        row = find("Updated example").parent
-        while row.getRoleName() != "list item":
-            row = row.parent
-        row.parent.querySelection().selectChild(row.getIndexInParent())
+        check_commit_selection()
+        right_click(find("Updated example"))
+        find("Cherry-pick Commit…")
+        find("Bisect: Mark Good")
+        click(find("New Tag Here…"))
+        tag = find("New tag")
+        editors(tag)[0].queryEditableText().setTextContents("smoke-tag")
+        click(find("Create"))
+        wait_for(lambda: command("git", "tag", cwd=git) == "smoke-tag")
+        find("Ready  ·  git-demo")
+        tag_label = wait_for(lambda: next((node for node in descendants(app) if node.name.endswith("  smoke-tag")), None))
+        right_click(tag_label)
+        find("Check Out smoke-tag…")
+        find("Push smoke-tag…")
+        find("Delete smoke-tag…")
+        command("xdotool", "key", "Escape")
         click(find("Changes"))
         wait_for(lambda: any("+changed" in node.queryText().getText(0, -1)
                              for node in descendants(app) if node.getRoleName() == "text"))
@@ -184,8 +499,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         assert command("git", "branch", "--show-current", cwd=git) != "feature"
         bounds = branch.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
         command("xdotool", "mousemove", str(bounds.x + 30), str(bounds.y + 8), "click", "3")
-        click(find("Check out branch…"))
-        click(find("Check out"))
+        click(find("Switch to feature"))
         wait_for(lambda: command("git", "branch", "--show-current", cwd=git) == "feature")
         find("Ready  ·  git-demo")
         click(find("Refresh"))
@@ -201,13 +515,18 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         find("Ready  ·  svn-demo")
         shortcut("ctrl+Tab")
         find("Ready  ·  git-demo")
+        click(find("Second checkpoint"))
         shortcut("ctrl+5")
         find("example.txt")
-        click(find("Appearance"))
+        wait_for(lambda: any(node.queryText().getText(0, -1).strip() == "initial"
+                             for node in descendants(app) if node.getRoleName() == "text"))
+        assert not any(node.name in ("Appearance", "SSH keys") and node.getRole() == pyatspi.ROLE_PUSH_BUTTON for node in descendants(app))
+        shortcut("ctrl+comma")
         find("Color scheme")
         click(find("Save"))
-        click(find("SSH keys"))
-        find("Global")
+        wait_for(lambda: all(window is None or window.name != "Appearance" for window in app))
+        menu("s", "g")
+        find("Global SSH keys")
         click(find("Browse…"))
         find("Private key")
         window = command("xdotool", "search", "--onlyvisible", "--name", "^Private key$")
@@ -229,6 +548,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         assert session["window"]["width"] > 0
         view = session["views"][str(git)]
         assert view["history"] and view["inspector"] == 2 and view["dividers"]["sidebar"] > 0
+        assert view["revision"] == command("git", "rev-parse", "feature", cwd=git)
         assert view["historical_file"] == "example.txt"
         process = subprocess.Popen([sys.argv[1]])
         app = wait_for(lambda: next((item for item in desktop if item.get_process_id() == process.pid), None))
@@ -236,8 +556,67 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         find("example.txt")
         wait_for(lambda: any(node.queryText().getText(0, -1).strip() == "initial"
                              for node in descendants(app) if node.getRoleName() == "text"))
-        print("Open repository, activity log, Git, SVN, split and unified diffs, history, checkout, shortcuts, hidden SSH keys, settings and session restoration passed")
+        shortcut("ctrl+q")
+        assert process.wait(timeout=10) == 0
+
+        tools = root / "tools"
+        tools.mkdir()
+        (tools / "svn").symlink_to(shutil.which("svn"))
+        process = subprocess.Popen([sys.argv[1]], env=dict(os.environ, PATH=str(tools), GIT_EXEC_PATH=str(tools)))
+        app = wait_for(lambda: next((item for item in desktop if item.get_process_id() == process.pid), None))
+        find("Retry")
+        wait_for(lambda: any("sudo apt install git)" in node.name for node in descendants(app)))
+        click(find("svn-demo"))
+        find("Ready  ·  svn-demo")
+        (tools / "svn").unlink()
+        click(find("Refresh"))
+        find("Retry")
+        wait_for(lambda: any("sudo apt install subversion" in node.name for node in descendants(app)))
+        (tools / "svn").symlink_to(shutil.which("svn"))
+        click(find("Retry"))
+        find("Ready  ·  svn-demo")
+        click(find("git-demo"))
+        find("Retry")
+        (tools / "git").symlink_to(shutil.which("git"))
+        (git / ".gitattributes").write_text("*.bin filter=lfs\n")
+        click(find("Retry"))
+        wait_for(lambda: any("sudo apt install git-lfs" in node.name for node in descendants(app)))
+        lfs = tools / "git-lfs"
+        lfs.write_text("""#!/bin/sh
+case "$1" in
+    version|fetch) exit 0 ;;
+    locks) echo '[{"id":"42","path":"asset.bin","owner":{"name":"tester"}}]' ;;
+    lock) test "$*" = "lock -- example.txt" ;;
+    unlock) test "$*" = "unlock -- asset.bin" ;;
+    *) exit 1 ;;
+esac
+""")
+        lfs.chmod(0o755)
+        click(find("Retry"))
+        wait_for(lambda: all(node.name != "Retry" for node in descendants(app)))
+        find("Ready  ·  git-demo")
+        menu("r", "l")
+        command("xdotool", "key", "f")
+        wait_for(lambda: any("Fetched LFS objects" in node.name and "Ready" in node.name for node in descendants(app)))
+        menu("r", "l")
+        command("xdotool", "key", "l")
+        find("asset.bin  ·  tester  ·  #42")
+        click(find("Unlock"))
+        wait_for(lambda: any("Unlocked asset.bin" in node.name for node in descendants(app)))
+        shortcut("ctrl+1")
+        (git / "example.txt").write_text("changed after checkout\n")
+        shortcut("F5")
+        find("Unstaged  (2)")
+        find("Ready  ·  git-demo")
+        file = wait_for(lambda: next((node for node in descendants(app)
+                                     if node.name.endswith("example.txt") and node.getState().contains(pyatspi.STATE_SHOWING)), None))
+        bounds = file.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+        command("xdotool", "mousemove", str(bounds.x + 10), str(bounds.y + 8), "click", "3")
+        click(find("LFS: Lock"))
+        wait_for(lambda: any("Locked example.txt" in node.name for node in descendants(app)))
+        print("Menus, context actions, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, history, checkout, shortcuts, hidden SSH keys, settings, session restoration and tool detection passed")
     except Exception:
+        print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():
             print([(node.getRoleName(), node.name) for node in descendants(app) if node.name])
         raise

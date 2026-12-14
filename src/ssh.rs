@@ -266,7 +266,14 @@ impl Broker {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| format!("Could not start ssh-keygen: {error}"))?;
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    "ssh-keygen.exe is missing. Enable OpenSSH Client in Windows Optional Features.".to_owned()
+                }
+                else {
+                    format!("Could not start ssh-keygen: {error}")
+                }
+            })?;
         let written = child.stdin.take().unwrap().write_all(&secret.0);
         let result = child
             .wait_with_output()

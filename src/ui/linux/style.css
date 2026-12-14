@@ -39,3 +39,10 @@ button:disabled { background: @rm_field; color: @rm_disabled; }
 .deleted { background: #b64752; }
 .new { background: #428b57; }
 .folder { background: #51403a; }
+menubar { background: @rm_chrome; color: @rm_ink; border-bottom: 1px solid @rm_edge; }
+menubar > item { padding: 4px 10px; }
+menubar > item:selected, popover.menu modelbutton:hover { background: @rm_selected; color: @rm_ink; }
+popover.menu modelbutton:disabled { color: @rm_disabled; }
+.context-menu button { padding: 4px 10px; }
+.context-menu button:hover, .context-menu button:focus { background: @rm_selected; color: @rm_ink; }
+.context-menu separator { background: @rm_edge; margin: 3px 4px; min-height: 1px; }

@@ -54,7 +54,7 @@ impl Provider for Git {
         }
         let mut snapshot = parse_status(&command.output()?, include_ignored)?;
         snapshot.in_progress = sequence_in_progress(&repository.root);
-        snapshot.lfs = super::lfs::used(&repository.root);
+        snapshot.lfs = super::lfs::availability(&repository.root);
         Ok(snapshot)
     }
 
@@ -401,6 +401,15 @@ impl UntrustedFolder {
             .map(|line| line.trim().trim_matches('\'').to_owned())
             .unwrap_or_default();
         Some(Self { path: path.trim().to_owned(), owner })
+    }
+
+    pub fn question(&self) -> String {
+        let owner = match self.owner.as_str() {
+            "S-1-5-32-544" => "S-1-5-32-544, the Administrators group",
+            "" => "unknown owner",
+            owner => owner,
+        };
+        format!("Git won't open {} because the folder is owned by another account ({owner}). Trust this folder?\n\nThis runs: git config --global --add safe.directory {}", self.path, self.path)
     }
 
     pub fn trust(&self, root: &Path) -> Outcome<()> {

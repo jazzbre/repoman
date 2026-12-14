@@ -1,0 +1,176 @@
+use super::*;
+use crate::ui::controls::{Field, Form};
+
+enum Input {
+    Text(gtk::Entry),
+    Message(gtk::TextBuffer),
+    Check(gtk::CheckButton),
+    Choice(gtk::ComboBoxText),
+    Static,
+}
+
+impl Pane {
+    pub(super) fn confirm(self: &Rc<Self>, question: &str, accept: &str, submit: impl FnOnce() + 'static) {
+        let Some(owner) = self.root.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let dialog = gtk::MessageDialog::builder().transient_for(&owner).modal(true).text(question).build();
+        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+        dialog.add_button(accept, gtk::ResponseType::Accept);
+        glib::spawn_future_local(async move {
+            let response = dialog.run_future().await;
+            dialog.close();
+            if response == gtk::ResponseType::Accept {
+                submit();
+            }
+        });
+    }
+
+    pub(super) fn form(self: &Rc<Self>, mut form: Form, submit: impl FnOnce(Form) + 'static) {
+        let Some(owner) = self.root.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let dialog =
+            gtk::Dialog::builder().title(&form.title).transient_for(&owner).modal(true).default_width(470).build();
+        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+        dialog.add_button(form.confirm, gtk::ResponseType::Accept);
+        dialog.set_default_response(gtk::ResponseType::Accept);
+        let body = dialog.content_area();
+        body.set_spacing(8);
+        body.set_margin_start(16);
+        body.set_margin_end(16);
+        body.set_margin_top(12);
+        body.set_margin_bottom(12);
+        let explain = |value: &str| {
+            let text =
+                gtk::Label::builder().label(value).wrap(true).xalign(0.).max_width_chars(70).selectable(true).build();
+            body.append(&text);
+        };
+        explain(&form.intro);
+        let mut inputs = Vec::new();
+        for field in &form.fields {
+            let input = match field {
+                Field::Text { label, value, lines, suggested_from, .. } => {
+                    explain(&label.replace('&', ""));
+                    if *lines > 1 {
+                        let editor = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).build();
+                        editor.buffer().set_text(value);
+                        let scroller = scroll(&editor);
+                        scroller.set_min_content_height(*lines as i32 * 24);
+                        body.append(&scroller);
+                        Input::Message(editor.buffer())
+                    }
+                    else {
+                        let entry = gtk::Entry::builder().text(value).activates_default(true).build();
+                        if let Some((source, suggest)) = *suggested_from {
+                            if let Input::Text(source) = &inputs[source] {
+                                let field = entry.clone();
+                                let previous = RefCell::new(value.clone());
+                                source.connect_changed(move |source| {
+                                    if field.text().as_str() == previous.borrow().as_str() {
+                                        let suggestion = suggest(&source.text());
+                                        field.set_text(&suggestion);
+                                        previous.replace(suggestion);
+                                    }
+                                });
+                            }
+                        }
+                        body.append(&entry);
+                        Input::Text(entry)
+                    }
+                }
+                Field::Check { label, checked, enabled_by } => {
+                    let check = gtk::CheckButton::with_label(&label.replace('&', ""));
+                    check.set_active(*checked);
+                    if let Some(source) = enabled_by {
+                        if let Input::Check(parent) = &inputs[*source] {
+                            parent.bind_property("active", &check, "sensitive").sync_create().build();
+                        }
+                    }
+                    body.append(&check);
+                    Input::Check(check)
+                }
+                Field::Choice { label, options, selected, filtered_by, .. } => {
+                    explain(&label.replace('&', ""));
+                    let choice = gtk::ComboBoxText::new();
+                    let control = choice.clone();
+                    let options = options.clone();
+                    let selected = selected.clone();
+                    let fill = move |parent: Option<&gtk::ComboBoxText>| {
+                        let current = control.active_text();
+                        let preferred = current.as_deref().unwrap_or(&selected);
+                        let remote = parent.and_then(|choice| choice.active_text());
+                        let (visible, index) = commands::choice_options(&options, preferred, remote.as_deref());
+                        control.remove_all();
+                        for option in visible {
+                            control.append_text(option);
+                        }
+                        control.set_active(Some(index as u32));
+                    };
+                    if let Some(Input::Choice(parent)) = filtered_by.map(|source| &inputs[source]) {
+                        fill(Some(parent));
+                        parent.connect_changed(move |parent| fill(Some(parent)));
+                    }
+                    else {
+                        fill(None);
+                    }
+                    body.append(&choice);
+                    Input::Choice(choice)
+                }
+                Field::Note(note) => {
+                    explain(note);
+                    Input::Static
+                }
+                Field::Value { label, value } => {
+                    explain(&format!("{label} {value}"));
+                    Input::Static
+                }
+            };
+            inputs.push(input);
+        }
+        let warning = label("");
+        body.append(&warning);
+        glib::spawn_future_local(async move {
+            loop {
+                if dialog.run_future().await != gtk::ResponseType::Accept {
+                    dialog.close();
+                    return;
+                }
+                let mut error = None;
+                for (field, input) in form.fields.iter_mut().zip(&inputs) {
+                    match (field, input) {
+                        (Field::Text { value, required, .. }, input) => {
+                            *value = match input {
+                                Input::Text(entry) => entry.text().to_string(),
+                                Input::Message(buffer) => {
+                                    buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string()
+                                }
+                                _ => unreachable!(),
+                            };
+                            if value.trim().is_empty() {
+                                error = error.or(*required);
+                            }
+                        }
+                        (Field::Check { checked, .. }, Input::Check(check)) => {
+                            *checked = check.is_active() && check.is_sensitive()
+                        }
+                        (Field::Choice { selected, required, .. }, Input::Choice(choice)) => {
+                            *selected = choice.active_text().unwrap_or_default().to_string();
+                            if selected.is_empty() {
+                                error = error.or(*required);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(message) = error {
+                    warning.set_text(message);
+                    continue;
+                }
+                dialog.close();
+                submit(form);
+                break;
+            }
+        });
+    }
+}

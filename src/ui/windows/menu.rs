@@ -217,50 +217,25 @@ impl Window {
         TrackPopupMenuEx(menu, flags, x, y, self.handle, null());
     }
 
-    pub fn show_history_menu(&self, options: HistoryOptions, git: bool) {
-        let git_options = [
-            (SHOW_REMOTES, options.show_remotes),
-            (SHOW_TAGS, options.show_tags),
-            (SHOW_STASHES, options.show_stashes),
-            (SHOW_OTHER_REFS, options.show_other_refs),
-            (FIRST_PARENT, options.first_parent),
-        ];
-        unsafe {
-            let menu = GetSubMenu(self.history_menu, 0);
-            for (id, _) in git_options {
-                EnableMenuItem(menu, id as u32, if git { MF_ENABLED } else { MF_GRAYED });
-            }
-        }
-        let ranges = SEARCH_RANGES.iter().enumerate().map(|(index, range)| (SEARCH_RANGE_FIRST + index as i32, *range == options.search_range));
-        let checks: Vec<(i32, bool)> = git_options.into_iter().chain(ranges).collect();
-        self.show_option_menu(self.history_menu, HISTORY_MENU, &checks);
+    pub fn show_history_menu(&self, settings: &crate::settings::Settings, kind: crate::vcs::ProviderKind) {
+        let ranges = SEARCH_RANGE_FIRST..SEARCH_RANGE_FIRST + SEARCH_RANGES.len() as i32;
+        self.show_option_menu(self.history_menu, HISTORY_MENU, settings, kind, (SHOW_STASHES..=FIRST_PARENT).chain(ranges));
     }
 
-    pub fn show_file_list_menu(&self, options: FileListOptions) {
-        let sort = match options.sort {
-            FileSort::Path => SORT_PATH,
-            FileSort::Filename => SORT_FILENAME,
-            FileSort::Status => SORT_STATUS,
-            FileSort::Extension => SORT_EXTENSION,
-        };
-        self.show_option_menu(self.file_list_menu, FILE_LIST_MENU, &[
-            (VIEW_LIST, !options.tree),
-            (VIEW_TREE, options.tree),
-            (HIDE_UNTRACKED, options.hide_untracked),
-            (SHOW_IGNORED, options.show_ignored),
-            (SORT_PATH, sort == SORT_PATH),
-            (SORT_FILENAME, sort == SORT_FILENAME),
-            (SORT_STATUS, sort == SORT_STATUS),
-            (SORT_EXTENSION, sort == SORT_EXTENSION),
-            (SORT_DESCENDING, options.descending),
-        ]);
+    pub fn show_file_list_menu(&self, settings: &crate::settings::Settings, kind: crate::vcs::ProviderKind) {
+        self.show_option_menu(self.file_list_menu, FILE_LIST_MENU, settings, kind, VIEW_LIST..=SORT_DESCENDING);
     }
 
-    fn show_option_menu(&self, options_menu: HMENU, button: i32, checks: &[(i32, bool)]) {
+    fn show_option_menu(&self, options_menu: HMENU, button: i32, settings: &crate::settings::Settings,
+                        kind: crate::vcs::ProviderKind, ids: impl Iterator<Item = i32>) {
         unsafe {
             let menu = GetSubMenu(options_menu, 0);
-            for &(id, checked) in checks {
-                let check_state = if checked { MF_CHECKED } else { MF_UNCHECKED };
+            for id in ids {
+                let Some(option) = view_option(id) else {
+                    continue;
+                };
+                EnableMenuItem(menu, id as u32, if option.available(kind) { MF_ENABLED } else { MF_GRAYED });
+                let check_state = if option.checked(settings) { MF_CHECKED } else { MF_UNCHECKED };
                 CheckMenuItem(menu, id as u32, check_state);
             }
             let mut bounds: RECT = zeroed();

@@ -68,7 +68,33 @@ fn held_open(path: &Path) -> bool {
     std::fs::OpenOptions::new().read(true).share_mode(0).open(path).is_err()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn held_open(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    // Git uses exclusive creation, not advisory locks. Check open descriptors before unlinking.
+    let Ok(lock) = path.symlink_metadata() else { return true };
+    if !lock.is_file() || lock.nlink() != 1 {
+        return true;
+    }
+    let Ok(processes) = std::fs::read_dir("/proc") else { return true };
+    for process in processes.flatten() {
+        if process.file_name().to_string_lossy().parse::<u32>().is_err() {
+            continue;
+        }
+        let Ok(descriptors) = std::fs::read_dir(process.path().join("fd")) else {
+            continue;
+        };
+        if descriptors.flatten().any(|entry| {
+            entry.path().metadata().is_ok_and(|file| file.dev() == lock.dev() && file.ino() == lock.ino())
+        }) {
+            return true;
+        }
+    }
+    !path.symlink_metadata().is_ok_and(|current| current.dev() == lock.dev() && current.ino() == lock.ino())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn held_open(_path: &Path) -> bool {
-    false
+    true
 }

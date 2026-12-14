@@ -1,20 +1,29 @@
 use super::{
     browser::{Browser, Inspector, Page, Read},
     diff::{LineKind, SplitDiff},
-    working_files::WorkingFiles,
+    working_files::{Refresh, WorkingFiles},
 };
-#[path = "linux/menus.rs"]
+mod actions;
+mod commit;
+mod search;
+use super::references::{append_group, ReferenceRow, REFERENCE_GROUPS};
+use crate::settings::SearchBox;
+mod activity;
+use activity::{Indicator, Indicators};
+mod forms;
+mod menubar;
+use super::{commands, controls::ContextCommand};
+use actions::Operation;
+use menubar::Command;
 mod menus;
-#[path = "linux/preferences.rs"]
 mod preferences;
-#[path = "linux/view.rs"]
 mod view;
-use crate::settings::{LoadedSettings, PullOptions, Settings, SettingsStore, Workspace};
+use crate::settings::{LoadedSettings, PullOptions, Settings, SettingsStore};
 use crate::settings::{SavedView, SessionLayout};
-use crate::vcs::revisions;
+use crate::vcs::lfs;
 use crate::vcs::{
     branches::{self, BranchAction},
-    history::{History, HistoryScope, Reference, HISTORY_PAGE},
+    history::{History, HistoryScope, HISTORY_PAGE},
     Action, Area, Change, Outcome, ProviderKind, Repository,
 };
 use gtk4::{
@@ -22,10 +31,10 @@ use gtk4::{
     prelude::*,
     Orientation::{Horizontal, Vertical},
 };
-use menus::Operation;
+
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -38,11 +47,7 @@ fn background<T: Send + 'static>(
     done: impl FnOnce(Outcome<T>) + 'static,
 ) {
     glib::spawn_future_local(async move {
-        done(
-            gio::spawn_blocking(task)
-                .await
-                .unwrap_or_else(|_| Err("Worker stopped unexpectedly".into())),
-        );
+        done(gio::spawn_blocking(task).await.unwrap_or_else(|_| Err("Worker stopped unexpectedly".into())));
     });
 }
 
@@ -53,19 +58,11 @@ fn button(label: &str, clicked: impl Fn() + 'static) -> gtk::Button {
 }
 
 fn label(text: &str) -> gtk::Label {
-    gtk::Label::builder()
-        .label(text)
-        .xalign(0.)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .build()
+    gtk::Label::builder().label(text).xalign(0.).ellipsize(gtk::pango::EllipsizeMode::End).build()
 }
 
 fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
-    gtk::ScrolledWindow::builder()
-        .child(child)
-        .hexpand(true)
-        .vexpand(true)
-        .build()
+    gtk::ScrolledWindow::builder().child(child).hexpand(true).vexpand(true).build()
 }
 
 fn split(
@@ -105,12 +102,8 @@ struct Activity {
 impl Activity {
     fn details(&self) -> String {
         let jobs = self.running.borrow();
-        let state = if jobs.is_empty() {
-            format!("Ready  ·  {}", self.current.borrow())
-        }
-        else {
-            jobs.join("    •    ")
-        };
+        let state =
+            if jobs.is_empty() { format!("Ready  ·  {}", self.current.borrow()) } else { jobs.join("    •    ") };
         let error = self.error.borrow();
         if error.is_empty() {
             state
@@ -126,7 +119,7 @@ impl Activity {
         self.bar.set_text(&text.replace('\n', " "));
     }
 
-    fn show_log(&self, owner: &gtk::ApplicationWindow) {
+    fn show_log(self: &Rc<Self>, owner: &gtk::ApplicationWindow) {
         if let Some(dialog) = self.dialog.upgrade() {
             dialog.present();
             return;
@@ -139,18 +132,19 @@ impl Activity {
             .default_height(500)
             .build();
         self.dialog.set(Some(&dialog));
-        let report = gtk::TextView::builder()
-            .editable(false)
-            .monospace(true)
-            .left_margin(12)
-            .top_margin(10)
-            .build();
+        let report = gtk::TextView::builder().editable(false).monospace(true).left_margin(12).top_margin(10).build();
         let buffer = report.buffer();
         buffer.set_text(&format!("{}\n\nCommands, newest first\n\n", self.details()));
         dialog.content_area().append(&scroll(&report));
         dialog.add_button("Close", gtk::ResponseType::Close);
         dialog.set_default_response(gtk::ResponseType::Close);
-        dialog.connect_response(|dialog, _| dialog.destroy());
+        let activity = self.clone();
+        dialog.connect_response(move |dialog, _| {
+            activity.dialog.set(None);
+            activity.bar.notify("label");
+            dialog.destroy();
+        });
+        self.bar.notify("label");
         dialog.present();
 
         let buffer = buffer.downgrade();
@@ -203,12 +197,16 @@ struct Desktop {
     window: gtk::ApplicationWindow,
     settings: RefCell<Settings>,
     store: Arc<SettingsStore>,
+    menus: menubar::Menus,
+    opening: Cell<usize>,
+    save_failed: Cell<bool>,
     saving: Cell<bool>,
     pending: Cell<bool>,
     tabs: gtk::Box,
     tools: gtk::Box,
     identity: gtk::Box,
     workspaces: gtk::MenuButton,
+    indicators: RefCell<Indicators>,
     body: gtk::Box,
     activity: Rc<Activity>,
     panes: RefCell<HashMap<PathBuf, Rc<Pane>>>,
@@ -223,40 +221,46 @@ impl Desktop {
             layout: RefCell::new(loaded.layout.unwrap_or_default()),
             settings: RefCell::new(loaded.settings),
             store: Arc::new(loaded.store),
+            menus: Default::default(),
+            opening: Cell::new(0),
+            save_failed: Cell::new(false),
             saving: Cell::new(false),
             pending: Cell::new(false),
             tabs: gtk::Box::new(Horizontal, 0),
             tools: gtk::Box::new(Horizontal, 0),
             identity: gtk::Box::new(Vertical, 0),
             workspaces: gtk::MenuButton::new(),
+            indicators: RefCell::default(),
             body: gtk::Box::new(Vertical, 0),
             activity: Rc::default(),
             panes: RefCell::default(),
         });
         desktop.configure_window();
         let root = gtk::Box::new(Vertical, 0);
+        root.append(&desktop.menu_bar());
+        let weak = Rc::downgrade(&desktop);
+        desktop.activity.bar.connect_label_notify(move |_| {
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(app) = weak.upgrade() {
+                    app.sync_menus();
+                }
+            });
+        });
         let header = gtk::CenterBox::new();
         header.add_css_class("header");
         let actions = gtk::Box::new(Horizontal, 0);
         let app = desktop.clone();
-        actions.append(&tool(
-            "Open repository…",
-            "folder-open-symbolic",
-            move || app.choose_folder(),
-        ));
+        actions.append(&tool("Open repository…", "folder-open-symbolic", move || app.dispatch(Command::Open)));
         actions.append(&desktop.tools);
         header.set_start_widget(Some(&actions));
         header.set_center_widget(Some(&desktop.identity));
         desktop.identity.add_css_class("identity");
         let workspace = gtk::Box::new(Horizontal, 4);
         workspace.set_valign(gtk::Align::Center);
-        let app = desktop.clone();
-        workspace.append(&button("SSH keys", move || app.ssh_keys()));
-        let app = desktop.clone();
-        workspace.append(&button("Appearance", move || app.appearance()));
         workspace.append(&desktop.workspaces);
         let app = desktop.clone();
-        let create = button("+", move || app.new_workspace());
+        let create = button("+", move || app.dispatch(Command::New));
         create.set_tooltip_text(Some("New workspace"));
         workspace.append(&create);
         header.set_end_widget(Some(&workspace));
@@ -281,11 +285,19 @@ impl Desktop {
                             return glib::Propagation::Stop;
                         }
                         Key::o => {
-                            app.choose_folder();
+                            app.dispatch(Command::Open);
                             return glib::Propagation::Stop;
                         }
                         Key::Tab | Key::ISO_Left_Tab => {
                             app.next_tab(state.contains(ModifierType::SHIFT_MASK));
+                            return glib::Propagation::Stop;
+                        }
+                        Key::a
+                            if !app.active_pane().is_some_and(|pane| pane.in_history())
+                                && !gtk::prelude::GtkWindowExt::focus(&app.window)
+                                    .is_some_and(|widget| widget.is::<gtk::Text>() || widget.is::<gtk::TextView>()) =>
+                        {
+                            app.dispatch(Command::SelectAll);
                             return glib::Propagation::Stop;
                         }
                         Key::comma => {
@@ -295,9 +307,7 @@ impl Desktop {
                         _ => {}
                     }
                 }
-                let active = app.settings.borrow().workspace().active_repository.clone();
-                let pane = active.and_then(|path| app.panes.borrow().get(&path).cloned());
-                if let Some(pane) = pane {
+                if let Some(pane) = app.active_pane() {
                     if pane.shortcut(key, state) {
                         return glib::Propagation::Stop;
                     }
@@ -320,6 +330,13 @@ impl Desktop {
         root.append(&status);
         window.set_child(Some(&root));
         desktop.show_active();
+        if let Some(warning) = loaded.session_warning {
+            desktop.activity.error.replace(warning);
+            desktop.activity.update();
+        }
+        else if loaded.migrate_library {
+            desktop.save();
+        }
         let paths: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
         if !paths.is_empty() {
             desktop.open(paths);
@@ -341,6 +358,9 @@ impl Desktop {
             move || store.save(&settings, layout, true),
             move |result| {
                 app.saving.set(false);
+                if app.save_failed.replace(result.is_err()) && result.is_ok() {
+                    app.activity.error.take();
+                }
                 if let Err(error) = result {
                     app.activity.error.replace(error);
                 }
@@ -355,6 +375,7 @@ impl Desktop {
     fn choose_folder(self: &Rc<Self>) {
         let dialog = gtk::FileChooserNative::builder()
             .title("Open repository")
+            .modal(true)
             .transient_for(&self.window)
             .action(gtk::FileChooserAction::SelectFolder)
             .accept_label("Open")
@@ -371,75 +392,67 @@ impl Desktop {
     }
 
     fn open(self: &Rc<Self>, paths: Vec<PathBuf>) {
+        self.add_repositories("Opening repositories".into(), move || Repository::detect_folders(&paths));
+    }
+
+    fn add_repositories(
+        self: &Rc<Self>,
+        task: String,
+        work: impl FnOnce() -> (Vec<Repository>, Vec<String>) + Send + 'static,
+    ) {
         let index = self.settings.borrow().active_workspace;
+        let name = self.settings.borrow().workspace().name.clone();
+        self.opening.set(self.opening.get() + 1);
         let app = self.clone();
+        let hold = self.application.hold();
         self.activity.task(
-            "Opening repositories".into(),
-            move || {
-                paths
-                    .iter()
-                    .map(|path| Repository::detect(path))
-                    .collect::<Outcome<Vec<_>>>()
-            },
-            move |result| match result {
-                Ok(repositories) => {
-                    let mut settings = app.settings.borrow_mut();
-                    let workspace = &mut settings.workspaces[index];
-                    for repository in repositories {
-                        workspace.active_repository = Some(repository.root.clone());
-                        if !workspace
-                            .repositories
-                            .iter()
-                            .any(|entry| entry.root == repository.root)
-                        {
-                            workspace.repositories.push(repository);
-                        }
-                    }
-                    let active = settings.active_workspace == index;
-                    drop(settings);
+            format!("{task} into {name}"),
+            move || Ok(work()),
+            move |result| {
+                drop(hold);
+                app.opening.set(app.opening.get() - 1);
+                let (repositories, errors) = result.unwrap_or_else(|error| (Vec::new(), vec![error]));
+                let mut settings = app.settings.borrow_mut();
+                let change = settings.workspaces[index].add_repositories(repositories);
+                let active = settings.active_workspace == index;
+                drop(settings);
+                if change.selection || change.membership {
                     app.save();
                     if active {
                         app.show_active();
                     }
                 }
-                Err(error) => {
-                    app.activity.error.replace(error);
+                if !errors.is_empty() {
+                    app.activity.error.replace(errors.join("\n"));
                 }
             },
         );
     }
 
-    fn new_workspace(self: &Rc<Self>) {
+    fn edit_workspace(self: &Rc<Self>, rename: bool) {
         let dialog = gtk::Dialog::builder()
-            .title("New workspace")
+            .title(if rename { "Rename workspace" } else { "New workspace" })
             .transient_for(&self.window)
             .modal(true)
             .build();
-        let entry = gtk::Entry::builder()
-            .placeholder_text("Workspace name")
-            .activates_default(true)
-            .build();
+        let entry = gtk::Entry::builder().placeholder_text("Workspace name").activates_default(true).build();
+        let original = rename.then(|| self.settings.borrow().workspace().name.clone());
+        if let Some(name) = &original {
+            entry.set_text(name);
+        }
         dialog.content_area().append(&entry);
         dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-        dialog.add_button("Create", gtk::ResponseType::Accept);
+        dialog.add_button(if rename { "Rename" } else { "Create" }, gtk::ResponseType::Accept);
         dialog.set_default_response(gtk::ResponseType::Accept);
         let app = self.clone();
         dialog.connect_response(move |dialog, response| {
             if response == gtk::ResponseType::Accept {
-                let name = entry.text().trim().to_owned();
                 let mut settings = app.settings.borrow_mut();
-                if name.is_empty()
-                    || settings
-                        .workspaces
-                        .iter()
-                        .any(|workspace| workspace.name == name)
-                {
+                if let Err(error) = settings.edit_workspace(original.as_deref(), &entry.text()) {
                     entry.set_text("");
-                    entry.set_placeholder_text(Some("Enter a unique name"));
+                    entry.set_placeholder_text(Some(&error));
                     return;
                 }
-                settings.active_workspace = settings.workspaces.len();
-                settings.workspaces.push(Workspace::new(name));
                 drop(settings);
                 app.save();
                 app.show_active();
@@ -452,17 +465,26 @@ impl Desktop {
     fn show_active(self: &Rc<Self>) {
         let settings = self.settings.borrow();
         let workspace = settings.workspace();
-        self.workspaces.set_label(&workspace.name);
+        let (selector, caption) = Indicator::workspace(&workspace.name);
+        let mut indicators = Indicators { selector, ..Indicators::default() };
+        self.workspaces.set_always_show_arrow(true);
+        self.workspaces.set_child(Some(&caption));
+        self.workspaces.update_property(&[gtk::accessible::Property::Label(&workspace.name)]);
         let menu = gtk::Popover::new();
         let items = gtk::Box::new(Vertical, 2);
         for (index, workspace) in settings.workspaces.iter().enumerate() {
             let app = self.clone();
-            items.append(&button(&workspace.name, move || {
+            let choice = button(&workspace.name, move || {
                 app.workspaces.popdown();
                 app.settings.borrow_mut().active_workspace = index;
                 app.save();
                 app.show_active();
-            }));
+            });
+            let (indicator, caption) = Indicator::workspace(&workspace.name);
+            indicators.workspaces.push(indicator);
+            choice.set_child(Some(&caption));
+            choice.update_property(&[gtk::accessible::Property::Label(&workspace.name)]);
+            items.append(&choice);
         }
         items.append(&gtk::Separator::new(Horizontal));
         let app = self.clone();
@@ -483,7 +505,7 @@ impl Desktop {
             });
             tab.add_css_class("repo");
             let caption = gtk::Box::new(Horizontal, 7);
-            caption.append(&styled("●", "dot"));
+            indicators.tabs.push(Indicator::repository(&caption, &repository.name()));
             caption.append(&label(&repository.name()));
             tab.set_child(Some(&caption));
             tab.update_property(&[gtk::accessible::Property::Label(&repository.name())]);
@@ -500,57 +522,74 @@ impl Desktop {
             let mut panes = self.panes.borrow_mut();
             let pane = panes.entry(repository.root.clone()).or_insert_with(|| {
                 let pane = Pane::new(
+                    Rc::downgrade(self),
                     repository.clone(),
                     self.activity.clone(),
+                    &self.menus,
                     self.store.temporary_directory(),
-                    settings.pull,
-                    self.layout
-                        .borrow()
-                        .views
-                        .get(&repository.root)
-                        .cloned()
-                        .unwrap_or_default(),
+                    self.layout.borrow().views.get(&repository.root).cloned().unwrap_or_default(),
                 );
                 pane.restore(&settings.appearance);
+                let weak = Rc::downgrade(self);
+                pane.stack.connect_visible_child_name_notify(move |_| {
+                    if let Some(app) = weak.upgrade() {
+                        app.sync_menus();
+                    }
+                });
                 pane
             });
+            pane.file_options.set(settings.file_list);
+            if pane.history_options.replace(settings.history) != settings.history {
+                pane.browser.borrow_mut().restart_history();
+            }
+            pane.single_message(settings.commit.single_message_box);
+            pane.push_after.set_active(settings.commit.push_after_commit);
             self.tools.append(&pane.toolbar);
             self.identity.append(&pane.title);
             self.identity.append(&pane.reference);
             self.body.append(&pane.root);
-            pane.keys
-                .replace(settings.effective_keys(&repository.root).to_owned());
+            pane.keys.replace(settings.effective_keys(&repository.root).to_owned());
             pane.refresh(None);
         }
         else {
             self.activity.current.replace(workspace.name.clone());
-            self.tabs
-                .append(&styled("   Drop repository folders here", "meta"));
-            let empty = gtk::Label::new(Some(
-                "Drop a Git repository or SVN working copy here to get started.",
-            ));
+            self.tabs.append(&styled("   Drop repository folders here", "meta"));
+            let empty = gtk::Label::new(Some("Drop a Git repository or SVN working copy here to get started."));
             empty.set_vexpand(true);
             self.drop_target(&empty);
             self.body.append(&empty);
         }
+        self.indicators.replace(indicators);
+        self.update_indicators();
         self.activity.update();
+        self.sync_menus();
     }
 }
 
 const PAGE: usize = 100;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowSelection {
+    Single,
+    Files,
+    Commits,
+}
 
 // Populate only one page of native widgets, even for very large working copies.
 fn rows(
     parent: &gtk::Box,
     count: usize,
     selected: Option<usize>,
-    row_widget: impl Fn(usize) -> gtk::Box + 'static,
-    select: impl Fn(usize) + 'static,
+    row_widget: impl Fn(usize, &gtk::ListBoxRow) -> gtk::Box + 'static,
+    selection: RowSelection,
+    select: impl Fn(Vec<usize>) + 'static,
 ) -> gtk::ListBox {
     clear(parent);
     let list = gtk::ListBox::new();
     let result = list.clone();
-    list.set_selection_mode(gtk::SelectionMode::Single);
+    let multiple = selection != RowSelection::Single;
+    list.set_selection_mode(if multiple { gtk::SelectionMode::Multiple } else { gtk::SelectionMode::Single });
+    list.set_activate_on_single_click(!multiple);
     let page = Rc::new(Cell::new(0));
     let content = scroll(&list);
     content.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
@@ -559,13 +598,16 @@ fn rows(
     let counter = position.clone();
     let offset_for_page = page.clone();
     let populate = Rc::new(move |start: usize| {
+        list.unselect_all();
         page.set(start);
         while let Some(row) = list.first_child() {
             list.remove(&row);
         }
         let end = (start + PAGE).min(count);
         for index in start..end {
-            list.append(&row_widget(index));
+            let row = gtk::ListBoxRow::new();
+            row.set_child(Some(&row_widget(index, &row)));
+            list.append(&row);
         }
         position.set_text(&format!("{}–{} / {}", start + 1, end, count));
         content.vadjustment().set_value(0.);
@@ -576,10 +618,9 @@ fn rows(
         result.select_row(result.row_at_index((index - start) as i32).as_ref());
         let scroller = result.clone();
         glib::idle_add_local_once(move || {
-            if let Some(row) = scroller.selected_row() {
-                if let Some(scroll) = scroller
-                    .ancestor(gtk::ScrolledWindow::static_type())
-                    .and_downcast::<gtk::ScrolledWindow>()
+            if let Some(row) = scroller.selected_rows().first() {
+                if let Some(scroll) =
+                    scroller.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>()
                 {
                     let adjustment = scroll.vadjustment();
                     let top = row.allocation().y() as f64;
@@ -589,18 +630,19 @@ fn rows(
         });
     }
     let offset = offset_for_page.clone();
-    result.connect_row_selected(move |_, row| {
-        if let Some(row) = row {
-            select(offset.get() + row.index() as usize);
+    let changed = result.connect_selected_rows_changed(move |list| {
+        if list.is_mapped() && list.is_sensitive() {
+            select(list.selected_rows().iter().map(|row| offset.get() + row.index() as usize).collect());
         }
     });
+    if selection == RowSelection::Commits {
+        bind_commit_ranges(&result, changed);
+    }
     if count > PAGE {
         let controls = gtk::Box::new(Horizontal, 6);
         let previous = populate.clone();
         let current = offset_for_page.clone();
-        controls.append(&button("‹", move || {
-            previous(current.get().saturating_sub(PAGE))
-        }));
+        controls.append(&button("‹", move || previous(current.get().saturating_sub(PAGE))));
         controls.append(&counter);
         controls.append(&button("›", move || {
             let next = offset_for_page.get() + PAGE;
@@ -614,18 +656,23 @@ fn rows(
 }
 
 struct Pane {
+    desktop: std::rc::Weak<Desktop>,
     dividers: RefCell<HashMap<&'static str, gtk::Paned>>,
     saved: RefCell<SavedView>,
     repository: Repository,
     keys: RefCell<Vec<PathBuf>>,
     temporary: PathBuf,
-    pull: PullOptions,
     activity: Rc<Activity>,
     root: gtk::Box,
     toolbar: gtk::Box,
+    branch_buttons: RefCell<Vec<(BranchAction, gtk::Button)>>,
+    notice: gtk::Box,
     title: gtk::Label,
     reference: gtk::Label,
     references: gtk::Box,
+    reference_generation: Cell<u64>,
+    file_filter: gtk::SearchEntry,
+    history_search: gtk::SearchEntry,
     filter: gtk::SearchEntry,
     stack: gtk::Stack,
     local_button: gtk::Button,
@@ -635,7 +682,19 @@ struct Pane {
     selections: [glib::WeakRef<gtk::ListBox>; 2],
     selected: RefCell<Option<Change>>,
     working: RefCell<Option<Arc<WorkingFiles>>>,
+    file_options: Cell<crate::settings::FileListOptions>,
+    history_options: Cell<crate::vcs::history::HistoryOptions>,
+    collapsed: RefCell<Arc<super::working_files::CollapsedFolders>>,
+    all_selected: Cell<Option<usize>>,
+    selection: RefCell<Vec<usize>>,
+    selected_areas: RefCell<HashSet<Area>>,
     transfers: [gtk::Button; 2],
+    amend: gtk::CheckButton,
+    previous_draft: RefCell<Option<(String, String)>>,
+    push_after: gtk::CheckButton,
+    stash: gtk::Button,
+    reflog: gtk::Button,
+    bisect: gtk::Box,
     commit: gtk::Button,
     message: gtk::Entry,
     description: gtk::TextView,
@@ -645,6 +704,9 @@ struct Pane {
     inspector: gtk::Box,
     tabs: [gtk::Button; 3],
     historical: Rc<Preview>,
+    pending_tasks: Cell<usize>,
+    working_since: Cell<Option<std::time::Instant>>,
+    last_scan: Cell<Option<std::time::Instant>>,
     busy: Cell<bool>,
     preview_generation: Cell<u64>,
 }
@@ -653,49 +715,57 @@ const INSPECTORS: [Inspector; 3] = [Inspector::Commit, Inspector::Changes, Inspe
 
 impl Pane {
     fn new(
+        desktop: std::rc::Weak<Desktop>,
         repository: Repository,
         activity: Rc<Activity>,
+        menus: &menubar::Menus,
         temporary: PathBuf,
-        pull: PullOptions,
         saved: SavedView,
     ) -> Rc<Self> {
         let git = repository.kind == ProviderKind::Git;
         let column = || gtk::Box::new(Vertical, 0);
         let pane = Rc::new(Self {
+            desktop,
             dividers: RefCell::default(),
             saved: RefCell::new(saved),
             title: styled(&repository.name(), "title"),
             repository,
             activity,
             temporary,
-            pull,
             keys: RefCell::default(),
             root: column(),
+            branch_buttons: RefCell::default(),
             toolbar: gtk::Box::new(Horizontal, 0),
+            notice: gtk::Box::new(Horizontal, 8),
             reference: styled("", "meta"),
             references: column(),
+            reference_generation: Cell::new(0),
+            file_filter: gtk::SearchEntry::new(),
+            history_search: gtk::SearchEntry::new(),
             filter: gtk::SearchEntry::new(),
             stack: gtk::Stack::new(),
             local_button: gtk::Button::with_label("Local changes"),
-            history_button: gtk::Button::with_label("All commits"),
+            history_button: gtk::Button::with_label(if git { "All commits" } else { "All revisions" }),
             changes: [column(), column()],
             titles: [label(""), label("")],
             selections: Default::default(),
             selected: RefCell::default(),
             working: RefCell::default(),
-            transfers: [
-                gtk::Button::with_label(if git { "Stage" } else { "Add" }),
-                gtk::Button::with_label("Unstage"),
-            ],
-            commit: gtk::Button::with_label(if git {
-                "Commit staged"
-            }
-            else {
-                "Commit selected"
-            }),
-            message: gtk::Entry::builder()
-                .placeholder_text("Commit subject")
-                .build(),
+            file_options: Default::default(),
+            history_options: Default::default(),
+            collapsed: Default::default(),
+            all_selected: Default::default(),
+            selection: Default::default(),
+            selected_areas: Default::default(),
+            transfers: [gtk::Button::with_label(if git { "Stage" } else { "Add" }), gtk::Button::with_label("Unstage")],
+            amend: gtk::CheckButton::with_label("Amend"),
+            previous_draft: RefCell::default(),
+            push_after: gtk::CheckButton::with_label("Push after commit"),
+            stash: gtk::Button::new(),
+            reflog: gtk::Button::with_label("Reflog"),
+            bisect: gtk::Box::new(Horizontal, 6),
+            commit: gtk::Button::with_label(if git { "Commit staged" } else { "Commit selected" }),
+            message: gtk::Entry::builder().placeholder_text("Commit subject").build(),
             description: gtk::TextView::builder()
                 .wrap_mode(gtk::WrapMode::WordChar)
                 .left_margin(6)
@@ -707,32 +777,54 @@ impl Pane {
             revisions: column(),
             inspector: column(),
             tabs: ["Commit", "Changes", "File Tree"].map(gtk::Button::with_label),
+            pending_tasks: Cell::new(0),
+            working_since: Cell::new(None),
+            last_scan: Cell::new(None),
             busy: Cell::new(false),
             preview_generation: Cell::new(0),
         });
+        pane.preview.bind_context(&pane, None);
+        pane.historical.bind_context(&pane, None);
         pane.title.set_xalign(0.5);
         pane.reference.set_xalign(0.5);
         let weak = Rc::downgrade(&pane);
-        pane.toolbar
-            .append(&tool("Refresh", "view-refresh-symbolic", move || {
-                if let Some(pane) = weak.upgrade() {
-                    pane.refresh(None);
-                }
-            }));
+        pane.toolbar.append(&tool("Refresh", "view-refresh-symbolic", move || {
+            if let Some(pane) = weak.upgrade() {
+                pane.refresh(None);
+            }
+        }));
         for &action in pane.repository.kind.provider().features().toolbar_actions {
             let (name, icon) = match action {
                 Action::Fetch => ("Fetch", "folder-download-symbolic"),
                 Action::Update => ("Update", "go-down-symbolic"),
                 Action::Branch(BranchAction::Pull) => ("Pull", "go-down-symbolic"),
                 Action::Branch(BranchAction::Push) => ("Push", "go-up-symbolic"),
+                Action::Branch(BranchAction::Create) => ("New Branch", "list-add-symbolic"),
+                Action::Stash(_) => {
+                    view::style_tool(&pane.stash, "Stash", "document-save-symbolic");
+                    pane.stash.set_sensitive(false);
+                    pane.bind(&pane.stash, |pane| pane.stash());
+                    pane.toolbar.append(&pane.stash);
+                    continue;
+                }
                 _ => continue,
             };
             let weak = Rc::downgrade(&pane);
-            pane.toolbar.append(&tool(name, icon, move || {
+            let button = tool(name, icon, move || {
                 if let Some(pane) = weak.upgrade() {
-                    pane.refresh(Some(action));
+                    match action {
+                        Action::Branch(BranchAction::Pull) => pane.pull_dialog(None),
+                        Action::Branch(BranchAction::Push) => pane.push_dialog(),
+                        Action::Branch(BranchAction::Create) => pane.new_branch(),
+                        _ => pane.refresh(Some(action)),
+                    }
                 }
-            }));
+            });
+            if let Action::Branch(branch) = action {
+                button.set_sensitive(false);
+                pane.branch_buttons.borrow_mut().push((branch, button.clone()));
+            }
+            pane.toolbar.append(&button);
         }
         let sidebar = column();
         sidebar.add_css_class("sidebar");
@@ -747,25 +839,37 @@ impl Pane {
             sidebar.append(nav);
         }
         if git {
+            pane.reflog.add_css_class("nav");
+            pane.bind(&pane.reflog, |pane| pane.browse(HistoryScope::Reflog));
+            sidebar.append(&pane.reflog);
             sidebar.append(&styled("References", "title"));
-            pane.filter.set_placeholder_text(Some("Filter references"));
-            let weak = Rc::downgrade(&pane);
-            pane.filter.connect_search_changed(move |_| {
-                if let Some(pane) = weak.upgrade() {
-                    pane.show_references();
-                }
-            });
-            sidebar.append(&pane.filter);
-            sidebar.append(&pane.references);
+            sidebar.append(&pane.search_controls(SearchBox::References, &pane.filter));
         }
+        sidebar.append(&pane.references);
         let file_group = |group: usize| {
             let list = column();
+            pane.patch_drop_target(&list);
             list.set_vexpand(true);
             pane.changes[group].set_vexpand(true);
+            let weak = Rc::downgrade(&pane);
+            context(&pane.changes[group], move |menu| {
+                if let Some(pane) = weak.upgrade() {
+                    pane.empty_menu(menu);
+                }
+            });
             let header = gtk::Box::new(Horizontal, 4);
             header.add_css_class("heading");
             pane.titles[group].set_hexpand(true);
             header.append(&pane.titles[group]);
+            if group == 0 {
+                header.append(
+                    &gtk::MenuButton::builder()
+                        .icon_name("open-menu-symbolic")
+                        .tooltip_text("File list")
+                        .menu_model(&menus.files)
+                        .build(),
+                );
+            }
             let transfer = &pane.transfers[group];
             transfer.set_sensitive(false);
             pane.bind(transfer, |pane| pane.transfer());
@@ -775,6 +879,7 @@ impl Pane {
             list
         };
         let lists = column();
+        lists.append(&pane.search_controls(SearchBox::Files, &pane.file_filter));
         if git {
             let areas = pane.divider("unstaged", Vertical, &file_group(0), &file_group(1), 360);
             areas.set_resize_start_child(true);
@@ -792,16 +897,28 @@ impl Pane {
         description.set_vexpand(false);
         description.set_min_content_height(44);
         editor.append(&description);
+        let owner = Rc::downgrade(&pane);
+        pane.message.connect_changed(move |_| {
+            if let Some(pane) = owner.upgrade() {
+                pane.update_commit();
+            }
+        });
+        let owner = Rc::downgrade(&pane);
+        pane.description.buffer().connect_changed(move |_| {
+            if let Some(pane) = owner.upgrade() {
+                pane.update_commit();
+            }
+        });
         pane.commit.set_sensitive(false);
         pane.commit.set_halign(gtk::Align::End);
         pane.commit.add_css_class("primary");
-        pane.bind(&pane.commit, |pane| pane.refresh(Some(Action::Commit)));
+        pane.bind(&pane.commit, |pane| pane.submit_commit(false));
+        if git {
+            pane.commit_options(&editor);
+        }
         editor.append(&pane.commit);
         right.append(&editor);
-        pane.stack.add_named(
-            &pane.divider("files", Horizontal, &lists, &right, 415),
-            Some("local"),
-        );
+        pane.stack.add_named(&pane.divider("files", Horizontal, &lists, &right, 415), Some("local"));
         let bottom = column();
         let tabs = gtk::Box::new(Horizontal, 0);
         tabs.add_css_class("strip");
@@ -811,12 +928,23 @@ impl Pane {
         }
         bottom.append(&tabs);
         bottom.append(&pane.inspector);
-        pane.stack.add_named(
-            &pane.divider("history", Vertical, &pane.revisions, &bottom, 320),
-            Some("history"),
+        let history = column();
+        let controls = gtk::Box::new(Horizontal, 4);
+        controls.append(&pane.search_controls(SearchBox::History, &pane.history_search));
+        controls.append(
+            &gtk::MenuButton::builder()
+                .icon_name("open-menu-symbolic")
+                .tooltip_text("History")
+                .menu_model(&menus.history)
+                .build(),
         );
+        history.append(&controls);
+        history.append(&pane.revisions);
+        pane.stack.add_named(&pane.divider("history", Vertical, &history, &bottom, 320), Some("history"));
         let body = pane.divider("sidebar", Horizontal, &sidebar, &pane.stack, 250);
         body.set_vexpand(true);
+        pane.root.append(&pane.notice);
+        pane.root.append(&pane.bisect);
         pane.root.append(&body);
         pane.local();
         pane
@@ -837,25 +965,53 @@ impl Pane {
         }
         use gtk::gdk::{Key, ModifierType};
         let control = state.contains(ModifierType::CONTROL_MASK);
+        let list_focused = gtk::prelude::RootExt::focus(&self.root.root().unwrap()).is_some_and(|widget| {
+            if self.in_history() {
+                widget.is_ancestor(&self.revisions)
+            }
+            else {
+                self.changes.iter().any(|group| widget.is_ancestor(group))
+            }
+        });
         match key {
+            Key::Delete if list_focused && !self.in_history() => {
+                return self.context_key(ContextCommand::DeleteFromDisk)
+            }
+            Key::c | Key::C if control && list_focused => {
+                return self.context_key(if self.in_history() {
+                    ContextCommand::CopyRevision
+                }
+                else if state.contains(ModifierType::SHIFT_MASK) {
+                    ContextCommand::CopyFullPath
+                }
+                else {
+                    ContextCommand::CopyPath
+                })
+            }
+            Key::v
+                if control
+                    && !self.in_history()
+                    && !gtk::prelude::RootExt::focus(&self.root.root().unwrap())
+                        .is_some_and(|widget| widget.is::<gtk::Text>() || widget.is::<gtk::TextView>()) =>
+            {
+                return self.context_key(ContextCommand::PastePatch)
+            }
             Key::F5 => self.refresh(None),
             Key::r if control => self.refresh(None),
-            Key::S if control && state.contains(ModifierType::SHIFT_MASK) && !self.in_history() => {
-                self.all(false)
-            }
-            Key::U if control && state.contains(ModifierType::SHIFT_MASK) && !self.in_history() => {
-                self.all(true)
-            }
+            Key::S if control && state.contains(ModifierType::SHIFT_MASK) && !self.in_history() => self.all(false),
+            Key::U if control && state.contains(ModifierType::SHIFT_MASK) && !self.in_history() => self.all(true),
             Key::_3 if control && self.in_history() => self.inspect(Inspector::Commit),
             Key::_4 if control && self.in_history() => self.inspect(Inspector::Changes),
             Key::_5 if control && self.in_history() => self.inspect(Inspector::Tree),
             Key::_1 if control => self.local(),
             Key::_2 if control => self.browse(HistoryScope::All),
-            Key::f if control && self.filter.parent().is_some() => {
-                self.filter.grab_focus();
+            Key::f if control => {
+                let field = if self.in_history() { &self.history_search } else { &self.file_filter };
+                field.grab_focus();
+                field.select_region(0, -1);
             }
             Key::Return if control && !self.in_history() && self.commit.is_sensitive() => {
-                self.refresh(Some(Action::Commit))
+                self.submit_commit(state.contains(ModifierType::ALT_MASK))
             }
             _ => return false,
         }
@@ -869,21 +1025,59 @@ impl Pane {
     }
 
     fn transfer_action(&self) -> Option<Action> {
-        let selected = self.selected.borrow();
-        match (self.repository.kind, selected.as_ref()?.area) {
-            (ProviderKind::Git, Area::Staged) => Some(Action::Unstage),
-            (ProviderKind::Git, Area::Working | Area::Untracked) => Some(Action::Stage),
-            (ProviderKind::Svn, Area::Untracked) => Some(Action::Add),
-            (ProviderKind::Svn, Area::Missing) => Some(Action::MarkDeleted),
-            _ => None,
+        self.working.borrow().as_ref()?;
+        super::working_files::transfer_action(
+            self.repository.kind.provider().features().commit_source,
+            &self.selected_areas.borrow(),
+        )
+    }
+
+    fn update_commit(&self) {
+        let subject = if gtk::prelude::WidgetExt::get_visible(&self.message) {
+            self.message.text()
         }
+        else {
+            let buffer = self.description.buffer();
+            let start = buffer.start_iter();
+            let mut end = start;
+            if !end.ends_line() {
+                end.forward_to_line_end();
+            }
+            buffer.text(&start, &end, false)
+        };
+        self.commit.set_sensitive(
+            !self.busy.get()
+                && self.working.borrow().as_ref().is_some_and(|files| {
+                    if self.amend.is_active() {
+                        return files.can_amend(&subject);
+                    }
+                    files.can_commit(
+                        self.repository.kind.provider().features().commit_source,
+                        &self.selected_areas.borrow(),
+                        &subject,
+                    )
+                }),
+        );
     }
 
     fn error(&self, message: String) {
-        self.activity
-            .error
-            .replace(format!("{} · {message}", self.repository.name()));
+        self.activity.error.replace(format!("{} · {message}", self.repository.name()));
         self.activity.update();
+    }
+
+    fn show_retry(self: &Rc<Self>, message: &str) {
+        let description = gtk::Label::builder()
+            .label(message.lines().next().unwrap_or(message))
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .selectable(true)
+            .xalign(0.)
+            .hexpand(true)
+            .build();
+        let retry = gtk::Button::with_label("Retry");
+        self.bind(&retry, |pane| pane.refresh(None));
+        self.notice.append(&description);
+        self.notice.append(&retry);
     }
 
     fn refresh(self: &Rc<Self>, action: Option<Action>) {
@@ -891,159 +1085,164 @@ impl Pane {
     }
 
     fn operate(self: &Rc<Self>, request: Operation) {
+        self.run_operation(request, None);
+    }
+
+    fn run_operation(self: &Rc<Self>, request: Operation, retry: Option<Box<dyn FnOnce()>>) {
         let action = request.action();
         if self.busy.replace(true) {
             return;
         }
+        self.last_scan.set(Some(std::time::Instant::now()));
         self.toolbar.set_sensitive(false);
-        self.root.set_sensitive(action.is_none());
+        self.preview.clear_actions();
+        self.update_actions();
+        self.root.set_sensitive(matches!(action, None | Some(Action::Fetch)));
         self.activity.error.take();
         let repository = self.repository.clone();
         let keys = self.keys.borrow().clone();
         let temporary = self.temporary.clone();
-        let mut message = self.message.text().to_string();
-        let body = self.description.buffer();
-        let description = body.text(&body.start_iter(), &body.end_iter(), false);
-        if !message.trim().is_empty() && !description.trim().is_empty() {
-            message.push_str("\n\n");
-            message.push_str(&description);
+        let push = matches!(request, Operation::Commit { push: true, .. });
+        let committing = matches!(action, Some(Action::Commit | Action::Amend));
+        let message = if committing {
+            let buffer = self.description.buffer();
+            let body = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+            if gtk::prelude::WidgetExt::get_visible(&self.message) {
+                commands::commit_message(&self.message.text(), &body)
+            }
+            else {
+                let (subject, body) = commands::split_message(&body);
+                commands::commit_message(&subject, &body)
+            }
         }
-        let selected = self.selected.borrow().clone();
-        let branch = self
-            .browser
-            .borrow()
-            .log
-            .as_ref()
-            .and_then(|log| log.current_branch())
-            .cloned();
-        let pull = self.pull;
+        else {
+            String::new()
+        };
         let current = self.working.borrow().clone();
+        let options = self.file_options.get();
+        let collapsed = self.collapsed.borrow().clone();
+        let filter: Arc<str> = self.file_filter.text().as_str().into();
+        let selected_group = self.all_selected.get();
+        let selected_indices = self.selection.borrow().clone();
+        let saved = self.saved.borrow();
+        let restore = saved.file.clone().map(|path| (path, saved.staged));
+        drop(saved);
         let pane = self.clone();
-        let name = format!(
-            "{} {}",
-            action.map(Action::progress).unwrap_or("Refreshing"),
-            repository.name()
-        );
-        self.activity.task(
+        let name = format!("{} {}", action.map(Action::progress).unwrap_or("Refreshing"), repository.name());
+        self.task(
             name,
             move || {
                 let provider = repository.kind.provider();
                 let operation = match request {
-                    Operation::Branch(operation, target, name) => branches::apply(
-                        &repository,
-                        &keys,
-                        operation,
-                        &target,
-                        branch.as_ref().map(|reference| reference.target.as_str()),
-                        &name,
-                        Default::default(),
+                    Operation::Standard(Some(Action::CleanUp)) => {
+                        crate::vcs::cleanup::clean_up(&repository, &keys)
+                    }
+                    Operation::Unlock(action, path) => {
+                        lfs::apply(&repository, &keys, action, &[&path])
+                    }
+                    Operation::Task(_, job) => job(&repository, &keys, &temporary),
+                    Operation::Group(action) => commands::apply(
+                        &repository, &keys, action, current.as_deref(), commands::FileSelection::All, "", &temporary,
                     ),
-                    Operation::Revision(_, id, revision) => {
-                        revisions::apply(&repository, &keys, &[id], &revision)
+                    Operation::Commit { .. } | Operation::Standard(Some(_)) => {
+                        let action = action.expect("repository action");
+                        let selection = selected_group.map_or(
+                            commands::FileSelection::Rows(&selected_indices), commands::FileSelection::Visible,
+                        );
+                        commands::apply(&repository, &keys, action, current.as_deref(), selection, &message, &temporary)
                     }
-                    Operation::File(operation, file) => {
-                        provider.apply(&repository, &keys, operation, &[file], "", &temporary)
-                    }
-                    Operation::Group(operation, files) => {
-                        let paths: Vec<_> = files
-                            .status
-                            .changes
-                            .iter()
-                            .filter(|change| {
-                                matches!(
-                                    (operation, change.area),
-                                    (Action::Stage, Area::Working | Area::Untracked)
-                                        | (Action::Unstage, Area::Staged)
-                                )
-                            })
-                            .cloned()
-                            .collect();
-                        provider.apply(&repository, &keys, operation, &paths, "", &temporary)
-                    }
-                    Operation::Standard(Some(Action::Branch(operation))) => branch
-                        .ok_or_else(|| "No current branch. Refresh and try again.".to_string())
-                        .and_then(|branch| {
-                            if operation == BranchAction::Pull {
-                                let upstream = branch
-                                    .upstream
-                                    .as_ref()
-                                    .ok_or("Set an upstream before pulling.")?;
-                                branches::pull(
-                                    &repository,
-                                    &keys,
-                                    &branches::PullRequest {
-                                        remote: upstream.remote.clone(),
-                                        branch: upstream.name.clone(),
-                                        rebase: pull.rebase,
-                                        autostash: pull.autostash,
-                                    },
-                                    &branch.target,
-                                )
-                            }
-                            else {
-                                branches::apply(
-                                    &repository,
-                                    &keys,
-                                    operation,
-                                    &branch,
-                                    Some(&branch.target),
-                                    "",
-                                    Default::default(),
-                                )
-                            }
-                        }),
-                    Operation::Standard(Some(action)) => provider.apply(
-                        &repository,
-                        &keys,
-                        action,
-                        selected.as_slice(),
-                        &message,
-                        &temporary,
-                    ),
                     Operation::Standard(None) => Ok(String::new()),
                 };
-                let files = provider.status(&repository, &keys, false).map(|status| {
-                    if let Some(previous) = current.filter(|files| {
-                        files.status.changes == status.changes
-                            && files.status.reference == status.reference
-                            && files.status.in_progress == status.in_progress
-                    }) {
-                        return previous;
-                    }
-                    Arc::new(WorkingFiles::build(
-                        Arc::new(status),
-                        Default::default(),
-                        Default::default(),
-                        "".into(),
-                    ))
-                });
-                Ok((operation, files))
+                let pushed = action.and_then(|action| commands::push_after_commit(&repository, &keys, action, push, &operation));
+                let files = provider
+                    .status(&repository, &keys, options.show_ignored)
+                    .map(|status| {
+                        if let Some(previous) = current.as_ref().filter(|files| {
+                            files.options == options && files.filter_text == filter
+                                && Arc::ptr_eq(&files.collapsed, &collapsed)
+                                && *files.status == status
+                        }) {
+                            return (Refresh { snapshot: previous.clone(), previous_rows: None }, None);
+                        }
+                        let refresh = Refresh::prepare(Arc::new(status), current.as_deref(), options, collapsed, filter);
+                        let saved_index = restore.and_then(|(path, staged)| {
+                            let files = &refresh.snapshot;
+                            let group = usize::from(staged);
+                            [group, 1 - group].into_iter().find_map(|group| {
+                                files.rows[group].iter().filter_map(|row| row.change)
+                                    .find(|&index| files.status.changes[index].path == path)
+                            })
+                        });
+                        (refresh, saved_index)
+                    });
+                Ok((operation, files, pushed))
             },
             move |result| {
                 pane.busy.set(false);
                 pane.root.set_sensitive(true);
                 pane.toolbar.set_sensitive(true);
+                pane.update_actions();
                 match result {
-                    Ok((operation, files)) => {
-                        if operation.is_ok() && action == Some(Action::Commit) {
+                    Ok((operation, files, pushed)) => {
+                        if operation.is_ok() && committing {
+                            pane.previous_draft.take();
+                            pane.amend.set_active(false);
                             pane.message.set_text("");
                             pane.description.buffer().set_text("");
                         }
+                        if let Some(Err(error)) = pushed {
+                            pane.error(format!("Committed locally. Push failed. {error}"));
+                        }
+                        clear(&pane.notice);
                         match files {
-                            Ok(files) => pane.show_files(files),
+                            Ok((files, selection)) => {
+                                pane.show_files(files, selection);
+                                pane.rebuild_files();
+                            }
                             Err(error) => {
                                 pane.working.take();
                                 for button in &pane.transfers {
                                     button.set_sensitive(false);
                                 }
                                 pane.commit.set_sensitive(false);
-                                pane.error(error);
+                                pane.amend.set_sensitive(false);
+                                pane.stash.set_sensitive(false);
+                                pane.show_retry(&error);
+                                if pane.root.is_mapped() && pane.repository.kind == ProviderKind::Git {
+                                    if let Some(folder) = crate::vcs::UntrustedFolder::detect(&error) {
+                                        pane.ask_trust(folder);
+                                    }
+                                }
+                                pane.error(operation.err().unwrap_or(error));
+                                return;
                             }
                         }
-                        if let Err(error) = operation {
-                            pane.error(error);
+                        match operation {
+                            Err(error) if retry.is_some() && pane.root.is_mapped() && branches::blocked_by_local_changes(&error) => {
+                                if let Some(retry) = retry {
+                                    pane.confirm("Switching branches would overwrite local changes. Stash them, switch, and reapply them?", "Stash and switch", retry);
+                                }
+                            }
+                            Err(error) => {
+                                if action != Some(Action::CleanUp) && crate::vcs::cleanup::left_locked(pane.repository.kind, &error) {
+                                    pane.offer_cleanup(action, push);
+                                }
+                                pane.error(error);
+                            }
+                            Ok(_) if action == Some(Action::Revision(crate::vcs::revisions::RevisionAction::Undo)) => pane.restore_message(),
+                            Ok(message)
+                                if matches!(action, Some(Action::CleanUp | Action::Lfs(_))) =>
+                            {
+                                pane.error(message)
+                            }
+                            _ => {}
                         }
-                        pane.browser.borrow_mut().reload_history();
+                        if let Some(action) = action {
+                            pane.browser.borrow_mut().after_action(action);
+                        }
+                        else {
+                            pane.browser.borrow_mut().reload_history();
+                        }
                         pane.read();
                     }
                     Err(error) => pane.error(error),
@@ -1052,149 +1251,165 @@ impl Pane {
         );
     }
 
-    fn show_files(self: &Rc<Self>, files: Arc<WorkingFiles>) {
-        if let Some(state) = &files.status.in_progress {
-            self.error(state.description.clone());
+    fn show_files(self: &Rc<Self>, refresh: Refresh, saved_index: Option<usize>) {
+        let files = &refresh.snapshot;
+        if files.status.lfs == lfs::Availability::Unavailable {
+            self.show_retry(lfs::INSTALL_GUIDE);
         }
-        self.reference.set_text(&format!(
-            "{}   {}",
-            self.repository.kind.name(),
-            files.status.reference
-        ));
-        self.local_button
-            .set_label(&format!("Local changes  ({})", files.status.changes.len()));
+        if let Some(error) = &files.filter_error {
+            self.notice.append(&label(error));
+        }
+        self.amend.set_sensitive(true);
+        self.stash.set_sensitive(files.can_stash);
+        self.show_sequence(files);
+        self.reference.set_text(&format!("{}   {}", self.repository.kind.name(), files.status.reference));
+        self.local_button.set_label(&format!("Local changes  ({})", files.status.changes.len()));
         let previous = self.selected.borrow().clone();
         let git = self.repository.kind == ProviderKind::Git;
-        if self
-            .working
-            .borrow()
-            .as_ref()
-            .is_some_and(|old| Arc::ptr_eq(old, &files))
-        {
-            self.select_change(previous);
+        if self.working.borrow().as_ref().is_some_and(|old| Arc::ptr_eq(old, files)) {
+            self.show_diff(previous);
             return;
         }
+        let mut selection = self.selection.take();
+        if self.working.borrow().is_none() {
+            selection.clear();
+            selection.extend(saved_index);
+        }
+        refresh.restore_selection(&mut selection, true);
+        let restore = selection.first().and_then(|&index| {
+            let group = usize::from(files.status.changes[index].area == Area::Staged);
+            Some((group, files.positions[index]?))
+        });
         self.working.replace(Some(files.clone()));
-        self.select_change(None);
-        self.commit
-            .set_sensitive(git && files.file_counts[1] > 0 && files.status.in_progress.is_none());
-        let mut saved = self.saved.borrow_mut();
-        let initial = saved.file.take().map(|path| (path, saved.staged));
-        drop(saved);
-        let restore = previous
-            .map(|file| (file.path, file.area == Area::Staged))
-            .or(initial)
-            .and_then(|(path, staged)| {
-                let key = (path.to_lowercase(), path.as_str());
-                let group = usize::from(staged);
-                [group, 1 - group].into_iter().find_map(|group| {
-                    files.rows[group]
-                        .binary_search_by(|row| {
-                            let path = &files.status.changes[row.change.unwrap()].path;
-                            (path.to_lowercase(), path.as_str()).cmp(&key)
-                        })
-                        .ok()
-                        .map(|index| (group, index))
-                })
-            })
-            .or_else(|| {
-                files
-                    .rows
-                    .iter()
-                    .position(|rows| !rows.is_empty())
-                    .map(|group| (group, 0))
-            });
+        self.select_files(Vec::new());
+
+        self.saved.borrow_mut().file.take();
         for group in 0..if git { 2 } else { 1 } {
             let count = files.rows[group].len();
-            let title = if git {
-                ["Unstaged", "Staged"][group]
+            let title = if git { ["Unstaged", "Staged"][group] } else { "Working copy" };
+            self.titles[group].set_text(&if files.is_filtered() {
+                format!("{title}  ({} of {})", files.matched_counts[group], files.file_counts[group])
             }
             else {
-                "Working copy"
-            };
-            self.titles[group].set_text(&format!("{title}  ({count})"));
+                format!("{title}  ({})", files.file_counts[group])
+            });
             let source = files.clone();
-            let at = move |index: usize| {
-                source.status.changes[source.rows[group][index].change.unwrap()].clone()
-            };
-            let cell = at.clone();
+            let selection_source = source.clone();
             let weak = Rc::downgrade(self);
             let owner = weak.clone();
             let list = rows(
                 &self.changes[group],
                 count,
-                restore
-                    .filter(|&(selected, _)| selected == group)
-                    .map(|(_, index)| index),
-                move |index| {
-                    let change = cell(index);
-                    let row = file_row(&change.status, &change.path);
+                restore.filter(|&(selected, _)| selected == group).map(|(_, index)| index),
+                move |index, list_row| {
+                    let data = &source.rows[group][index];
+                    let path = source.row_path(data);
+                    let name = if source.options.tree { super::working_files::filename(path) } else { path };
+                    let row = if let Some(change) = data.change {
+                        file_row(&source.status.changes[change].status, name)
+                    }
+                    else {
+                        file_row("dir", name)
+                    };
+                    row.set_margin_start((data.depth.min(40) * 12) as i32);
+                    if let Some(folder) = &data.folder {
+                        let expanded = !source.collapsed[group].contains(folder.as_ref());
+                        let toggle = gtk::Button::with_label(if expanded { "▾" } else { "▸" });
+                        row.prepend(&toggle);
+                        view::folder_keys(list_row, &toggle, expanded);
+                        let folder = folder.to_string();
+                        let pane = owner.clone();
+                        toggle.connect_clicked(move |_| {
+                            if let Some(pane) = pane.upgrade() {
+                                if pane.busy.get() {
+                                    return;
+                                }
+                                let mut collapsed = pane.collapsed.borrow_mut();
+                                let folders = &mut Arc::make_mut(&mut collapsed)[group];
+                                if !folders.remove(&folder) {
+                                    folders.insert(folder.clone());
+                                }
+                                drop(collapsed);
+                                pane.rebuild_files();
+                            }
+                        });
+                    }
+                    let Some(change) = data.change else {
+                        return row;
+                    };
                     let weak = owner.clone();
                     context(&row, move |menu| {
                         let Some(pane) = weak.upgrade() else {
                             return;
                         };
-                        if let Some(list) = pane.selections[group].upgrade() {
-                            list.select_row(list.row_at_index((index % PAGE) as i32).as_ref());
-                        }
-                        pane.file_menu(menu, &change);
+                        pane.file_menu(menu, change, group);
                     });
                     row
                 },
-                move |index| {
-                    if let Some(pane) = weak.upgrade() {
+                RowSelection::Files,
+                move |indices| {
+                    let Some(pane) = weak.upgrade() else { return };
+                    if !pane.working.borrow().as_ref().is_some_and(|files| Arc::ptr_eq(files, &selection_source)) {
+                        return;
+                    }
+                    let changes = indices
+                        .iter()
+                        .filter_map(|&index| selection_source.rows[group].get(index)?.change)
+                        .collect::<Vec<_>>();
+                    if !changes.is_empty() {
                         if let Some(other) = pane.selections[1 - group].upgrade() {
                             other.unselect_all();
                         }
-                        pane.select_change(Some(at(index)));
+                        pane.select_files(changes);
+                    }
+                    else if pane
+                        .selected
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|change| usize::from(change.area == Area::Staged) == group)
+                    {
+                        pane.select_files(Vec::new());
                     }
                 },
             );
             self.selections[group].set(Some(&list));
-            let weak = Rc::downgrade(self);
-            list.connect_row_selected(move |_, row| {
-                if row.is_none() {
-                    if let Some(pane) = weak.upgrade() {
-                        pane.select_change(None);
-                    }
-                }
-            });
             let weak = Rc::downgrade(self);
             list.connect_row_activated(move |_, _| {
                 if let Some(pane) = weak.upgrade() {
                     pane.transfer();
                 }
             });
-            list.set_activate_on_single_click(false);
         }
-        if let Some((group, index)) = restore {
-            self.select_change(Some(
-                files.status.changes[files.rows[group][index].change.unwrap()].clone(),
-            ));
+        if let Some(&first) = selection.first() {
+            self.select_files(vec![first]);
         }
     }
 
-    fn select_change(self: &Rc<Self>, change: Option<Change>) {
+    fn select_files(self: &Rc<Self>, indices: Vec<usize>) {
+        self.all_selected.set(None);
+        let change = self.working.borrow().as_ref().and_then(|files| {
+            files.selection_areas(&indices, &mut self.selected_areas.borrow_mut());
+            indices.first().map(|&index| files.status.changes[index].clone())
+        });
+        self.selection.replace(indices);
         self.selected.replace(change.clone());
-        let action = self.transfer_action();
-        self.transfers[0].set_sensitive(matches!(
-            action,
-            Some(Action::Add | Action::MarkDeleted | Action::Stage)
-        ));
+        self.update_actions();
+        self.show_diff(change);
+    }
+
+    fn update_actions(&self) {
+        self.update_commit();
+        self.amend.set_sensitive(!self.busy.get() && self.working.borrow().is_some());
+        self.push_after.set_sensitive(!self.busy.get());
+        let action = self.transfer_action().filter(|_| !self.busy.get());
+        self.transfers[0].set_sensitive(matches!(action, Some(Action::Add | Action::MarkDeleted | Action::Stage)));
         self.transfers[1].set_sensitive(action == Some(Action::Unstage));
         if self.repository.kind == ProviderKind::Svn {
-            self.transfers[0].set_label(if action == Some(Action::MarkDeleted) {
-                "Mark deleted"
-            }
-            else {
-                "Add"
-            });
-            self.commit.set_sensitive(
-                change
-                    .as_ref()
-                    .is_some_and(|file| file.area == Area::Versioned),
-            );
+            self.transfers[0].set_label(if action == Some(Action::MarkDeleted) { "Mark deleted" } else { "Add" });
         }
+    }
+
+    fn show_diff(self: &Rc<Self>, change: Option<Change>) {
         let generation = self.preview_generation.get() + 1;
         self.preview_generation.set(generation);
         let Some(file) = change else {
@@ -1202,19 +1417,14 @@ impl Pane {
             self.preview.show(None);
             return;
         };
+        self.preview.show(None);
         self.preview.title.set_text(&file.path);
         let repository = self.repository.clone();
         let keys = self.keys.borrow().clone();
         let pane = self.clone();
-        self.activity.task(
+        self.task(
             format!("Reading diff · {}", repository.name()),
-            move || {
-                repository
-                    .kind
-                    .provider()
-                    .diff(&repository, &keys, &file)
-                    .map(|text| Arc::new(FormattedDiff::historical(&text, false)))
-            },
+            move || super::conflicts::working_diff(&repository, &keys, &file).map(Arc::new),
             move |result| {
                 if pane.preview_generation.get() != generation {
                     return;
@@ -1239,13 +1449,20 @@ impl Pane {
         self.stack.set_visible_child_name("local");
         mark(&self.local_button, true);
         mark(&self.history_button, false);
+        mark(&self.reflog, false);
     }
 
     fn browse(self: &Rc<Self>, scope: HistoryScope) {
+        self.browser.borrow_mut().show_history(scope);
+        self.display_history();
+    }
+
+    fn display_history(self: &Rc<Self>) {
         self.stack.set_visible_child_name("history");
         mark(&self.local_button, false);
-        mark(&self.history_button, true);
-        self.browser.borrow_mut().show_history(scope);
+        let reflog = self.browser.borrow().scope == HistoryScope::Reflog;
+        mark(&self.history_button, !reflog);
+        mark(&self.reflog, reflog);
         self.show_log();
         self.details();
         self.read();
@@ -1262,21 +1479,16 @@ impl Pane {
         if browser.busy.is_some() {
             return;
         }
-        let Some(read) = browser
-            .wanted_log(self.repository.kind, Default::default())
-            .or_else(|| browser.wanted_detail())
+        let Some(read) =
+            browser.wanted_log(self.repository.kind, self.history_options.get()).or_else(|| browser.wanted_detail())
         else {
             return;
         };
         let generation = browser.generation;
-        let worker = browser.reader(
-            read.clone(),
-            self.repository.clone(),
-            self.keys.borrow().clone(),
-        );
+        let worker = browser.reader(read.clone(), self.repository.clone(), self.keys.borrow().clone());
         browser.busy = Some(read.clone());
         let pane = self.clone();
-        self.activity.task(
+        self.task(
             format!("{} · {}", read.label(), self.repository.name()),
             {
                 let saved = self.saved.borrow();
@@ -1286,11 +1498,12 @@ impl Pane {
                     use super::browser::ReadResult;
                     let result = worker()?;
                     let selection = match &result {
-                        ReadResult::Log(log, _) => revision
-                            .and_then(|id| log.revisions.iter().position(|row| row.id == id)),
-                        ReadResult::Files(files) => path.and_then(|name| {
-                            files.nodes.iter().position(|node| node.file.path == name)
-                        }),
+                        ReadResult::Log(log, _) => {
+                            revision.and_then(|id| log.revisions.iter().position(|row| row.id == id))
+                        }
+                        ReadResult::Files(files) => {
+                            path.and_then(|name| files.nodes.iter().position(|node| node.file.path == name))
+                        }
                         _ => None,
                     };
                     Ok((result, selection))
@@ -1300,9 +1513,7 @@ impl Pane {
                 let mut browser = pane.browser.borrow_mut();
                 browser.busy = None;
                 let log = matches!(read, Read::Log { .. });
-                if browser.generation == generation
-                    && (log || browser.wanted_detail().as_ref() == Some(&read))
-                {
+                if browser.generation == generation && (log || browser.wanted_detail().as_ref() == Some(&read)) {
                     if let Err(error) = &result {
                         pane.error(error.clone());
                     }
@@ -1315,6 +1526,14 @@ impl Pane {
                             data
                         }),
                     );
+                    if log {
+                        for (action, button) in pane.branch_buttons.borrow().iter() {
+                            button.set_sensitive(
+                                browser.log_error.is_none()
+                                    && browser.log.as_ref().is_some_and(|log| commands::branch_available(log, *action)),
+                            );
+                        }
+                    }
                     if log && browser.log.is_some() {
                         pane.saved.borrow_mut().revision.take();
                         if let Some(index) = selection {
@@ -1332,18 +1551,18 @@ impl Pane {
                         }
                     }
                     let changed = log
-                        && browser.log.as_ref().is_some_and(|current| {
-                            previous
-                                .as_ref()
-                                .is_none_or(|old| !Arc::ptr_eq(old, current))
-                        });
+                        && browser
+                            .log
+                            .as_ref()
+                            .is_some_and(|current| previous.as_ref().is_none_or(|old| !Arc::ptr_eq(old, current)));
                     let refs = changed
                         && browser.log.as_ref().is_some_and(|current| {
-                            previous.as_ref().is_none_or(|old| {
-                                !Arc::ptr_eq(&old.references, &current.references)
-                            })
+                            previous.as_ref().is_none_or(|old| !Arc::ptr_eq(&old.references, &current.references))
                         });
                     drop(browser);
+                    if log {
+                        pane.show_bisect();
+                    }
                     if refs {
                         pane.show_references();
                     }
@@ -1372,30 +1591,35 @@ impl Pane {
             return;
         };
         let query = self.filter.text();
-        let filter = query.to_lowercase();
+        let regex = self.desktop.upgrade().is_some_and(|app| app.settings.borrow().search_regex(SearchBox::References));
+        let generation = self.reference_generation.get() + 1;
+        self.reference_generation.set(generation);
+        let toggles = self.browser.borrow().reference_toggles.clone();
         let pane = self.clone();
-        let references = log.references.clone();
+        if self.repository.kind == ProviderKind::Svn {
+            clear(&self.references);
+            let url = label(&log.project_url);
+            url.set_selectable(true);
+            url.set_tooltip_text(Some(&log.project_url));
+            self.references.append(&url);
+            return;
+        }
+        let source = log.clone();
         background(
             move || {
-                let mut matching: HashMap<_, Vec<usize>> = HashMap::new();
-                for (index, reference) in references.iter().enumerate() {
-                    if filter.is_empty() || reference.name.to_lowercase().contains(&filter) {
-                        matching.entry(reference.group).or_default().push(index);
-                    }
-                }
-                Ok(matching)
+                let pattern = crate::vcs::compile_search(&query, regex)?;
+                let groups = REFERENCE_GROUPS.map(|group| {
+                    let mut rows = Vec::new();
+                    append_group(&mut rows, &source, group, pattern.as_ref(), &toggles);
+                    (group, rows)
+                });
+                Ok(groups)
             },
             move |result| {
-                if pane.filter.text() == query
-                    && pane
-                        .browser
-                        .borrow()
-                        .log
-                        .as_ref()
-                        .is_some_and(|active| Arc::ptr_eq(&active.references, &log.references))
-                {
-                    if let Ok(groups) = result {
-                        pane.render_references(log, groups);
+                if pane.reference_generation.get() == generation {
+                    match result {
+                        Ok(groups) => pane.render_references(log, groups),
+                        Err(error) => pane.error(error),
                     }
                 }
             },
@@ -1405,11 +1629,11 @@ impl Pane {
     fn render_references(
         self: &Rc<Self>,
         log: Arc<History>,
-        mut matching: HashMap<&'static str, Vec<usize>>,
+        matching: impl IntoIterator<Item = (&'static str, Vec<ReferenceRow>)>,
     ) {
         clear(&self.references);
         let groups = gtk::Box::new(Vertical, 0);
-        for group in ["Branches", "Remotes", "Tags", "Stashes"] {
+        for (group, indices) in matching {
             let expanded = !self.browser.borrow().reference_toggles.contains(group);
             let section = gtk::Expander::new(Some(group));
             section.set_expanded(expanded || !self.filter.text().is_empty());
@@ -1426,7 +1650,7 @@ impl Pane {
                 }
             });
             let entries = gtk::Box::new(Vertical, 0);
-            let indices = matching.remove(group).unwrap_or_default();
+            self.group_actions(&section, &entries, group, log.clone());
             self.reference_batch(&entries, log.clone(), indices.into_iter());
             section.set_child(Some(&entries));
             groups.append(&section);
@@ -1440,12 +1664,45 @@ impl Pane {
         self: &Rc<Self>,
         entries: &gtk::Box,
         log: Arc<History>,
-        mut indices: std::vec::IntoIter<usize>,
+        mut indices: std::vec::IntoIter<ReferenceRow>,
     ) {
-        for index in indices.by_ref().take(PAGE) {
+        for item in indices.by_ref().take(PAGE) {
+            let (index, depth) = match item {
+                ReferenceRow::Reference { index, depth } => (index, depth),
+                ReferenceRow::Folder { group, index, end, depth, expanded } => {
+                    let path = &log.tree_name(group, index)[..end as usize];
+                    let key = format!("{group}/{path}");
+                    let leaf = path.rsplit('/').next().unwrap_or(path);
+                    let arrow = if expanded { "▾" } else { "▸" };
+                    let weak = Rc::downgrade(self);
+                    let folder = button(&format!("{arrow}  {leaf}"), move || {
+                        if let Some(pane) = weak.upgrade() {
+                            if !pane.filter.text().is_empty() {
+                                return;
+                            }
+                            let mut browser = pane.browser.borrow_mut();
+                            if !browser.reference_toggles.remove(&key) {
+                                browser.reference_toggles.insert(key.clone());
+                            }
+                            drop(browser);
+                            pane.show_references();
+                        }
+                    });
+                    folder.set_margin_start(i32::from(depth) * 12);
+                    view::folder_keys(&folder, &folder, expanded);
+                    entries.append(&folder);
+                    continue;
+                }
+                ReferenceRow::Submodule { index, depth } => {
+                    self.submodule_row(entries, &log.submodules[index], depth);
+                    continue;
+                }
+                _ => continue,
+            };
             let reference = &log.references[index];
             let group = reference.group;
             let row = gtk::Box::new(Horizontal, 0);
+            row.set_margin_start(i32::from(depth) * 12);
             let icon = if reference.current {
                 "✓"
             }
@@ -1464,7 +1721,9 @@ impl Pane {
                     pane.browse(HistoryScope::Reference(target.clone()));
                 }
             });
-            let text = label(&format!("  {icon}   {}", reference.name));
+            let name =
+                if depth == 0 { &reference.name } else { reference.name.rsplit('/').next().unwrap_or(&reference.name) };
+            let text = label(&format!("  {icon}   {name}"));
             if reference.current {
                 text.add_css_class("current");
             }
@@ -1472,24 +1731,19 @@ impl Pane {
             entry.set_hexpand(true);
             entry.set_tooltip_text(Some(&reference.name));
             row.append(&entry);
-            let name = reference.name.clone();
-            let target = reference.target.clone();
             let branch = reference.clone();
             let weak = Rc::downgrade(self);
             context(&row, move |menu| {
-                let name = name.clone();
-                let target = target.clone();
-                let weak = weak.clone();
                 if let Some(pane) = weak.upgrade() {
-                    pane.branch_menu(menu, &branch);
+                    pane.reference_menu(menu, branch.clone());
                 }
-                item(menu, "Show history", move || {
-                    if let Some(pane) = weak.upgrade() {
-                        pane.browse(HistoryScope::Reference(target.clone()));
-                    }
-                });
-                item(menu, "Copy reference name", move || copy(&name));
             });
+            let value = match group {
+                "Worktrees" => reference.target.clone(),
+                "Stashes" => crate::vcs::stashes::message_of(&reference.name).to_owned(),
+                _ => reference.name.clone(),
+            };
+            copy_shortcut(&row, value);
             entries.append(&row);
         }
         if indices.len() > 0 {
@@ -1497,11 +1751,9 @@ impl Pane {
             let weak = Rc::downgrade(self);
             let remaining = Cell::new(Some(indices));
             more.connect_clicked(move |button| {
-                if let (Some(pane), Some(parent), Some(indices)) = (
-                    weak.upgrade(),
-                    button.parent().and_downcast::<gtk::Box>(),
-                    remaining.take(),
-                ) {
+                if let (Some(pane), Some(parent), Some(indices)) =
+                    (weak.upgrade(), button.parent().and_downcast::<gtk::Box>(), remaining.take())
+                {
                     parent.remove(button);
                     pane.reference_batch(&parent, log.clone(), indices);
                 }
@@ -1522,24 +1774,30 @@ impl Pane {
             &self.revisions,
             log.revisions.len(),
             browser.revision,
-            move |index| {
+            move |index, _| {
                 let row = revision_row(data.clone(), index);
                 let owner = owner.clone();
-                let revision = &data.revisions[index];
-                let id = revision.id.clone();
-                let subject = revision.subject.clone();
+                let log = data.clone();
                 context(&row, move |menu| {
                     if let Some(pane) = owner.upgrade() {
-                        pane.revision_menu(menu, &id, &subject);
+                        let mut selected = pane.browser.borrow().selected_revisions.clone();
+                        if !selected.contains(&index) {
+                            selected = vec![index];
+                        }
+                        selected.sort_unstable();
+                        pane.revision_menu(menu, &log, &selected);
                     }
                 });
                 row
             },
-            move |index| {
+            RowSelection::Commits,
+            move |indices| {
                 if let Some(pane) = weak.upgrade() {
                     let mut browser = pane.browser.borrow_mut();
-                    browser.select_revision(Some(index));
-                    browser.selected_revisions = vec![index];
+                    pane.saved.borrow_mut().revision.take();
+                    browser.compare = None;
+                    browser.select_revision(indices.first().copied());
+                    browser.selected_revisions = indices;
                     drop(browser);
                     pane.details();
                     pane.read();
@@ -1565,11 +1823,7 @@ impl Pane {
             mark(button, browser.tab == INSPECTORS[index]);
         }
         clear(&self.inspector);
-        let Some(revision) = browser
-            .log
-            .as_ref()
-            .and_then(|log| log.revisions.get(browser.revision?))
-        else {
+        let Some(revision) = browser.log.as_ref().and_then(|log| log.revisions.get(browser.revision?)) else {
             return;
         };
         let files = gtk::Box::new(Vertical, 0);
@@ -1587,10 +1841,7 @@ impl Pane {
                 .to_uppercase();
             author.append(&styled(&initials, "avatar"));
             let identity = gtk::Box::new(Vertical, 2);
-            identity.append(&styled(
-                &format!("{}   {}", revision.author, revision.email),
-                "current",
-            ));
+            identity.append(&styled(&format!("{}   {}", revision.author, revision.email), "current"));
             identity.append(&styled(&revision.date, "meta"));
             author.append(&identity);
             summary.append(&author);
@@ -1622,13 +1873,7 @@ impl Pane {
                     .map_or("Diff", |node| &node.file.path),
             );
             self.historical.show(browser.preview.clone());
-            self.inspector.append(&self.divider(
-                "inspector",
-                Horizontal,
-                &files,
-                &self.historical.root,
-                380,
-            ));
+            self.inspector.append(&self.divider("inspector", Horizontal, &files, &self.historical.root, 380));
         }
         let Some(page) = browser.files.clone() else {
             return;
@@ -1650,12 +1895,7 @@ impl Pane {
         );
     }
 
-    fn file_nodes(
-        self: &Rc<Self>,
-        files: &gtk::Box,
-        page: Arc<super::browser::FilePage>,
-        visible: Rc<Vec<usize>>,
-    ) {
+    fn file_nodes(self: &Rc<Self>, files: &gtk::Box, page: Arc<super::browser::FilePage>, visible: Rc<Vec<usize>>) {
         let browser = self.browser.borrow();
         let selected = browser
             .file
@@ -1665,25 +1905,37 @@ impl Pane {
         let source = page.clone();
         let weak = Rc::downgrade(self);
         let tree = browser.tab == Inspector::Tree;
+        let owner = weak.clone();
         rows(
             files,
             visible.len(),
             selected,
-            move |index| {
+            move |index, _| {
                 let node = &source.nodes[indices[index]];
                 let name = if tree {
-                    format!(
-                        "{}{}",
-                        "    ".repeat(node.depth),
-                        node.file.path.rsplit('/').next().unwrap_or("")
-                    )
+                    format!("{}{}", "    ".repeat(node.depth), node.file.path.rsplit('/').next().unwrap_or(""))
                 }
                 else {
                     node.file.path.clone()
                 };
-                file_row(&node.file.status, &name)
+                let row = file_row(&node.file.status, &name);
+                if !node.directory {
+                    let weak = owner.clone();
+                    let page = source.clone();
+                    let node_index = indices[index];
+                    context(&row, move |menu| {
+                        if let Some(pane) = weak.upgrade() {
+                            pane.revision_file_menu(menu, &page.nodes[node_index].file);
+                        }
+                    });
+                }
+                row
             },
-            move |index| {
+            RowSelection::Single,
+            move |indices| {
+                let Some(&index) = indices.first() else {
+                    return;
+                };
                 let Some(pane) = weak.upgrade() else {
                     return;
                 };
@@ -1718,10 +1970,12 @@ impl Pane {
         );
     }
 }
+pub(super) const REVEAL_LABEL: &str = "Show in File Manager";
+pub(super) const TRASH_NAME: &str = "Trash";
+
 pub fn run() {
     if std::env::var_os("GSK_RENDERER").is_none()
-        && (std::env::var_os("WSL_DISTRO_NAME").is_some()
-            || std::env::var_os("WSL_INTEROP").is_some())
+        && (std::env::var_os("WSL_DISTRO_NAME").is_some() || std::env::var_os("WSL_INTEROP").is_some())
     {
         std::env::set_var("GSK_RENDERER", "cairo");
     }
@@ -1737,15 +1991,44 @@ pub fn run() {
             .default_width(1440)
             .default_height(880)
             .build();
-        window.set_child(Some(&label("Opening workspaces…")));
-        window.present();
-        background(
-            || SettingsStore::open(glib::user_config_dir().join("repoman")),
-            move |result| match result {
-                Ok(loaded) => Desktop::start(window, loaded),
-                Err(message) => window.set_child(Some(&label(&message))),
-            },
-        );
+        load_settings(window);
     });
     application.run_with_args(&["repoman"]);
+}
+
+fn load_settings(window: gtk::ApplicationWindow) {
+    window.set_child(Some(&label("Opening workspaces…")));
+    window.present();
+    background(
+        || SettingsStore::open(glib::user_config_dir().join("repoman")),
+        move |result| match result {
+            Ok(loaded) => Desktop::start(window, loaded),
+            Err(message) => {
+                let content = gtk::Box::new(Vertical, 12);
+                content.set_valign(gtk::Align::Center);
+                content.set_halign(gtk::Align::Center);
+                content.append(&label(&message));
+                let owner = window.downgrade();
+                content.append(&button("Retry workspace settings", move || {
+                    if let Some(window) = owner.upgrade() {
+                        load_settings(window);
+                    }
+                }));
+                window.set_child(Some(&content));
+            }
+        },
+    );
+}
+
+pub(super) fn move_to_recycle_bin(paths: &[PathBuf]) -> Outcome<()> {
+    for path in paths {
+        gio::File::for_path(path).trash(gio::Cancellable::NONE).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+pub(super) fn open_path(path: &std::path::Path, reveal: bool) -> Outcome<()> {
+    let destination = if reveal && !path.is_dir() { path.parent().unwrap_or(path) } else { path };
+    gio::AppInfo::launch_default_for_uri(&gio::File::for_path(destination).uri(), gio::AppLaunchContext::NONE)
+        .map_err(|error| error.to_string())
 }

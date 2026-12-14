@@ -15,10 +15,19 @@ fn keyring(action: &str, key: &Path) -> Command {
     command
 }
 
+fn keyring_error(error: std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        "Install secret-tool (Ubuntu: sudo apt install libsecret-tools) or leave Remember unchecked.".into()
+    }
+    else {
+        error.to_string()
+    }
+}
+
 pub fn forget(key: &Path) -> Result<(), String> {
     let output = keyring("clear", key)
         .output()
-        .map_err(|error| error.to_string())?;
+        .map_err(keyring_error)?;
     if output.status.success() {
         Ok(())
     }
@@ -32,7 +41,7 @@ fn remember(key: &Path, passphrase: &[u8]) -> Result<(), String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
-        .map_err(|error| error.to_string())?;
+        .map_err(keyring_error)?;
     let result = child.stdin.take().unwrap().write_all(passphrase);
     let status = child.wait().map_err(|error| error.to_string())?;
     if status.success() && result.is_ok() {

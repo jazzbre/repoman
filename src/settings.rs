@@ -7,6 +7,26 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
+pub enum KeyScope {
+    Global,
+    Workspace(String),
+    Repository(PathBuf),
+}
+
+pub fn parse_keys(text: &str) -> Vec<PathBuf> {
+    text.lines().map(str::trim).filter(|line| !line.is_empty()).map(PathBuf::from).collect()
+}
+
+pub fn validate_keys(keys: &[PathBuf]) -> Result<(), String> {
+    for key in keys {
+        if !key.is_absolute() || !key.is_file() {
+            return Err(format!("Choose an existing SSH key file with an absolute path. {}", key.display()));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Workspace {
     pub name: String,
@@ -18,20 +38,41 @@ pub struct Workspace {
     pub ssh_keys: Vec<PathBuf>,
 }
 
+#[derive(Default)]
+pub struct WorkspaceChange {
+    pub selection: bool,
+    pub membership: bool,
+}
+
 impl Workspace {
-    pub fn new(name: String) -> Self {
-        Self {
-            name,
-            repositories: Vec::new(),
-            active_repository: None,
-            ssh_keys: Vec::new(),
+    pub fn add_repositories(&mut self, repositories: Vec<Repository>) -> WorkspaceChange {
+        let Some(last) = repositories.last() else {
+            return WorkspaceChange::default();
+        };
+        let selection = self.active_repository.as_ref() != Some(&last.root);
+        self.active_repository = Some(last.root.clone());
+        let count = self.repositories.len();
+        for repository in repositories {
+            if !self.repositories.iter().any(|entry| entry.root == repository.root) {
+                self.repositories.push(repository);
+            }
+        }
+        WorkspaceChange { selection, membership: count != self.repositories.len() }
+    }
+
+    pub fn remove_repository(&mut self, root: &Path) {
+        self.repositories.retain(|entry| entry.root != root);
+        if self.active_repository.as_deref() == Some(root) {
+            self.active_repository = self.repositories.first().map(|entry| entry.root.clone());
         }
     }
 
+    pub fn new(name: String) -> Self {
+        Self { name, repositories: Vec::new(), active_repository: None, ssh_keys: Vec::new() }
+    }
+
     pub fn active(&self) -> Option<&Repository> {
-        self.repositories
-            .iter()
-            .find(|repository| Some(&repository.root) == self.active_repository.as_ref())
+        self.repositories.iter().find(|repository| Some(&repository.root) == self.active_repository.as_ref())
     }
 }
 
@@ -74,14 +115,8 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             scheme: ColorScheme::Dark,
-            interface_font: FontChoice {
-                family: "Segoe UI".into(),
-                points: 9,
-            },
-            diff_font: FontChoice {
-                family: "Consolas".into(),
-                points: 9,
-            },
+            interface_font: FontChoice { family: "Segoe UI".into(), points: 9 },
+            diff_font: FontChoice { family: "Consolas".into(), points: 9 },
         }
     }
 }
@@ -90,16 +125,8 @@ impl Appearance {
     fn normalize(&mut self) {
         let defaults = Self::default();
         for (font, fallback, largest) in [
-            (
-                &mut self.interface_font,
-                defaults.interface_font,
-                FontChoice::MAX_INTERFACE_POINTS,
-            ),
-            (
-                &mut self.diff_font,
-                defaults.diff_font,
-                FontChoice::MAX_DIFF_POINTS,
-            ),
+            (&mut self.interface_font, defaults.interface_font, FontChoice::MAX_INTERFACE_POINTS),
+            (&mut self.diff_font, defaults.diff_font, FontChoice::MAX_DIFF_POINTS),
         ] {
             if font.family.trim().is_empty()
                 || font.family.encode_utf16().count() > 31
@@ -274,6 +301,47 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn edit_workspace(&mut self, original: Option<&str>, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Enter a workspace name.".into());
+        }
+        if self
+            .workspaces
+            .iter()
+            .any(|workspace| Some(workspace.name.as_str()) != original && workspace.name.eq_ignore_ascii_case(name))
+        {
+            return Err(format!("A workspace named “{name}” already exists."));
+        }
+        if let Some(original) = original {
+            let workspace = self
+                .workspaces
+                .iter_mut()
+                .find(|workspace| workspace.name == original)
+                .ok_or("The workspace no longer exists.")?;
+            workspace.name = name.to_owned();
+        }
+        else {
+            self.active_workspace = self.workspaces.len();
+            self.workspaces.push(Workspace::new(name.to_owned()));
+        }
+        Ok(())
+    }
+
+    pub fn remove_workspace(&mut self, name: &str) -> bool {
+        let Some(index) = self.workspaces.iter().position(|workspace| workspace.name == name) else {
+            return false;
+        };
+        if self.workspaces.len() == 1 {
+            return false;
+        }
+        self.workspaces.remove(index);
+        if self.active_workspace > index || self.active_workspace == self.workspaces.len() {
+            self.active_workspace -= 1;
+        }
+        true
+    }
+
     pub fn workspace(&self) -> &Workspace {
         &self.workspaces[self.active_workspace]
     }
@@ -282,12 +350,60 @@ impl Settings {
         &mut self.workspaces[self.active_workspace]
     }
 
+    pub fn key_editor(&self, scope: &KeyScope) -> Option<(String, String, &[PathBuf])> {
+        let workspace = self.workspace();
+        let (title, hint, keys): (String, String, &[PathBuf]) = match scope {
+            KeyScope::Global => {
+                ("Global SSH keys".into(), "Leave empty to use your SSH client's configuration.".into(), &self.ssh_keys)
+            }
+            KeyScope::Workspace(name) => {
+                let target = self.workspaces.iter().find(|workspace| &workspace.name == name)?;
+                (
+                    format!("Workspace SSH keys — {name}"),
+                    format!("Leave empty to inherit global settings ({} configured keys).", self.ssh_keys.len()),
+                    &target.ssh_keys,
+                )
+            }
+            KeyScope::Repository(root) => {
+                let source = if workspace.ssh_keys.is_empty() {
+                    "global settings".to_owned()
+                }
+                else {
+                    format!("workspace “{}”", workspace.name)
+                };
+                (
+                    format!("Repository SSH keys — {}", root.file_name().unwrap_or(root.as_os_str()).to_string_lossy()),
+                    format!("Applies in every workspace. Leave empty to inherit {source} here."),
+                    self.repository_ssh_keys.get(root).map_or(&[], Vec::as_slice),
+                )
+            }
+        };
+        Some((title, hint, keys))
+    }
+
+    pub fn set_keys(&mut self, scope: KeyScope, keys: Vec<PathBuf>) -> Result<(), String> {
+        match scope {
+            KeyScope::Global => self.ssh_keys = keys,
+            KeyScope::Workspace(name) => {
+                let workspace = self
+                    .workspaces
+                    .iter_mut()
+                    .find(|workspace| workspace.name == name)
+                    .ok_or("The workspace no longer exists.")?;
+                workspace.ssh_keys = keys;
+            }
+            KeyScope::Repository(root) if keys.is_empty() => {
+                self.repository_ssh_keys.remove(&root);
+            }
+            KeyScope::Repository(root) => {
+                self.repository_ssh_keys.insert(root, keys);
+            }
+        }
+        Ok(())
+    }
+
     pub fn effective_keys(&self, repository: &Path) -> &[PathBuf] {
-        if let Some(keys) = self
-            .repository_ssh_keys
-            .get(repository)
-            .filter(|keys| !keys.is_empty())
-        {
+        if let Some(keys) = self.repository_ssh_keys.get(repository).filter(|keys| !keys.is_empty()) {
             return keys;
         }
         self.workspace_keys()
@@ -337,12 +453,7 @@ pub struct PaneDividers {
 
 impl Default for PaneDividers {
     fn default() -> Self {
-        Self {
-            sidebar_width: None,
-            files_percent: 43,
-            history_percent: 49,
-            unstaged_percent: 50,
-        }
+        Self { sidebar_width: None, files_percent: 43, history_percent: 49, unstaged_percent: 50 }
     }
 }
 
@@ -403,11 +514,10 @@ impl SettingsStore {
             .write(true)
             .open(directory.join("session.lock"))
             .map_err(|error| error.to_string())?;
-        fs2::FileExt::try_lock_exclusive(&session_lock).map_err(|error| format!("Could not open this workspace library. Another RepoMan window may have it open.\n{error}"))?;
-        let store = Self {
-            directory,
-            _session_lock: session_lock,
-        };
+        fs2::FileExt::try_lock_exclusive(&session_lock).map_err(|error| {
+            format!("Could not open this workspace library. Another RepoMan window may have it open.\n{error}")
+        })?;
+        let store = Self { directory, _session_lock: session_lock };
         let library = store.read::<Settings>("workspaces.json")?;
         let (session, session_warning) = match store.read::<Session>("session.json") {
             Ok(session) => (session, None),
@@ -421,26 +531,18 @@ impl SettingsStore {
         }
         settings.active_workspace = settings.active_workspace.min(settings.workspaces.len() - 1);
         if let Some(session) = &session {
-            if let Some(index) = settings
-                .workspaces
-                .iter()
-                .position(|workspace| workspace.name == session.active_workspace)
+            if let Some(index) =
+                settings.workspaces.iter().position(|workspace| workspace.name == session.active_workspace)
             {
                 settings.active_workspace = index;
             }
         }
         for workspace in &mut settings.workspaces {
-            if let Some(root) = session
-                .as_ref()
-                .and_then(|session| session.active_repositories.get(&workspace.name))
-            {
+            if let Some(root) = session.as_ref().and_then(|session| session.active_repositories.get(&workspace.name)) {
                 workspace.active_repository = Some(root.clone());
             }
             if workspace.active().is_none() {
-                workspace.active_repository = workspace
-                    .repositories
-                    .first()
-                    .map(|repository| repository.root.clone());
+                workspace.active_repository = workspace.repositories.first().map(|repository| repository.root.clone());
             }
         }
         Ok(LoadedSettings {
@@ -467,20 +569,13 @@ impl SettingsStore {
         self.directory.join(".temp")
     }
 
-    pub fn save(
-        &self,
-        settings: &Settings,
-        layout: SessionLayout,
-        save_library: bool,
-    ) -> Result<(), String> {
+    pub fn save(&self, settings: &Settings, layout: SessionLayout, save_library: bool) -> Result<(), String> {
         let session = Session {
             active_workspace: settings.workspace().name.clone(),
             active_repositories: settings
                 .workspaces
                 .iter()
-                .filter_map(|workspace| {
-                    Some((workspace.name.clone(), workspace.active_repository.clone()?))
-                })
+                .filter_map(|workspace| Some((workspace.name.clone(), workspace.active_repository.clone()?)))
                 .collect(),
             layout,
         };
@@ -493,18 +588,61 @@ impl SettingsStore {
 
     fn write(&self, filename: &str, value: &impl Serialize) -> Result<(), String> {
         let path = self.directory.join(filename);
-        let write_error =
-            |error: std::io::Error| format!("Could not save {}.\n{error}", path.display());
+        let write_error = |error: std::io::Error| format!("Could not save {}.\n{error}", path.display());
         let mut pending = tempfile::NamedTempFile::new_in(&self.directory).map_err(write_error)?;
-        serde_json::to_writer_pretty(&mut pending, value)
-            .map_err(|error| write_error(error.into()))?;
-        pending
-            .flush()
-            .and_then(|_| pending.as_file().sync_all())
-            .map_err(write_error)?;
-        pending
-            .persist(&path)
-            .map_err(|error| write_error(error.error))?;
+        serde_json::to_writer_pretty(&mut pending, value).map_err(|error| write_error(error.into()))?;
+        pending.flush().and_then(|_| pending.as_file().sync_all()).map_err(write_error)?;
+        pending.persist(&path).map_err(|error| write_error(error.error))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vcs::ProviderKind;
+
+    #[test]
+    fn opening_an_existing_tab_selects_it_without_duplicating_it() {
+        let repository = |root: &str| Repository { root: root.into(), kind: ProviderKind::Git };
+        let mut workspace = Workspace::new("Development".into());
+        workspace.add_repositories(vec![repository("one"), repository("two")]);
+        let change = workspace.add_repositories(vec![repository("one")]);
+        assert!(change.selection && !change.membership);
+        workspace.remove_repository(Path::new("two"));
+        assert_eq!(workspace.active_repository.as_deref(), Some(Path::new("one")));
+        workspace.remove_repository(Path::new("one"));
+        assert!(workspace.active_repository.is_none());
+    }
+
+    #[test]
+    fn workspace_edits_are_case_insensitive_and_keep_the_active_workspace() {
+        let mut settings = Settings::default();
+        settings.edit_workspace(None, " Development ").unwrap();
+        assert!(settings.edit_workspace(None, "development").is_err());
+        assert!(settings.edit_workspace(Some("Development"), " ").is_err());
+        assert!(settings.remove_workspace("Personal"));
+        assert_eq!(settings.workspace().name, "Development");
+        assert!(!settings.remove_workspace("Development"));
+    }
+
+    #[test]
+    fn delayed_key_validation_targets_the_original_workspace() {
+        let mut settings = Settings::default();
+        let scope = KeyScope::Workspace(settings.workspace().name.clone());
+        settings.set_keys(KeyScope::Global, parse_keys("global")).unwrap();
+        settings.edit_workspace(None, "Other").unwrap();
+        settings.set_keys(scope.clone(), parse_keys(" first \r\n\nsecond")).unwrap();
+        let root = Path::new("project");
+        assert_eq!(settings.effective_keys(root), parse_keys("global"));
+        settings.active_workspace = 0;
+        assert_eq!(settings.effective_keys(root), parse_keys("first\nsecond"));
+        let project = KeyScope::Repository(root.into());
+        settings.set_keys(project.clone(), parse_keys("private")).unwrap();
+        assert_eq!(settings.effective_keys(root), parse_keys("private"));
+        settings.set_keys(project, vec![]).unwrap();
+        assert_eq!(settings.effective_keys(root), parse_keys("first\nsecond"));
+        settings.remove_workspace("Personal");
+        assert!(settings.set_keys(scope, vec![]).is_err());
     }
 }

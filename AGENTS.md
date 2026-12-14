@@ -1,5 +1,12 @@
 # RepoMan contributor instructions
 
+## Windows and Linux parity
+
+- Windows is the reference for features and behavior. Apply this preference automatically without asking again. Check both desktops when adding, changing, or fixing a feature.
+- Match menus, toolbar and context actions, shortcuts, selection, dialogs, confirmations, settings, busy indicators, error recovery, and background operations. Check disabled states and alternate entry points as well as the normal workflow.
+- Keep command definitions, validation, state transitions, and repository operations shared. Limit platform code to native widgets, rendering, input, event delivery, and OS integrations. Prefer an existing shared implementation over a second implementation or a source inclusion workaround.
+- Cover shared rules with Rust tests and user-visible changes with regression tests for both desktops. Run the Linux smoke suite and the Windows UI suite on their respective platforms. Report missing coverage and runtime checks separately from successful builds and cross-compilation.
+
 ## UI responsiveness
 
 - Nothing may block the UI thread. Run repository discovery, Git and SVN commands, filesystem and network access, settings persistence, and expensive history or diff processing on background workers.

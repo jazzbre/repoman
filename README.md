@@ -2,6 +2,8 @@
 
 RepoMan is a desktop client for local Git repositories and SVN working copies. It has a native Windows interface and an experimental GTK4 interface for Linux. A workspace can contain both repository types. A repository can belong to several workspaces.
 
+RepoMan checks Git or SVN when it opens or refreshes a repository. If the client is missing, install the suggested command-line tools and choose **Retry** for a saved repository or open the folder again. Restart RepoMan if the installer changed your PATH. Git LFS is checked for repositories that declare an LFS filter in the root `.gitattributes`. SSH guidance appears when a command cannot start SSH. RepoMan does not install tools.
+
 ## Run on Linux
 
 On Ubuntu 24.04 amd64, open the release package in App Center or run `sudo apt install ./repoman_0.1.4_amd64.deb` in its download directory. Launch **RepoMan** from the applications menu or run `repoman`.
@@ -16,23 +18,33 @@ cargo build --locked --release
 
 To build the installer, install `fakeroot dpkg-dev ffmpeg desktop-file-utils` and run `bash packaging/ubuntu.sh`. The package goes in the Cargo target directory.
 
-Drop local directories on the repository tab strip or pass them on the command line. **Local changes** supports Git staging, SVN additions and commits. The preview switches between side-by-side and unified diffs. **All commits** shows the graph and the **Commit**, **Changes** and **File Tree** tabs. Click a branch to browse it. Right-click a branch, file or commit for actions such as checkout, file history and soft reset. Git Pull and Push use the current branch's upstream.
+Drop local directories on the repository tab strip or pass them on the command line. **Local changes** supports Git staging, SVN additions and commits. The preview switches between side-by-side and unified diffs. **All commits** shows the graph and the **Commit**, **Changes** and **File Tree** tabs. Click a branch to browse it. Right-click a branch, tag, stash, remote, worktree, submodule, file or commit for actions on that item. Right-click a sidebar heading to add an item. Use Ctrl or Shift to select multiple files or commits. Right-click changed lines in either diff layout to stage, unstage or discard a block or selection. In a conflicted file, right-click a conflict to choose one side or both, then mark the file resolved. Git Pull and Push use the current branch's upstream.
 
-Click the status bar or choose **Activity log…** from the workspace menu to see the current status and the last 300 Git and SVN commands, newest first. You can keep working while the report is open. Close and reopen it for a fresh snapshot.
+Use **Workspace → Add from URL** to clone a Git repository or check out an SVN working copy. The **File list** menu controls grouping, sorting and visibility. The **History** menu controls references, first-parent traversal and the commit search range. **Appearance → Single commit message box** switches editor layouts and keeps your draft.
+
+Use **Amend** to edit the last Git commit. Turn it off to restore your draft. **Commit and Push** pushes once, and **Push after commit** saves that preference. Open **Reflog** to browse earlier branch positions. File, reference and commit searches support regular expressions and recent searches.
+
+Click the status bar or choose **Repository → Activity log…** to see the current status and the last 300 Git and SVN commands, newest first. You can keep working while the report is open. Close and reopen it for a fresh snapshot.
 
 **Appearance** offers Dark, Light and Repo colors with separate interface and diff fonts. RepoMan restores window size, maximized state, pane dividers, active workspace, repository and selections on a normal exit. The desktop compositor controls window placement.
 
 | Linux shortcut | Action |
 | --- | --- |
+| Alt+W / Alt+R / Alt+S / Alt+A | Workspace / Repository / SSH keys / Appearance |
 | Ctrl+O | Open repository |
+| Ctrl+A | Select all changes in the active file group |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous repository |
 | F5 or Ctrl+R | Refresh the current repository |
 | Ctrl+1 / Ctrl+2 | Local changes / All commits |
 | Ctrl+3 / Ctrl+4 / Ctrl+5 | Commit / Changes / File Tree in history |
-| Ctrl+F | Focus the Git reference filter |
+| Ctrl+F | Focus file or commit search in the current view |
+| Ctrl+C / Ctrl+Shift+C in a working file list | Copy relative / full paths |
+| Ctrl+V in a working file list | Review and apply a patch from the clipboard |
+| Delete in a working file list | Review changes to discard or untracked files to move to Trash |
 | Enter in a working file list | Stage, unstage or schedule the selected path |
 | Ctrl+Shift+S / Ctrl+Shift+U | Stage all / unstage all Git changes |
 | Ctrl+Enter | Commit from Local changes |
+| Ctrl+Alt+Enter | Commit and push Git changes |
 | Ctrl+, / Ctrl+Q | Appearance / Quit |
 
 **SSH keys** accepts absolute private key paths, one per line. A repository list overrides its workspace list, which overrides the global list. Clear a list to inherit. With no configured keys, Git and SVN use their normal authentication. For configured keys, OpenSSH can use an agent or ask RepoMan to unlock the key. Check **Remember in desktop keyring** to save the passphrase through Secret Service (for example GNOME Keyring). To clear it, place the cursor on the key path and select **Forget passphrase for current line**. Settings live in `$XDG_CONFIG_HOME/repoman`, usually `~/.config/repoman`. The JSON files store key paths only.

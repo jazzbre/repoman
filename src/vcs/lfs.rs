@@ -1,7 +1,6 @@
 use super::process::Client;
 use super::{Outcome, ProviderKind, Repository};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 const POINTER_VERSION: &str = "version https://git-lfs.github.com/spec/v1";
 
@@ -51,13 +50,36 @@ fn git(root: &Path, keys: &[PathBuf]) -> Client {
     Client::new(ProviderKind::Git, root, keys)
 }
 
-fn installed(root: &Path) -> bool {
-    static INSTALLED: OnceLock<bool> = OnceLock::new();
-    *INSTALLED.get_or_init(|| git(root, &[]).args(&["lfs", "version"]).output().is_ok())
+pub const INSTALL_GUIDE: &str = if cfg!(windows) {
+    "Git LFS is unavailable. Install Git LFS from git-lfs.com, run git lfs install, then refresh."
+}
+else {
+    "Git LFS is unavailable. Install git-lfs (Ubuntu: sudo apt install git-lfs), run git lfs install, then refresh."
+};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Availability {
+    #[default]
+    Unused,
+    Available,
+    Unavailable,
 }
 
-pub fn used(root: &Path) -> bool {
-    std::fs::read_to_string(root.join(".gitattributes")).is_ok_and(|attributes| attributes.contains("filter=lfs")) && installed(root)
+pub fn availability(root: &Path) -> Availability {
+    let uses_lfs = std::fs::read_to_string(root.join(".gitattributes")).is_ok_and(|attributes| {
+        attributes.lines().map(str::trim_start).any(|line| {
+            !line.starts_with('#') && line.split_whitespace().any(|field| field == "filter=lfs")
+        })
+    });
+    if !uses_lfs {
+        return Availability::Unused;
+    }
+    if git(root, &[]).args(&["lfs", "version"]).output().is_ok() {
+        Availability::Available
+    }
+    else {
+        Availability::Unavailable
+    }
 }
 
 pub fn locks(repository: &Repository, keys: &[PathBuf]) -> Outcome<Vec<LfsLock>> {

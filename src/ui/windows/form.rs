@@ -134,17 +134,8 @@ unsafe fn fill_choice(window: HWND, form: &Form, index: usize) {
     let id = field_id(index);
     let shown = combo_text(window, id);
     let preferred = if shown.is_empty() { selected.as_str() } else { shown.as_str() };
-    let prefix = filtered_by.map(|source| format!("{}/", combo_text(window, field_id(source))));
-    let visible: Vec<&String> = options
-        .iter()
-        .filter(|option| prefix.as_ref().map_or(true, |prefix| option.starts_with(prefix.as_str())))
-        .collect();
-    let branch_name = |option: &str| option.split_once('/').map(|(_, rest)| rest.to_owned());
-    let chosen = visible
-        .iter()
-        .position(|option| option.as_str() == preferred)
-        .or_else(|| visible.iter().position(|option| branch_name(option) == branch_name(preferred)))
-        .unwrap_or(0);
+    let parent = filtered_by.map(|source| combo_text(window, field_id(source)));
+    let (visible, chosen) = crate::ui::commands::choice_options(options, preferred, parent.as_deref());
     SendDlgItemMessageW(window, id, CB_RESETCONTENT, 0, 0);
     for option in &visible {
         SendDlgItemMessageW(window, id, CB_ADDSTRING, 0, wide(option).as_ptr() as isize);

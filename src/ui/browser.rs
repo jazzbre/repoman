@@ -238,6 +238,29 @@ impl Browser {
         self.request_log(HistoryRefresh::Revisions);
     }
 
+    pub fn after_action(&mut self, action: crate::vcs::Action) {
+        use crate::vcs::{Action, branches::BranchAction, remotes::RemoteAction, stashes::StashAction, tags::TagAction};
+        let reset_reference = matches!(
+            action,
+            Action::Branch(BranchAction::Switch | BranchAction::Track | BranchAction::Create
+                | BranchAction::Rename | BranchAction::Delete | BranchAction::Merge)
+                | Action::Stash(StashAction::Pop | StashAction::Drop | StashAction::Rename)
+                | Action::Tag(TagAction::Delete)
+                | Action::Remote(RemoteAction::Rename | RemoteAction::Remove)
+        );
+        if reset_reference && matches!(self.scope, HistoryScope::Reference(_)) {
+            self.scope = HistoryScope::All;
+        }
+        if matches!(
+            action,
+            Action::Tag(_) | Action::Remote(_) | Action::Worktree(_) | Action::Bisect(_)
+                | Action::Commit | Action::Amend | Action::Fetch | Action::Update | Action::Branch(_)
+                | Action::Submodule(_) | Action::Sequence(_) | Action::Revision(_) | Action::Stash(_)
+        ) {
+            self.reload_history();
+        }
+    }
+
     pub fn reload_history(&mut self) {
         self.request_log(HistoryRefresh::RevisionsAndReferences);
     }
@@ -434,5 +457,45 @@ impl Browser {
                 }
             }
         }
+    }
+}
+
+impl Browser {
+    pub(super) fn show_commit(&mut self, kind: ProviderKind, id: &str) -> Outcome<()> {
+        let row = self.log.as_ref().and_then(|log| log.revisions.iter().position(|revision| match kind {
+            ProviderKind::Svn => revision.id == id,
+            ProviderKind::Git => revision.id.starts_with(id),
+        }));
+        self.compare = None;
+        match row {
+            Some(row) => {
+                self.page = Page::History;
+                self.selected_revisions = vec![row];
+                self.select_revision(Some(row));
+            }
+            None if kind == ProviderKind::Git => self.show_history(HistoryScope::Reference(id.into())),
+            None => return Err(format!("r{id} is older than the loaded history. Load older revisions to see it.")),
+        }
+        self.select_tab(Inspector::Commit);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vcs::{Action, branches::BranchAction};
+
+    #[test]
+    fn switching_branch_resets_reference_scope_and_keeps_file_history() {
+        let mut browser = Browser::default();
+        browser.show_history(HistoryScope::Reference("feature".into()));
+        browser.after_action(Action::Stage);
+        assert!(matches!(browser.scope, HistoryScope::Reference(_)));
+        browser.after_action(Action::Branch(BranchAction::Switch));
+        assert!(browser.scope == HistoryScope::All);
+        browser.show_history(HistoryScope::File("example.txt".into()));
+        browser.after_action(Action::Branch(BranchAction::Switch));
+        assert!(browser.scope == HistoryScope::File("example.txt".into()));
     }
 }

@@ -1,10 +1,7 @@
 use super::*;
 use crate::vcs::revisions;
 
-fn split_message(message: &str) -> (String, String) {
-    let (subject, body) = message.split_once('\n').unwrap_or((message, ""));
-    (subject.trim_end().to_owned(), body.trim_start_matches(['\r', '\n']).trim_end().to_owned())
-}
+use crate::ui::commands::split_message;
 
 fn windows_lines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\n', "\r\n")
@@ -22,7 +19,7 @@ impl Desktop {
 
     pub(super) fn show_draft_texts(&self, draft: &str, description: &str) {
         if self.settings.commit.single_message_box {
-            let message = if description.trim().is_empty() { draft.to_owned() } else { format!("{draft}\n\n{description}") };
+            let message = commands::join_message(draft, description);
             self.window.set_text(MESSAGE, draft);
             self.window.set_text(DESCRIPTION, &windows_lines(&message));
         }
@@ -155,9 +152,7 @@ impl Desktop {
             Ok(None) => self.amend_confirmed(repository, id),
             Ok(Some(upstream)) => {
                 if self.active().as_ref() == Some(&repository) && self.dialog.is_none() {
-                    let question = format!(
-                        "The last commit is already on {upstream}.\n\nAmending rewrites it, so you will have to force push. Amend anyway?"
-                    );
+                    let question = commands::amend_question(&upstream);
                     self.prompt(DialogTarget::Amend(repository, id), Prompt::Confirm(question));
                 }
             }

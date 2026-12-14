@@ -6,14 +6,7 @@ use crate::vcs::history::History;
 
 
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ReferenceRow {
-    Group(&'static str),
-    Folder { group: &'static str, index: usize, depth: u8, end: u16, expanded: bool },
-    Reference { index: usize, depth: u8 },
-    Submodule { index: usize, depth: u8 },
-    ProjectUrl,
-}
+pub(super) use crate::ui::references::ReferenceRow;
 
 pub(super) struct Surface {
     pub menu_items: Vec<menu::MenuItem>,
@@ -241,12 +234,8 @@ unsafe fn line(dc: HDC, color: u32, x: i32, y: i32, to_x: i32, to_y: i32) {
     MoveToEx(dc, x, y, null_mut());
     LineTo(dc, to_x, to_y);
 }
-const ACTIVITY_DELAY: Duration = Duration::from_millis(400);
-const SPINNER_SPOKES: u32 = 8;
-const SPINNER_STEP_MILLISECONDS: u128 = 90;
-
 pub(super) fn visible_activity(activity: &[Option<Instant>], index: usize) -> Option<Instant> {
-    activity.get(index).copied().flatten().filter(|started| started.elapsed() >= ACTIVITY_DELAY)
+    activity.get(index).copied().flatten().filter(|started| started.elapsed() >= crate::ui::activity::DELAY)
 }
 
 fn blend(color: u32, background: u32, background_share: u32) -> u32 {
@@ -259,15 +248,12 @@ fn blend(color: u32, background: u32, background_share: u32) -> u32 {
 }
 
 pub(super) unsafe fn spinner(dc: HDC, color: u32, background: u32, x: i32, y: i32, radius: i32, dot_radius: i32, started: Instant) {
-    let head = (started.elapsed().as_millis() / SPINNER_STEP_MILLISECONDS) as u32 % SPINNER_SPOKES;
-    for spoke in 0..SPINNER_SPOKES {
-        let trail = (head + SPINNER_SPOKES - spoke) % SPINNER_SPOKES;
-        let angle = spoke as f32 * std::f32::consts::TAU / SPINNER_SPOKES as f32;
+    for (dx, dy, fade) in crate::ui::activity::dots(started.elapsed()) {
         dot(
             dc,
-            blend(color, background, trail * 230 / SPINNER_SPOKES),
-            x + (radius as f32 * angle.cos()).round() as i32,
-            y + (radius as f32 * angle.sin()).round() as i32,
+            blend(color, background, fade),
+            x + (radius as f32 * dx).round() as i32,
+            y + (radius as f32 * dy).round() as i32,
             dot_radius,
         );
     }
@@ -853,7 +839,7 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
                 UPDATE => ("\u{e895}", "Update"),
                 NEW_BRANCH => ("\u{e710}", "Branch"),
                 STASH => ("\u{e7b8}", "Stash"),
-                _ => ("\u{e72c}", "Refresh"),
+                _ => ("\u{e72c}", text.as_str()),
             };
             let split = r.top + (r.bottom - r.top) * 55 / 100;
             label(

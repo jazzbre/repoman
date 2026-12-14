@@ -30,13 +30,12 @@ mod workspace;
 use crate::vcs::history::SEARCH_RANGES;
 use super::controls::*;
 use super::controls::{SORT_DESCENDING, VIEW_LIST};
-use crate::settings::{FileListOptions, FileSort, RecentSearch, SearchBox, RECENT_SEARCH_LIMIT};
+use crate::settings::{RecentSearch, SearchBox, RECENT_SEARCH_LIMIT};
 use crate::ui::working_files::{filename, WorkingFiles};
 use crate::settings::{Appearance, ColorScheme, FontChoice, PaneDividers, SavedWindow, SessionLayout};
 use crate::ui::browser::{Browser, Inspector, Page};
 use crate::ui::conflicts::{ConflictBlock, LineRole};
 use crate::ui::diff::{Hunks, SplitDiff};
-use crate::vcs::history::HistoryOptions;
 use crate::vcs::{Action, Area, ProviderKind, RemoteCheckout};
 use drawing::*;
 use palette::*;
@@ -422,7 +421,6 @@ const DIFF_RENDER_TIMER: usize = 1;
 const SESSION_LAYOUT_TIMER: usize = 3;
 const REVEAL_TIMER: usize = 4;
 const ACTIVITY_TIMER: usize = 5;
-const ACTIVITY_FRAME_MILLISECONDS: u32 = 90;
 
 unsafe fn repaint_activity(window: HWND) {
     for id in [REPOSITORIES, WORKSPACE] {
@@ -963,7 +961,7 @@ impl Window {
         drop(surface);
         unsafe {
             if working {
-                SetTimer(self.handle, ACTIVITY_TIMER, ACTIVITY_FRAME_MILLISECONDS, None);
+                SetTimer(self.handle, ACTIVITY_TIMER, crate::ui::activity::FRAME_MS, None);
             }
             else {
                 KillTimer(self.handle, ACTIVITY_TIMER);
@@ -1578,35 +1576,16 @@ unsafe fn combo_text(window: HWND, id: i32) -> String {
 const CHECKOUT_PROVIDER: i32 = 308;
 const CHECKOUT_PARENT: i32 = 309;
 const CHECKOUT_FOLDER: i32 = 310;
-const CHECKOUT_PROVIDERS: [ProviderKind; 2] = [ProviderKind::Git, ProviderKind::Svn];
-
 unsafe fn checkout_provider(window: HWND) -> ProviderKind {
     let selected = SendDlgItemMessageW(window, CHECKOUT_PROVIDER, CB_GETCURSEL, 0, 0);
-    CHECKOUT_PROVIDERS.get(selected as usize).copied().unwrap_or(ProviderKind::Git)
+    RemoteCheckout::PROVIDERS.get(selected as usize).copied().unwrap_or(ProviderKind::Git)
 }
 
 unsafe fn read_checkout(window: HWND) -> Result<RemoteCheckout, &'static str> {
     let url = handle_text(GetDlgItem(window, 301));
     let parent = handle_text(GetDlgItem(window, CHECKOUT_PARENT));
-    let parent = PathBuf::from(parent.trim().trim_matches('"'));
     let name = handle_text(GetDlgItem(window, CHECKOUT_FOLDER));
-    let name = name.trim();
-    if url.trim().is_empty() {
-        return Err("Enter the repository URL.");
-    }
-    if !parent.is_absolute() {
-        return Err("Choose an absolute path for the parent folder.");
-    }
-    if name.is_empty() || name.ends_with('.') || name.chars().any(|character| {
-        character.is_control() || r#"<>:"/\|?*"#.contains(character)
-    }) {
-        return Err("Enter a new folder name without a path or a trailing period.");
-    }
-    Ok(RemoteCheckout {
-        kind: checkout_provider(window),
-        url: url.trim().to_owned(),
-        destination: parent.join(name),
-    })
+    RemoteCheckout::from_fields(checkout_provider(window), &url, &parent, &name)
 }
 
 unsafe extern "system" fn editor_proc(
@@ -1622,7 +1601,7 @@ unsafe extern "system" fn editor_proc(
             attach_to_owner(window, fields.owner);
             SetWindowTextW(window, wide(fields.title).as_ptr());
             if !GetDlgItem(window, CHECKOUT_PROVIDER).is_null() {
-                for provider in CHECKOUT_PROVIDERS {
+                for provider in RemoteCheckout::PROVIDERS {
                     SendDlgItemMessageW(window, CHECKOUT_PROVIDER, CB_ADDSTRING, 0, wide(provider.name()).as_ptr() as isize);
                 }
                 SendDlgItemMessageW(window, CHECKOUT_PROVIDER, CB_SETCURSEL, 0, 0);
@@ -1696,14 +1675,12 @@ unsafe extern "system" fn editor_proc(
                     let editor = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut Editor;
                     if let Some(fields) = editor.as_mut() {
                         let url = handle_text(GetDlgItem(window, 301));
-                        let path = url.trim().split(['?', '#']).next().unwrap_or("").trim_end_matches(['/', '\\']);
-                        let name = path.rsplit(['/', '\\', ':']).next().unwrap_or("");
-                        let name = name.strip_suffix(".git").unwrap_or(name);
+                        let name = RemoteCheckout::suggested_folder(&url);
                         let current = handle_text(GetDlgItem(window, CHECKOUT_FOLDER));
                         let update_name = current.is_empty() || current == fields.suggested_folder;
-                        fields.suggested_folder = name.to_owned();
+                        fields.suggested_folder = name;
                         if update_name {
-                            SetDlgItemTextW(window, CHECKOUT_FOLDER, wide(name).as_ptr());
+                            SetDlgItemTextW(window, CHECKOUT_FOLDER, wide(&fields.suggested_folder).as_ptr());
                         }
                     }
                 }
@@ -1875,6 +1852,9 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
     }
     answer
 }
+
+pub(super) const REVEAL_LABEL: &str = "Show in File Explorer";
+pub(super) const TRASH_NAME: &str = "Recycle Bin";
 
 pub fn run() {
     let result = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };

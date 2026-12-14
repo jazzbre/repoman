@@ -1,14 +1,19 @@
 use super::*;
+use crate::ui::{conflicts, diff};
 
 pub(super) fn tool(name: &str, icon: &str, clicked: impl Fn() + 'static) -> gtk::Button {
     let control = button(name, clicked);
+    style_tool(&control, name, icon);
+    control
+}
+
+pub(super) fn style_tool(control: &gtk::Button, name: &str, icon: &str) {
     let column = gtk::Box::new(Vertical, 1);
     column.append(&gtk::Image::from_icon_name(icon));
     column.append(&gtk::Label::new(Some(name.trim_end_matches('…'))));
     control.set_child(Some(&column));
     control.add_css_class("tool");
     control.update_property(&[gtk::accessible::Property::Label(name)]);
-    control
 }
 
 pub(super) fn styled(text: &str, class: &str) -> gtk::Label {
@@ -33,31 +38,61 @@ pub(super) fn context(widget: &gtk::Box, build: impl Fn(&gtk::Box) + 'static) {
         let Some(widget) = gesture.widget() else {
             return;
         };
-        let menu = gtk::Popover::new();
-        let items = gtk::Box::new(Vertical, 1);
-        build(&items);
-        menu.set_child(Some(&items));
-        menu.set_parent(&widget);
-        menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-        menu.set_has_arrow(false);
-        menu.connect_closed(|menu| menu.unparent());
-        menu.popup();
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        if let Some(row) = widget.parent().and_downcast::<gtk::ListBoxRow>() {
+            if !row.is_selected() {
+                if let Some(list) = row.parent().and_downcast::<gtk::ListBox>() {
+                    list.unselect_all();
+                    list.select_row(Some(&row));
+                }
+            }
+            row.grab_focus();
+        }
+        popup(&widget, x, y, |items| build(items));
     });
     widget.add_controller(gesture);
 }
+fn popup(widget: &gtk::Widget, x: f64, y: f64, build: impl FnOnce(&gtk::Box)) {
+    let menu = gtk::Popover::new();
+    let items = gtk::Box::new(Vertical, 1);
+    items.add_css_class("context-menu");
+    build(&items);
+    let content = gtk::ScrolledWindow::builder()
+        .propagate_natural_width(true)
+        .propagate_natural_height(true)
+        .max_content_height(500)
+        .child(&items)
+        .build();
+    menu.set_child(Some(&content));
+    menu.set_parent(widget);
+    menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    menu.set_has_arrow(false);
+    menu.connect_closed(|menu| menu.unparent());
+    menu.popup();
+}
 
-pub(super) fn item(menu: &gtk::Box, name: &str, action: impl Fn() + 'static) {
-    let entry = button(name, || {});
+pub(super) fn item(menu: &gtk::Box, name: &str, action: impl Fn() + 'static) -> gtk::Button {
+    let entry = gtk::Button::with_label(name.split('\t').next().unwrap_or(name));
+    if let Some((title, key)) = name.split_once('\t') {
+        let content = gtk::Box::new(Horizontal, 24);
+        let caption = label(title);
+        caption.set_hexpand(true);
+        content.append(&caption);
+        content.append(&styled(key, "meta"));
+        entry.set_child(Some(&content));
+        entry.update_property(&[gtk::accessible::Property::Label(title)]);
+    }
+    else if let Some(label) = entry.child().and_downcast::<gtk::Label>() {
+        label.set_xalign(0.);
+    }
     entry.connect_clicked(move |entry| {
-        if let Some(menu) = entry
-            .ancestor(gtk::Popover::static_type())
-            .and_downcast::<gtk::Popover>()
-        {
+        if let Some(menu) = entry.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>() {
             menu.popdown();
         }
         action();
     });
     menu.append(&entry);
+    entry
 }
 
 pub(super) fn copy(value: &str) {
@@ -95,18 +130,50 @@ pub(super) fn file_row(status: &str, path: &str) -> gtk::Box {
     row
 }
 
+pub(super) fn bind_commit_ranges(list: &gtk::ListBox, changed: glib::SignalHandlerId) {
+    use gtk::gdk::ModifierType;
+
+    let anchor = glib::WeakRef::<gtk::ListBoxRow>::new();
+    let gesture = gtk::GestureClick::new();
+    gesture.set_button(1);
+    gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+    gesture.connect_pressed(move |gesture, _, _, y| {
+        let Some(list) = gesture.widget().and_downcast::<gtk::ListBox>() else {
+            return;
+        };
+        let Some(row) = list.row_at_y(y as i32) else {
+            return;
+        };
+        let modifiers = gesture.current_event_state();
+        if !modifiers.contains(ModifierType::SHIFT_MASK) {
+            anchor.set(Some(&row));
+            return;
+        }
+        let Some(start) = anchor.upgrade().filter(|row| row.index() >= 0) else {
+            return;
+        };
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        // Notify the inspector once, after the complete range is selected.
+        list.block_signal(&changed);
+        if !modifiers.contains(ModifierType::CONTROL_MASK) {
+            list.unselect_all();
+        }
+        for index in start.index().min(row.index())..=start.index().max(row.index()) {
+            list.select_row(list.row_at_index(index).as_ref());
+        }
+        row.grab_focus();
+        list.unblock_signal(&changed);
+        list.emit_by_name::<()>("selected-rows-changed", &[]);
+    });
+    list.add_controller(gesture);
+}
+
 pub(super) fn revision_row(log: Arc<History>, index: usize) -> gtk::Box {
     let row = gtk::Box::new(Horizontal, 7);
     let revision = &log.revisions[index];
     let graph = gtk::DrawingArea::new();
     let data = log.clone();
-    let lanes = revision
-        .graph
-        .edges
-        .iter()
-        .fold(revision.graph.lane, |max, (from, to, _)| {
-            max.max(*from).max(*to)
-        });
+    let lanes = revision.graph.edges.iter().fold(revision.graph.lane, |max, (from, to, _)| max.max(*from).max(*to));
     graph.set_content_width(17 + 11 * lanes.min(18) as i32);
     graph.set_content_height(23);
     graph.set_draw_func(move |_, ctx, _, height| {
@@ -130,14 +197,7 @@ pub(super) fn revision_row(log: Arc<History>, index: usize) -> gtk::Box {
             color(tint);
             ctx.move_to(x(from), if from == graph.lane { middle } else { 0. });
             ctx.line_to(x(from), middle);
-            ctx.curve_to(
-                x(from),
-                middle + 5.,
-                x(to),
-                middle + 5.,
-                x(to),
-                height as f64,
-            );
+            ctx.curve_to(x(from), middle + 5., x(to), middle + 5., x(to), height as f64);
             let _ = ctx.stroke();
         }
         color(graph.color);
@@ -150,6 +210,9 @@ pub(super) fn revision_row(log: Arc<History>, index: usize) -> gtk::Box {
         let _ = ctx.fill();
     });
     row.append(&graph);
+    if let Some(mark) = log.bisect.as_ref().and_then(|state| state.mark_of(&revision.id)) {
+        row.append(&styled(&format!("{mark:?}"), "refs"));
+    }
     if !revision.refs.is_empty() {
         let refs = styled(&revision.refs, "refs");
         refs.set_max_width_chars(24);
@@ -174,6 +237,9 @@ pub(super) fn revision_row(log: Arc<History>, index: usize) -> gtk::Box {
 }
 
 pub struct FormattedDiff {
+    text: String,
+    hunks: Option<diff::Hunks>,
+    conflicts: Vec<conflicts::ConflictBlock>,
     unified: Vec<(String, LineKind)>,
     split: SplitDiff,
     tree: bool,
@@ -204,14 +270,12 @@ impl FormattedDiff {
             })
             .collect();
         Self {
+            hunks: None,
+            conflicts: Vec::new(),
             unified,
-            split: if tree {
-                SplitDiff::default()
-            }
-            else {
-                SplitDiff::parse(&text)
-            },
+            split: if tree { SplitDiff::default() } else { SplitDiff::parse(&text) },
             tree,
+            text,
         }
     }
 }
@@ -220,7 +284,10 @@ pub(super) struct Preview {
     pub root: gtk::Box,
     pub title: gtk::Label,
     toggle: gtk::Button,
+    actions: gtk::Box,
+    hovered: Cell<Option<(usize, usize)>>,
     stack: gtk::Stack,
+    views: [gtk::TextView; 3],
     pub(super) buffers: [gtk::TextBuffer; 3],
     generation: Cell<u64>,
     side_by_side: Cell<bool>,
@@ -237,16 +304,13 @@ impl Preview {
         title.set_xalign(0.5);
         let toggle = gtk::Button::new();
         heading.append(&title);
+        let actions = gtk::Box::new(Horizontal, 3);
+        heading.append(&actions);
         heading.append(&toggle);
         root.append(&heading);
         let stack = gtk::Stack::new();
         let views: [gtk::TextView; 3] = std::array::from_fn(|_| {
-            gtk::TextView::builder()
-                .monospace(true)
-                .editable(false)
-                .left_margin(6)
-                .top_margin(5)
-                .build()
+            gtk::TextView::builder().monospace(true).editable(false).left_margin(6).top_margin(5).build()
         });
         let buffers = std::array::from_fn(|index| {
             let buffer = views[index].buffer();
@@ -256,10 +320,7 @@ impl Preview {
                 ("hunk", "#202634", "#bfb4ae"),
                 ("padding", "#171d2a", "#929099"),
             ] {
-                buffer.create_tag(
-                    Some(name),
-                    &[("paragraph-background", &bg), ("foreground", &fg)],
-                );
+                buffer.create_tag(Some(name), &[("paragraph-background", &bg), ("foreground", &fg)]);
             }
             buffer
         });
@@ -276,8 +337,11 @@ impl Preview {
             root,
             title,
             toggle,
+            actions,
+            hovered: Cell::new(None),
             stack,
             buffers,
+            views,
             generation: Cell::new(0),
             side_by_side: Cell::new(side_by_side),
             data: RefCell::default(),
@@ -299,6 +363,7 @@ impl Preview {
     }
 
     fn paint(self: &Rc<Self>) {
+        self.clear_actions();
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
         for buffer in &self.buffers {
@@ -307,10 +372,8 @@ impl Preview {
         let tree = self.data.borrow().as_ref().is_some_and(|data| data.tree);
         let split = self.side_by_side.get() && !tree;
         self.toggle.set_visible(!tree);
-        self.toggle
-            .set_label(if split { "Unified" } else { "Side by side" });
-        self.stack
-            .set_visible_child_name(if split { "split" } else { "unified" });
+        self.toggle.set_label(if split { "Unified" } else { "Side by side" });
+        self.stack.set_visible_child_name(if split { "split" } else { "unified" });
         let Some(data) = self.data.borrow().clone() else {
             return;
         };
@@ -320,12 +383,7 @@ impl Preview {
             if preview.generation.get() != generation {
                 return glib::ControlFlow::Break;
             }
-            let end = if split {
-                data.split.rows.len()
-            }
-            else {
-                data.unified.len()
-            };
+            let end = if split { data.split.rows.len() } else { data.unified.len() };
             let append = |buffer: &gtk::TextBuffer, text: &str, kind: LineKind| {
                 let tag = match kind {
                     LineKind::Added => "added",
@@ -351,11 +409,7 @@ impl Preview {
                             LineKind::Removed => "-",
                             _ => " ",
                         };
-                        append(
-                            &preview.buffers[side + 1],
-                            &format!("{number:>5}  {sign}{}\n", line.text),
-                            line.kind,
-                        );
+                        append(&preview.buffers[side + 1], &format!("{number:>5}  {sign}{}\n", line.text), line.kind);
                     }
                 }
                 else {
@@ -367,4 +421,325 @@ impl Preview {
             glib::ControlFlow::Continue
         });
     }
+}
+
+impl FormattedDiff {
+    pub fn new(text: &str) -> Self {
+        let mut data = Self::historical(text, false);
+        data.hunks = diff::Hunks::parse(text);
+        data
+    }
+    pub fn conflict(text: &str) -> Self {
+        let mut data = Self::historical(text, true);
+        data.conflicts = conflicts::parse(text.lines());
+        for ((_, kind), role) in
+            data.unified.iter_mut().zip(conflicts::line_roles(text.lines().count(), &data.conflicts))
+        {
+            use conflicts::LineRole::*;
+            *kind = match role {
+                Marker => LineKind::Hunk,
+                Ours => LineKind::Added,
+                Theirs => LineKind::Removed,
+                Base => LineKind::Padding,
+                Plain => LineKind::Context,
+            };
+        }
+        data
+    }
+    fn source(&self, side: usize, line: usize) -> Option<usize> {
+        if side == 0 {
+            Some(line)
+        }
+        else {
+            self.split.rows.get(line)?[side - 1].source
+        }
+    }
+}
+impl Preview {
+    pub(super) fn clear_actions(&self) {
+        self.hovered.set(None);
+        clear(&self.actions);
+    }
+
+    fn current(&self, source: &Arc<FormattedDiff>) -> bool {
+        self.data.borrow().as_ref().is_some_and(|current| Arc::ptr_eq(current, source))
+    }
+
+    fn file_actions(&self, pane: &Rc<Pane>, menu: &gtk::Box, side: usize, line: usize, data: &Arc<FormattedDiff>) {
+        let compact = menu == &self.actions;
+        let selected = self.buffers[side].selection_bounds();
+        if pane.busy.get() || pane.all_selected.get().is_some() || pane.selection.borrow().len() > 1 {
+            return;
+        }
+        let Some(change) = pane.selected.borrow().clone() else {
+            return;
+        };
+        if let Some((index, block)) =
+            data.conflicts.iter().enumerate().find(|(_, block)| (block.start..=block.end).contains(&line))
+        {
+            let ours = &block.ours_label;
+            let theirs = &block.theirs_label;
+            use conflicts::Pick::*;
+            for (name, pick) in [
+                (format!("Take {ours}"), Ours),
+                (format!("Take {theirs}"), Theirs),
+                (format!("Take Both ({ours} First)"), OursThenTheirs),
+                (format!("Take Both ({theirs} First)"), TheirsThenOurs),
+            ] {
+                let name = match (compact, pick) {
+                    (true, Ours) => "Take ours".into(),
+                    (true, Theirs) => "Take theirs".into(),
+                    (true, OursThenTheirs) => "Take both".into(),
+                    (true, TheirsThenOurs) => continue,
+                    _ => name,
+                };
+                let shown = data.clone();
+                let file = change.path.clone();
+                let target = Rc::downgrade(pane);
+                item(menu, &name, move || {
+                    let Some(target) = target.upgrade().filter(|pane| pane.preview.current(&shown)) else {
+                        return;
+                    };
+                    let shown = shown.clone();
+                    let file = file.clone();
+                    target.job(Action::Resolve(crate::vcs::Resolution::Resolved), move |repository, _, _| {
+                        conflicts::resolve_file(repository, &file, &shown.text, index, pick)
+                    });
+                });
+            }
+        }
+        let Some(hunks) = &data.hunks else { return };
+        let lines = selected.and_then(|(start, end)| {
+            let first = start.line() as usize;
+            let last = (end.line() as usize).saturating_sub(usize::from(end.line_offset() == 0));
+            if !(first..=last).contains(&line) {
+                return None;
+            }
+            let start = (first..=last).find_map(|line| data.source(side, line))?;
+            let end = (first..=last).rev().find_map(|line| data.source(side, line))?;
+            Some(start..end + 1)
+        });
+        let scope = if lines.is_some() { "Selected Lines" } else { "Block" };
+        let Some(lines) =
+            lines.or_else(|| hunks.block_at(data.source(side, line)?)).filter(|range| hunks.has_changes(range))
+        else {
+            return;
+        };
+        let actions = commands::patch_actions(pane.repository.kind, Some(change.area));
+        for action in actions.into_iter().flatten() {
+            let name = match action {
+                Action::Stage if compact => "Stage".into(),
+                Action::Unstage if compact => "Unstage".into(),
+                _ if compact => "Discard…".into(),
+                Action::Stage => format!("Stage {scope}"),
+                Action::Unstage => format!("Unstage {scope}"),
+                _ => format!("Discard {scope}…"),
+            };
+            let target = Rc::downgrade(pane);
+            let source = data.clone();
+            let range = lines.clone();
+            item(menu, &name, move || {
+                let Some(target) = target.upgrade().filter(|pane| pane.preview.current(&source)) else {
+                    return;
+                };
+                let source = source.clone();
+                let range = range.clone();
+                let pane = target.clone();
+                let apply = move || {
+                    pane.job(action, move |repo, keys, temporary| {
+                        let patch = source
+                            .hunks
+                            .as_ref()
+                            .and_then(|hunks| hunks.partial(range, action != Action::Stage))
+                            .ok_or("Select changed lines first.")?;
+                        repo.kind.provider().apply_patch(repo, keys, action, patch.as_bytes(), temporary)
+                    })
+                };
+                if matches!(action, Action::Revert | Action::Discard) {
+                    target.confirm("Discard these changes? This cannot be undone.", "Discard", apply);
+                }
+                else {
+                    apply();
+                }
+            });
+        }
+    }
+
+    fn bind_hover(self: &Rc<Self>, pane: &Rc<Pane>, side: usize) {
+        let motion = gtk::EventControllerMotion::new();
+        let owner = Rc::downgrade(pane);
+        motion.connect_motion(move |controller, x, y| {
+            let Some(pane) = owner.upgrade() else { return };
+            let preview = &pane.preview;
+            let Some(view) = controller.widget().and_downcast::<gtk::TextView>() else {
+                return;
+            };
+            let (x, y) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+            let Some(iter) = view.iter_at_location(x, y) else { return };
+            let line = iter.line() as usize;
+            if preview.hovered.get() == Some((side, line)) {
+                return;
+            }
+            preview.clear_actions();
+            if let Some(data) = preview.data.borrow().as_ref() {
+                preview.hovered.set(Some((side, line)));
+                preview.file_actions(&pane, &preview.actions, side, line, data);
+            };
+        });
+        self.views[side].add_controller(motion);
+        let owner = Rc::downgrade(self);
+        self.buffers[side].connect_cursor_position_notify(move |_| {
+            if let Some(preview) = owner.upgrade() {
+                preview.clear_actions();
+            }
+        });
+    }
+
+    pub(super) fn bind_context(self: &Rc<Self>, pane: &Rc<Pane>, blame: Option<&gtk::Dialog>) {
+        for (side, view) in self.views.iter().enumerate() {
+            if Rc::ptr_eq(self, &pane.preview) {
+                self.bind_hover(pane, side);
+            }
+            let gesture = gtk::GestureClick::new();
+            gesture.set_button(3);
+            gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let owner = Rc::downgrade(self);
+            let weak = Rc::downgrade(pane);
+            let dialog = blame.map(|dialog| dialog.downgrade());
+            gesture.connect_pressed(move |gesture, _, x, y| {
+                let (Some(preview), Some(pane), Some(view)) =
+                    (owner.upgrade(), weak.upgrade(), gesture.widget().and_downcast::<gtk::TextView>())
+                else {
+                    return;
+                };
+                let Some(data) = preview.data.borrow().clone() else {
+                    return;
+                };
+                let (bx, by) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+                let Some(iter) = view.iter_at_location(bx, by) else {
+                    return;
+                };
+                let line = iter.line() as usize;
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                popup(view.upcast_ref(), x, y, |menu| {
+                    let buffer = view.buffer();
+                    let selected = buffer.selection_bounds();
+                    for (name, as_diff) in [("Copy\tCtrl+C", false), ("Copy as Diff\tCtrl+Shift+C", true)] {
+                        let target = preview.clone();
+                        item(menu, name, move || target.copy_selected(side, as_diff))
+                            .set_sensitive(selected.is_some() && (!as_diff || !data.tree));
+                    }
+                    item(menu, "Select All\tCtrl+A", move || {
+                        buffer.select_range(&buffer.start_iter(), &buffer.end_iter())
+                    });
+                    if let Some(dialog) = dialog.as_ref().and_then(|dialog| dialog.upgrade()) {
+                        if let Some(id) =
+                            data.unified.get(line).and_then(|(text, _)| crate::vcs::blame::commit_of_line(text))
+                        {
+                            let id = id.to_owned();
+                            item(menu, &format!("Show Commit {id} in History"), move || {
+                                dialog.response(gtk::ResponseType::Close);
+                                pane.show_commit(&id);
+                            });
+                        }
+                        return;
+                    }
+                    if Rc::ptr_eq(&preview, &pane.preview) {
+                        preview.file_actions(&pane, menu, side, line, &data);
+                    }
+                });
+            });
+            view.add_controller(gesture);
+            let keys = gtk::EventControllerKey::new();
+            keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let owner = Rc::downgrade(self);
+            keys.connect_key_pressed(move |_, key, _, state| {
+                if matches!(key, gtk::gdk::Key::c | gtk::gdk::Key::C)
+                    && state.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                {
+                    if let Some(preview) = owner.upgrade() {
+                        preview.copy_selected(side, state.contains(gtk::gdk::ModifierType::SHIFT_MASK));
+                    }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+            view.add_controller(keys);
+        }
+    }
+
+    fn copy_selected(&self, side: usize, as_diff: bool) {
+        let Some(data) = self.data.borrow().clone() else {
+            return;
+        };
+        let buffer = &self.buffers[side];
+        let Some((start, end)) = buffer.selection_bounds() else {
+            return;
+        };
+        if data.tree {
+            copy(&buffer.text(&start, &end, false));
+            return;
+        }
+        let first = start.line() as usize;
+        let last = end.line() as usize + usize::from(end.line_offset() != 0);
+        background(
+            move || {
+                let lines = (first..last).filter_map(|line| data.source(side, line));
+                if side == 0 || as_diff {
+                    let mut lines = lines;
+                    let start = lines.next().ok_or("Select a line first.")?;
+                    let end = lines.next_back().unwrap_or(start);
+                    Ok(diff::copy_lines(&data.text, start..end + 1, !as_diff))
+                }
+                else {
+                    Ok((first..last)
+                        .filter_map(|line| data.split.rows.get(line).map(|row| &row[side - 1]))
+                        .filter(|line| line.source.is_some())
+                        .map(|line| line.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"))
+                }
+            },
+            |result| {
+                if let Ok(text) = result {
+                    copy(&text);
+                }
+            },
+        );
+    }
+}
+
+pub(super) fn copy_shortcut(widget: &impl IsA<gtk::Widget>, value: String) {
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed(move |_, key, _, state| {
+        if key == gtk::gdk::Key::c && state.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+            copy(&value);
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    widget.add_controller(keys);
+}
+
+pub(super) fn folder_keys(widget: &impl IsA<gtk::Widget>, toggle: &gtk::Button, expanded: bool) {
+    use gtk::gdk::Key;
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let button = toggle.downgrade();
+    keys.connect_key_pressed(move |_, key, _, state| {
+        if !state.is_empty() {
+            return glib::Propagation::Proceed;
+        }
+        let toggle = match key {
+            Key::Left => expanded,
+            Key::Right => !expanded,
+            Key::Return | Key::KP_Enter => true,
+            _ => return glib::Propagation::Proceed,
+        };
+        if let Some(button) = button.upgrade().filter(|_| toggle) {
+            button.emit_clicked();
+        }
+        glib::Propagation::Stop
+    });
+    widget.add_controller(keys);
 }

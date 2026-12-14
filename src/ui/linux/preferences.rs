@@ -1,5 +1,5 @@
 use super::*;
-use crate::settings::{Appearance, ColorScheme, FontChoice, SavedWindow};
+use crate::settings::{parse_keys, Appearance, ColorScheme, FontChoice, KeyScope, SavedWindow};
 use crate::ui::palette::{Palette, DARK, LIGHT, REPO};
 use gtk::pango;
 
@@ -15,10 +15,7 @@ fn choose_private_key(owner: &gtk::Dialog, buffer: gtk::TextBuffer) {
     dialog.set_modal(true);
     dialog.set_default_response(Accept);
     dialog.present();
-    let chooser = dialog
-        .content_area()
-        .first_child()
-        .and_downcast::<gtk::FileChooserWidget>();
+    let chooser = dialog.content_area().first_child().and_downcast::<gtk::FileChooserWidget>();
     let visibility_changed = Rc::new(Cell::new(false));
     if let Some(chooser) = &chooser {
         let changed = visibility_changed.clone();
@@ -45,12 +42,7 @@ fn choose_private_key(owner: &gtk::Dialog, buffer: gtk::TextBuffer) {
 }
 
 fn color(rgb: u32) -> String {
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        rgb & 255,
-        (rgb >> 8) & 255,
-        (rgb >> 16) & 255
-    )
+    format!("#{:02x}{:02x}{:02x}", rgb & 255, (rgb >> 8) & 255, (rgb >> 16) & 255)
 }
 
 fn font_name(font: &FontChoice) -> String {
@@ -110,10 +102,7 @@ impl Desktop {
             &include_str!("style.css")
                 .replace("INTERFACE_FONT", &font_name(&style.interface_font))
                 .replace("DIFF_FONT", &font_name(&style.diff_font))
-                .replace(
-                    "INTERFACE_SIZE",
-                    &format!("{}pt", style.interface_font.points),
-                )
+                .replace("INTERFACE_SIZE", &format!("{}pt", style.interface_font.points))
                 .replace("DIFF_SIZE", &format!("{}pt", style.diff_font.points)),
         );
         self.css.load_from_data(&css);
@@ -155,8 +144,7 @@ impl Desktop {
                             .family()
                             .map(|name| name.to_string())
                             .unwrap_or_else(|| previous.family.clone()),
-                        points: ((description.size() / pango::SCALE) as u16)
-                            .clamp(FontChoice::MIN_POINTS, max),
+                        points: ((description.size() / pango::SCALE) as u16).clamp(FontChoice::MIN_POINTS, max),
                     }
                 };
                 app.settings.borrow_mut().appearance = Appearance {
@@ -165,11 +153,7 @@ impl Desktop {
                         2 => ColorScheme::Repo,
                         _ => ColorScheme::Dark,
                     },
-                    interface_font: selected(
-                        &interface,
-                        &style.interface_font,
-                        FontChoice::MAX_INTERFACE_POINTS,
-                    ),
+                    interface_font: selected(&interface, &style.interface_font, FontChoice::MAX_INTERFACE_POINTS),
                     diff_font: selected(&diff, &style.diff_font, FontChoice::MAX_DIFF_POINTS),
                 };
                 app.apply_appearance();
@@ -183,28 +167,17 @@ impl Desktop {
     pub(super) fn session(&self) -> SessionLayout {
         let mut layout = self.layout.borrow().clone();
         let (width, height) = self.window.default_size();
-        layout.window = Some(SavedWindow {
-            left: 0,
-            top: 0,
-            width,
-            height,
-            maximized: self.window.is_maximized(),
-        });
+        layout.window = Some(SavedWindow { left: 0, top: 0, width, height, maximized: self.window.is_maximized() });
         for (path, pane) in self.panes.borrow().iter() {
             let browser = pane.browser.borrow();
             let view = layout.views.entry(path.clone()).or_default();
             view.history = pane.in_history();
             view.scope = browser.scope.clone();
             view.history_limit = browser.limit;
-            view.inspector = INSPECTORS
-                .iter()
-                .position(|tab| *tab == browser.tab)
-                .unwrap_or_default();
+            view.inspector = INSPECTORS.iter().position(|tab| *tab == browser.tab).unwrap_or_default();
             if let Some(log) = &browser.log {
-                view.revision = browser
-                    .revision
-                    .and_then(|index| log.revisions.get(index))
-                    .map(|revision| revision.id.clone());
+                view.revision =
+                    browser.revision.and_then(|index| log.revisions.get(index)).map(|revision| revision.id.clone());
                 view.historical_file = browser
                     .files
                     .as_ref()
@@ -214,9 +187,7 @@ impl Desktop {
             if pane.working.borrow().is_some() {
                 let file = pane.selected.borrow();
                 view.file = file.as_ref().map(|change| change.path.clone());
-                view.staged = file
-                    .as_ref()
-                    .is_some_and(|change| change.area == Area::Staged);
+                view.staged = file.as_ref().is_some_and(|change| change.area == Area::Staged);
             }
             for (name, divider) in pane.dividers.borrow().iter() {
                 if divider.position() > 0 {
@@ -235,15 +206,27 @@ impl Desktop {
         );
         self.apply_appearance();
         if let Some(window) = self.layout.borrow().window {
-            self.window.set_default_size(
-                window.width.clamp(720, 7680),
-                window.height.clamp(480, 4320),
-            );
+            self.window.set_default_size(window.width.clamp(720, 7680), window.height.clamp(480, 4320));
             if window.maximized {
                 self.window.maximize();
             }
         }
         let app = self.clone();
+        let owner = Rc::downgrade(self);
+        let external = Cell::new(false);
+        self.window.connect_is_active_notify(move |window| {
+            let Some(app) = owner.upgrade() else { return };
+            if !window.is_active() {
+                external.set(!app.application.windows().iter().any(|other| other != window && other.is_visible()));
+            }
+            else if external.replace(false) {
+                if let Some(pane) = app.active_pane() {
+                    if commands::refresh_due(pane.last_scan.get()) && !pane.busy.get() {
+                        pane.refresh(None);
+                    }
+                }
+            }
+        });
         self.window.connect_close_request(move |_| {
             app.save();
             glib::Propagation::Proceed
@@ -251,10 +234,7 @@ impl Desktop {
     }
 
     pub(super) fn drop_target(self: &Rc<Self>, strip: &impl IsA<gtk::Widget>) {
-        let target = gtk::DropTarget::new(
-            gtk::gdk::FileList::static_type(),
-            gtk::gdk::DragAction::COPY,
-        );
+        let target = gtk::DropTarget::new(gtk::gdk::FileList::static_type(), gtk::gdk::DragAction::COPY);
         let app = self.clone();
         target.connect_drop(move |_, value, _, _| {
             let Ok(list) = value.get::<gtk::gdk::FileList>() else {
@@ -283,11 +263,7 @@ impl Desktop {
             .position(|repo| Some(&repo.root) == workspace.active_repository.as_ref())
             .unwrap_or(0);
         let offset = if backwards { count - 1 } else { 1 };
-        workspace.active_repository = Some(
-            workspace.repositories[(current + offset) % count]
-                .root
-                .clone(),
-        );
+        workspace.active_repository = Some(workspace.repositories[(current + offset) % count].root.clone());
         drop(settings);
         self.show_active();
         self.save();
@@ -295,12 +271,7 @@ impl Desktop {
 }
 
 pub(super) fn preferences_dialog(window: &gtk::ApplicationWindow, name: &str) -> gtk::Dialog {
-    let dialog = gtk::Dialog::builder()
-        .title(name)
-        .transient_for(window)
-        .modal(true)
-        .default_width(430)
-        .build();
+    let dialog = gtk::Dialog::builder().title(name).transient_for(window).modal(true).default_width(430).build();
     let body = dialog.content_area();
     body.set_spacing(8);
     body.set_margin_start(15);
@@ -326,13 +297,7 @@ impl Pane {
             divider.set_end_child(Some(second));
             return divider.clone();
         }
-        let position = self
-            .saved
-            .borrow()
-            .dividers
-            .get(name)
-            .copied()
-            .unwrap_or(default);
+        let position = self.saved.borrow().dividers.get(name).copied().unwrap_or(default);
         let divider = split(axis, first, second, position);
         self.dividers.borrow_mut().insert(name, divider.clone());
         divider
@@ -343,11 +308,11 @@ impl Pane {
         let saved = self.saved.borrow();
         self.browser.borrow_mut().scope = saved.scope.clone();
         self.browser.borrow_mut().limit = saved.history_limit.clamp(HISTORY_PAGE, 100_000);
-        self.browser.borrow_mut().tab =
-            INSPECTORS.get(saved.inspector).copied().unwrap_or_default();
+        self.browser.borrow_mut().tab = INSPECTORS.get(saved.inspector).copied().unwrap_or_default();
         if saved.history {
             self.stack.set_visible_child_name("history");
-            mark(&self.history_button, true);
+            mark(&self.history_button, saved.scope != HistoryScope::Reflog);
+            mark(&self.reflog, saved.scope == HistoryScope::Reflog);
             mark(&self.local_button, false);
             self.browser.borrow_mut().page = Page::History;
         }
@@ -355,28 +320,23 @@ impl Pane {
 }
 
 impl Desktop {
-    pub(super) fn ssh_keys(self: &Rc<Self>) {
+    pub(super) fn edit_keys(self: &Rc<Self>, scope: KeyScope) {
         let settings = self.settings.borrow();
-        let workspace = settings.workspace();
-        let root = workspace.active_repository.clone();
-        let dialog = preferences_dialog(&self.window, "SSH keys");
+        let Some((title, heading, keys)) = settings.key_editor(&scope) else {
+            return;
+        };
+        let dialog = preferences_dialog(&self.window, &title);
         let body = dialog.content_area();
-        body.append(&label(
-            "Private key paths in order, one per line. Empty lists inherit.",
-        ));
-        let paths = |name: &str, keys: &[PathBuf]| {
-            body.append(&label(name));
+        body.append(&label("Private key paths in order, one per line."));
+        let buffer = {
+            let section = gtk::Box::new(Vertical, 6);
+            body.append(&section);
+            section.append(&label(&heading));
             let editor = gtk::TextView::new();
-            editor.buffer().set_text(
-                &keys
-                    .iter()
-                    .map(|key| key.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            );
+            editor.buffer().set_text(&keys.iter().map(|key| key.to_string_lossy()).collect::<Vec<_>>().join("\n"));
             let box_ = scroll(&editor);
             box_.set_min_content_height(65);
-            body.append(&box_);
+            section.append(&box_);
             let controls = gtk::Box::new(Horizontal, 6);
             let owner = dialog.clone();
             let buffer = editor.buffer();
@@ -407,66 +367,126 @@ impl Desktop {
                     },
                 );
             }));
-            body.append(&controls);
+            section.append(&controls);
             editor.buffer()
         };
-        let global = paths("Global", &settings.ssh_keys);
-        let workspace_keys = paths(
-            &format!("Workspace · {}", workspace.name),
-            &workspace.ssh_keys,
-        );
-        let repository = root.as_ref().map(|path| {
-            paths(
-                &format!("Repository · {}", path.display()),
-                settings
-                    .repository_ssh_keys
-                    .get(path)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default(),
-            )
-        });
         let warning = label("");
         body.append(&warning);
         let app = self.clone();
         dialog.connect_response(move |dialog, response| {
             if response == gtk::ResponseType::Accept {
-                let read = |buffer: &gtk::TextBuffer| {
-                    buffer
-                        .text(&buffer.start_iter(), &buffer.end_iter(), false)
-                        .lines()
-                        .map(str::trim)
-                        .filter(|line| !line.is_empty())
-                        .map(PathBuf::from)
-                        .collect::<Vec<_>>()
-                };
-                let global = read(&global);
-                let workspace_keys = read(&workspace_keys);
-                let repo_keys = repository.as_ref().map(read).unwrap_or_default();
-                if global
-                    .iter()
-                    .chain(&workspace_keys)
-                    .chain(&repo_keys)
-                    .any(|key| !key.is_absolute())
-                {
-                    warning.set_text("Use absolute paths to private keys.");
-                    return;
-                }
-                let mut settings = app.settings.borrow_mut();
-                settings.ssh_keys = global;
-                settings.workspace_mut().ssh_keys = workspace_keys;
-                if let Some(path) = &root {
-                    if repo_keys.is_empty() {
-                        settings.repository_ssh_keys.remove(path);
+                let keys = parse_keys(&buffer.text(&buffer.start_iter(), &buffer.end_iter(), false));
+                let scope = scope.clone();
+                let dialog = dialog.clone();
+                let warning = warning.clone();
+                let desktop = app.clone();
+                dialog.set_sensitive(false);
+                app.activity.task(
+                    "Checking SSH keys".into(),
+                    move || {
+                        crate::settings::validate_keys(&keys)?;
+                        Ok(keys)
+                    },
+                    move |result| {
+                        if !dialog.is_visible() {
+                            return;
+                        }
+                        dialog.set_sensitive(true);
+                        let keys = match result {
+                            Ok(keys) => keys,
+                            Err(error) => {
+                                warning.set_text(&error);
+                                return;
+                            }
+                        };
+                        let mut settings = desktop.settings.borrow_mut();
+                        if let Err(error) = settings.set_keys(scope, keys) {
+                            warning.set_text(&error);
+                            return;
+                        }
+                        for (path, pane) in desktop.panes.borrow().iter() {
+                            pane.keys.replace(settings.effective_keys(path).to_owned());
+                        }
+                        drop(settings);
+                        desktop.save();
+                        dialog.close();
+                    },
+                );
+                return;
+            }
+            dialog.close();
+        });
+        dialog.present();
+    }
+}
+
+impl Desktop {
+    pub(super) fn choose_font(self: &Rc<Self>, diff: bool) {
+        let style = &self.settings.borrow().appearance;
+        let font = if diff { &style.diff_font } else { &style.interface_font };
+        let title = if diff { "Diff font and size" } else { "Interface font and size" };
+        let dialog = gtk::FontChooserDialog::new(Some(title), Some(&self.window));
+        dialog.set_modal(true);
+        dialog.set_font(&format!("{} {}", font.family, font.points));
+        let app = self.clone();
+        dialog.connect_response(move |dialog, response| {
+            if response == gtk::ResponseType::Ok {
+                if let Some(description) = dialog.font_desc() {
+                    let mut settings = app.settings.borrow_mut();
+                    let (font, max) = if diff {
+                        (&mut settings.appearance.diff_font, FontChoice::MAX_DIFF_POINTS)
                     }
                     else {
-                        settings.repository_ssh_keys.insert(path.clone(), repo_keys);
+                        (&mut settings.appearance.interface_font, FontChoice::MAX_INTERFACE_POINTS)
+                    };
+                    if let Some(name) = description.family() {
+                        font.family = name.to_string();
                     }
+                    font.points = ((description.size() / pango::SCALE) as u16).clamp(FontChoice::MIN_POINTS, max);
+                    drop(settings);
+                    app.apply_appearance();
+                    app.save();
                 }
-                for (path, pane) in app.panes.borrow().iter() {
-                    pane.keys.replace(settings.effective_keys(path).to_owned());
+            }
+            dialog.close();
+        });
+        dialog.present();
+    }
+
+    pub(super) fn forget_key(self: &Rc<Self>) {
+        let dialog = preferences_dialog(&self.window, "Forget passphrase");
+        let body = dialog.content_area();
+        let editor = gtk::TextView::new();
+        let buffer = editor.buffer();
+        let owner = dialog.clone();
+        let target = buffer.clone();
+        body.append(&label("Private key path"));
+        body.append(&editor);
+        body.append(&button("Browse…", move || {
+            target.set_text("");
+            choose_private_key(&owner, target.clone());
+        }));
+        if let Some(button) = dialog.widget_for_response(gtk::ResponseType::Accept).and_downcast::<gtk::Button>() {
+            button.set_label("Forget");
+        }
+        let activity = self.activity.clone();
+        let warning = label("");
+        body.append(&warning);
+        dialog.connect_response(move |dialog, response| {
+            if response == gtk::ResponseType::Accept {
+                let key = PathBuf::from(buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim());
+                if !key.is_absolute() {
+                    warning.set_text("Enter an absolute path.");
+                    return;
                 }
-                drop(settings);
-                app.save();
+                let report = activity.clone();
+                activity.task(
+                    "Clearing keyring entry".into(),
+                    move || crate::linux_ssh::forget(&key),
+                    move |result| {
+                        report.error.replace(result.err().unwrap_or_default());
+                    },
+                );
             }
             dialog.close();
         });
