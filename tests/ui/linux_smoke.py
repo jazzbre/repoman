@@ -653,6 +653,20 @@ esac
         command("xdotool", "mousemove", str(bounds.x + 10), str(bounds.y + 8), "click", "3")
         click(find("LFS: Lock"))
         wait_for(lambda: any("Locked example.txt" in node.name for node in descendants(app)))
+        shortcut("ctrl+q")
+        assert process.wait(timeout=10) == 0
+
+        parent = root / "parent"
+        command("git", "init", "-q", parent)
+        command("git", "-c", "protocol.file.allow=always", "submodule", "add", "-q", git, "common", cwd=parent)
+        module = parent / "common"
+        branch = command("git", "branch", "--show-current", cwd=module)
+        command("git", "worktree", "add", "-qb", "topic", root / "linked", cwd=module)
+        process = subprocess.Popen([sys.argv[1], module])
+        app = wait_for(lambda: next((item for item in desktop if item.get_process_id() == process.pid), None))
+        find("Ready  ·  common")
+        wait_for(lambda: any(node.name.endswith("linked  topic") for node in descendants(app)))
+        assert not any(node.name.endswith(f"common  {branch}") for node in descendants(app))
         print("Menus, context actions, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, history, checkout, shortcuts, hidden SSH keys, settings, session restoration and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
