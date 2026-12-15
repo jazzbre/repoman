@@ -18,7 +18,12 @@ def body():
     set_text(description, "Existing notes")
     wait(lambda: label(ID.DESCRIPTION) == "Existing notes" and enable(ID.MESSAGE), "draft ready")
     set_clipboard("\r\n".join(lines))
-    send(subject, 0x302, 0, 0)  # WM_PASTE
+    wait(lambda: u.OpenClipboard(None), "acquire clipboard")
+    try:
+        send(subject, 0x302, 0, 0)  # WM_PASTE
+        time.sleep(0.06)
+    finally:
+        u.CloseClipboard()
     wait(lambda: label(ID.MESSAGE) == lines[0] and label(ID.DESCRIPTION) == "Existing notes\r\n" + "\r\n".join(lines[1:]),
          "split paste keeps existing notes")
     set_text(subject, "")

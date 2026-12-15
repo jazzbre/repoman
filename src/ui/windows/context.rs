@@ -244,8 +244,17 @@ pub fn copy_text(owner: usize, text: &str) -> Result<(), String> {
 
 pub fn paste_text(owner: usize) -> Result<String, String> {
     unsafe {
-        if OpenClipboard(owner as HWND) == 0 {
-            return Err("Could not open the clipboard. Try again.".into());
+        let sequence = GetClipboardSequenceNumber();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        while OpenClipboard(owner as HWND) == 0 {
+            if std::time::Instant::now() >= deadline {
+                return Err("Could not open the clipboard. Try again.".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if GetClipboardSequenceNumber() != sequence {
+            CloseClipboard();
+            return Err("The clipboard changed. Paste again.".into());
         }
         let memory = GetClipboardData(CF_UNICODETEXT as u32);
         let pointer = if memory.is_null() { null_mut() } else { GlobalLock(memory).cast::<u16>() };
