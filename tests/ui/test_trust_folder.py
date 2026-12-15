@@ -1,7 +1,7 @@
 from harness import *
 
 global_config = fixture / "global.gitconfig"
-repository = ROOT
+repository = fixture / "Existing"
 
 
 def prompt_box():
@@ -11,10 +11,10 @@ def prompt_box():
 def body():
     global_config.write_text("", encoding="utf-8")
     env["GIT_CONFIG_GLOBAL"] = str(global_config)
-    probe = subprocess.run(["git", "status", "--porcelain"], cwd=repository, env=env, capture_output=True, text=True)
-    if "dubious ownership" not in probe.stderr:
-        raise Skip("the repository folder belongs to the current user, so Git never asks to trust it")
-    library.write_text(json.dumps({"workspaces": [{"name": "W", "repositories": [{"kind": "Git", "root": str(repository)}]}]}), encoding="utf8")
+    git_repository(repository, {"file.txt": "original"})
+    git_repository(git, {"nested/file.txt": "new"})
+    env["GIT_TEST_ASSUME_DIFFERENT_OWNER"] = "1"
+    workspaces(("W", [repository]), ("Other", []))
     session.write_text(json.dumps({"active_workspace": "W", "active_repositories": {"W": str(repository)}}), encoding="utf8")
     launch()
     box = wait(prompt_box, "trust prompt")
@@ -31,6 +31,26 @@ def body():
     answer(wait(prompt_box, "trust prompt after Refresh"), IDYES)
     wait(lambda: "[safe]\n\tdirectory = " + repository.as_posix() in global_config.read_text(encoding="utf-8"), "safe.directory written")
     wait(lambda: "Could not refresh" not in status() and label(ID.LOCAL_PAGE).startswith("Local Changes ("), "repository refreshed", 30)
+
+    settled()
+    for response in [IDNO, IDYES]:
+        edit(ID.OPEN_REPOSITORY, "Add local repository", git / "nested")
+        box = wait(prompt_box, "trust prompt during initial discovery")
+        question = " ".join(title(hwnd) for hwnd in descendants(box))
+        assert git.as_posix() in question and "nested" not in question, question
+        if response == IDYES:
+            choose(ID.WORKSPACE, 1)
+            wait(lambda: label(ID.TITLE) == "Other", "switch while trust prompt is open")
+        answer(box, response)
+        wait(lambda: menu_enabled(ID.OPEN_REPOSITORY), "finished opening")
+        if response == IDNO:
+            assert git.as_posix() not in global_config.read_text(encoding="utf-8")
+            assert send(control(ID.REPOSITORIES), 0x18B, 0, 0) == 1
+    assert label(ID.TITLE) == "Other"
+    assert send(control(ID.REPOSITORIES), 0x18B, 0, 0) == 0
+    choose(ID.WORKSPACE, 0)
+    ready(git.name, 0)
+    assert global_config.read_text(encoding="utf-8").count(git.as_posix()) == 1
 
 
 test(body)

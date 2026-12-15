@@ -149,12 +149,13 @@ pub struct Repository {
 }
 
 impl Repository {
-    pub fn detect_folders(folders: &[PathBuf]) -> (Vec<Self>, Vec<String>) {
+    pub fn detect_folders(folders: &[PathBuf], confirm: impl Fn(&UntrustedFolder) -> Outcome<bool>) -> (Vec<Self>, Vec<String>) {
         let mut repositories = Vec::new();
         let mut errors = Vec::new();
         for folder in folders {
-            match Self::detect(folder) {
-                Ok(repository) => repositories.push(repository),
+            match Self::detect(folder, &confirm) {
+                Ok(Some(repository)) => repositories.push(repository),
+                Ok(None) => {}
                 Err(error) => errors.push(format!("Could not open {}. {error}", folder.display())),
             }
         }
@@ -162,7 +163,7 @@ impl Repository {
     }
 
 
-    pub fn detect(directory: &Path) -> Outcome<Self> {
+    fn detect(directory: &Path, confirm: &impl Fn(&UntrustedFolder) -> Outcome<bool>) -> Outcome<Option<Self>> {
         let directory = dunce::canonicalize(directory).map_err(|error| error.to_string())?;
         if !directory.is_dir() {
             return Err("Choose a folder inside a Git repository or an SVN working copy.".into());
@@ -170,8 +171,21 @@ impl Repository {
         for root in directory.ancestors() {
             for kind in [ProviderKind::Git, ProviderKind::Svn] {
                 if root.join(kind.provider().marker()).exists() {
-                    let root = kind.provider().working_root(root)?;
-                    return Ok(Self { root, kind });
+                    let root = match kind.provider().working_root(root) {
+                        Ok(path) => path,
+                        Err(error) if kind == ProviderKind::Git => {
+                            let Some(folder) = UntrustedFolder::detect(root, &error) else {
+                                return Err(error);
+                            };
+                            if !confirm(&folder)? {
+                                return Ok(None);
+                            }
+                            folder.trust(root)?;
+                            kind.provider().working_root(root)?
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    return Ok(Some(Self { root, kind }));
                 }
             }
         }

@@ -392,7 +392,22 @@ impl Desktop {
     }
 
     fn open(self: &Rc<Self>, paths: Vec<PathBuf>) {
-        self.add_repositories("Opening repositories".into(), move || Repository::detect_folders(&paths));
+        let window = glib::SendWeakRef::from(self.window.downgrade());
+        self.add_repositories("Opening repositories".into(), move || {
+            Repository::detect_folders(&paths, |folder| {
+                let owner = window.clone();
+                let question = folder.question();
+                let (sender, answer) = std::sync::mpsc::channel();
+                glib::idle_add_once(move || {
+                    if let Some(window) = owner.upgrade() {
+                        forms::confirm(&window, &question, "Trust folder", move |approved| {
+                            let _ = sender.send(approved);
+                        });
+                    }
+                });
+                Ok(answer.recv().unwrap_or(false))
+            })
+        });
     }
 
     fn add_repositories(
@@ -1220,7 +1235,7 @@ impl Pane {
                                 pane.stash.set_sensitive(false);
                                 pane.show_retry(&error);
                                 if pane.root.is_mapped() && pane.repository.kind == ProviderKind::Git {
-                                    if let Some(folder) = crate::vcs::UntrustedFolder::detect(&error) {
+                                    if let Some(folder) = crate::vcs::UntrustedFolder::detect(&pane.repository.root, &error) {
                                         pane.ask_trust(folder);
                                     }
                                 }

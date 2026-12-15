@@ -389,18 +389,22 @@ pub struct UntrustedFolder {
 }
 
 impl UntrustedFolder {
-    pub fn detect(error: &str) -> Option<Self> {
-        if !error.contains("detected dubious ownership") {
+    pub fn detect(root: &Path, error: &str) -> Option<Self> {
+        if !root.is_absolute() || !error.starts_with("fatal: detected dubious ownership in repository at ") {
             return None;
         }
-        let path = error.lines().find_map(|line| line.trim().strip_prefix("git config --global --add safe.directory "))?;
+        // Never take a global config value from command output.
+        let path = root.to_str()?.replace(std::path::MAIN_SEPARATOR, "/");
+        if path.ends_with("/*") || path.chars().any(char::is_control) {
+            return None;
+        }
         let owner = error
             .lines()
             .skip_while(|line| !line.trim_end().ends_with("is owned by:"))
             .nth(1)
             .map(|line| line.trim().trim_matches('\'').to_owned())
             .unwrap_or_default();
-        Some(Self { path: path.trim().to_owned(), owner })
+        Some(Self { path, owner })
     }
 
     pub fn question(&self) -> String {
@@ -418,6 +422,19 @@ impl UntrustedFolder {
             .output()?;
         Ok(())
     }
+}
+
+#[test]
+fn trust_uses_only_the_selected_root() {
+    let root = std::env::current_dir().unwrap().join("Git project");
+    let error = "fatal: detected dubious ownership in repository at 'Git project'\n\
+                 'Git project' is owned by:\n\t'S-1-5-32-544'\n\
+                 git config --global --add safe.directory *";
+    let folder = UntrustedFolder::detect(&root, error).unwrap();
+    assert_eq!(folder.path, root.to_str().unwrap().replace(std::path::MAIN_SEPARATOR, "/"));
+    assert_eq!(folder.owner, "S-1-5-32-544");
+    assert!(UntrustedFolder::detect(&root.join("*"), error).is_none());
+    assert!(UntrustedFolder::detect(&root, "fatal: not a git repository").is_none());
 }
 
 fn parse_status(bytes: &[u8], includes_ignored: bool) -> Outcome<Snapshot> {

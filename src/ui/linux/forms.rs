@@ -9,18 +9,24 @@ enum Input {
     Static,
 }
 
+pub(super) fn confirm(owner: &impl IsA<gtk::Window>, question: &str, accept: &str, respond: impl FnOnce(bool) + 'static) {
+    let dialog = gtk::MessageDialog::builder().transient_for(owner).modal(true).text(question).build();
+    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    dialog.add_button(accept, gtk::ResponseType::Accept);
+    glib::spawn_future_local(async move {
+        let response = dialog.run_future().await;
+        dialog.close();
+        respond(response == gtk::ResponseType::Accept);
+    });
+}
+
 impl Pane {
     pub(super) fn confirm(self: &Rc<Self>, question: &str, accept: &str, submit: impl FnOnce() + 'static) {
         let Some(owner) = self.root.root().and_downcast::<gtk::Window>() else {
             return;
         };
-        let dialog = gtk::MessageDialog::builder().transient_for(&owner).modal(true).text(question).build();
-        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-        dialog.add_button(accept, gtk::ResponseType::Accept);
-        glib::spawn_future_local(async move {
-            let response = dialog.run_future().await;
-            dialog.close();
-            if response == gtk::ResponseType::Accept {
+        confirm(&owner, question, accept, move |approved| {
+            if approved {
                 submit();
             }
         });

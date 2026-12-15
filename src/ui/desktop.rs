@@ -644,8 +644,11 @@ impl Desktop {
             return;
         };
         let folders = request.folders.clone();
+        let appearance = self.settings.appearance.clone();
         self.background(move || {
-            let (repositories, errors) = Repository::detect_folders(&folders);
+            let (repositories, errors) = Repository::detect_folders(&folders, |folder| {
+                platform::ask(Prompt::Confirm(folder.question()), appearance.clone(), 0).map(|answer| answer.is_some())
+            });
             Reply::Opened(repositories, errors)
         });
     }
@@ -2547,7 +2550,7 @@ impl Desktop {
                             self.notice = message.clone();
                         }
                         view.error = Some(message);
-                        let untrusted = UntrustedFolder::detect(&error).filter(|_| {
+                        let untrusted = UntrustedFolder::detect(&repository.root, &error).filter(|_| {
                             is_active && repository.kind == ProviderKind::Git && !view.trust_asked
                         });
                         if let Some(folder) = untrusted.filter(|_| self.dialog.is_none()) {
