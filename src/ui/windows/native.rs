@@ -809,6 +809,18 @@ impl Window {
     pub fn text(&self, id: i32) -> String {
         handle_text(self.control(id))
     }
+    pub fn edit_selection(&self, id: i32) -> (u32, u32) {
+        let mut start = 0;
+        let mut end = 0;
+        self.send(id, EM_GETSEL, &mut start as *mut u32 as usize, &mut end as *mut u32 as isize);
+        (start, end)
+    }
+    pub fn insert_text(&self, id: i32, text: &str, append: bool) {
+        if append {
+            self.send(id, EM_SETSEL, i32::MAX as usize, i32::MAX as isize);
+        }
+        self.send(id, EM_REPLACESEL, 1, wide(text).as_ptr() as isize);
+    }
     pub fn set_text(&self, id: i32, text: &str) {
         unsafe {
             SetWindowTextW(self.control(id), wide(text).as_ptr());

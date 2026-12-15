@@ -220,6 +220,26 @@ pub(super) fn patch_actions(kind: ProviderKind, area: Option<Area>) -> [Option<A
     }
 }
 
+pub(super) fn clipboard_lines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+pub(super) fn subject_paste(text: &str, has_description: bool) -> (&str, String) {
+    let (subject, body) = text.split_once('\n').unwrap_or((text, ""));
+    let body = body.trim_start_matches('\n');
+    let separator = if has_description && !body.is_empty() { "\n" } else { "" };
+    (subject, format!("{separator}{body}"))
+}
+
+#[test]
+fn multiline_subject_paste_keeps_body_lines() {
+    for ending in ["\n", "\r\n", "\r"] {
+        let text = clipboard_lines(&["Fix", "", "One", "", "Two"].join(ending));
+        assert_eq!(subject_paste(&text, false), ("Fix", "One\n\nTwo".into()));
+        assert_eq!(subject_paste(&text, true), ("Fix", "\nOne\n\nTwo".into()));
+    }
+}
+
 pub(super) fn split_message(message: &str) -> (String, String) {
     let (subject, body) = message.split_once('\n').unwrap_or((message, ""));
     (subject.trim_end().to_owned(), body.trim_start_matches(['\r', '\n']).trim_end().to_owned())

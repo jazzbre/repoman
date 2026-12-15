@@ -414,16 +414,20 @@ unsafe extern "system" fn themed_when_disabled(
     DefSubclassProc(window, msg, w, l)
 }
 
-unsafe extern "system" fn description_hint(
+unsafe extern "system" fn commit_editor(
     window: HWND,
     msg: u32,
     w: usize,
     l: isize,
-    _: usize,
+    field: usize,
     _: usize,
 ) -> isize {
+    if msg == WM_PASTE || (msg == WM_CHAR && w == 22) {
+        queue(GetParent(window), Event::PasteCommitText(field as i32));
+        return 0;
+    }
     let result = DefSubclassProc(window, msg, w, l);
-    if matches!(msg, WM_PAINT | WM_PRINTCLIENT)
+    if field as i32 == DESCRIPTION && matches!(msg, WM_PAINT | WM_PRINTCLIENT)
         && GetFocus() != window
         && GetWindowTextLengthW(window) == 0
     {
@@ -810,7 +814,9 @@ impl Window {
         }
         SetWindowSubclass(self.control(REPOSITORIES), Some(repository_tab_strip), 1, 0);
         SetWindowSubclass(self.control(WORKSPACE), Some(workspace_selector), 1, 0);
-        SetWindowSubclass(self.control(DESCRIPTION), Some(description_hint), 1, 0);
+        for field in [MESSAGE, DESCRIPTION] {
+            SetWindowSubclass(self.control(field), Some(commit_editor), field as usize, 0);
+        }
         SetWindowTheme(self.control(STATUS), w!(""), w!(""));
         SetWindowSubclass(self.control(STATUS), Some(status_proc), 1, 0);
         self.style_controls(true);

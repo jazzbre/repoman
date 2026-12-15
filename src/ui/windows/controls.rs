@@ -155,6 +155,7 @@ pub enum PromptAnswer {
 }
 
 pub enum Event {
+    PasteCommitText(i32),
     Context { control: i32, point: Option<(i32, i32)>, shortcut: Option<ContextCommand> },
     Command(i32),
     Selection(i32),

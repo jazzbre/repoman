@@ -30,6 +30,7 @@ mod commit_area;
 use super::context::{ContextSelection, ContextRequest};
 
 enum Reply {
+    CommitPaste(commit_area::PasteTarget, Outcome<String>),
     Unlock(crate::ssh::Unlock),
     RememberedKeys(Outcome<Vec<PathBuf>>),
     Forgotten(Outcome<()>),
@@ -477,6 +478,7 @@ pub(super) fn run(window: Window, library_directory: PathBuf) {
                     desktop.open_repository_folders(workspace, folders);
                 }
             }
+            Event::PasteCommitText(field) => desktop.paste_commit_text(field),
             Event::Wake => {
                 while let Ok(reply) = desktop.receiver.try_recv() {
                     desktop.accept(reply);
@@ -2249,6 +2251,7 @@ impl Desktop {
     fn accept(&mut self, reply: Reply) {
         let active = self.settings.workspace().active_repository.clone();
         match reply {
+            Reply::CommitPaste(target, result) => self.finish_commit_paste(target, result),
             Reply::Unlock(request) => {
                 if !self.closing {
                     if let Err(error) = self.window.show_unlock(request) {

@@ -7,7 +7,57 @@ fn windows_lines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
+#[derive(PartialEq)]
+pub(super) struct PasteTarget {
+    workspace: usize,
+    repository: PathBuf,
+    field: i32,
+    single: bool,
+    selection: (u32, u32),
+    text: String,
+}
+
 impl Desktop {
+    fn paste_target(&self, field: i32) -> Option<PasteTarget> {
+        if !self.window.command_enabled(field) {
+            return None;
+        }
+        Some(PasteTarget {
+            workspace: self.settings.active_workspace,
+            repository: self.active()?.root,
+            field,
+            single: self.settings.commit.single_message_box,
+            selection: self.window.edit_selection(field),
+            text: self.window.text(field),
+        })
+    }
+
+    pub(super) fn paste_commit_text(&self, field: i32) {
+        let Some(target) = self.paste_target(field) else { return };
+        let owner = self.window.clipboard_owner();
+        self.background(move || {
+            let result = platform::paste_text(owner).map(|text| commands::clipboard_lines(&text));
+            Reply::CommitPaste(target, result)
+        });
+    }
+
+    pub(super) fn finish_commit_paste(&mut self, target: PasteTarget, result: Outcome<String>) {
+        if self.paste_target(target.field).as_ref() != Some(&target) {
+            return;
+        }
+        match result {
+            Err(error) => self.notice = error,
+            Ok(text) if target.field == MESSAGE => {
+                let (subject, body) = commands::subject_paste(&text, !self.window.text(DESCRIPTION).is_empty());
+                self.window.insert_text(MESSAGE, subject, false);
+                if !body.is_empty() {
+                    self.window.insert_text(DESCRIPTION, &windows_lines(&body), true);
+                }
+            }
+            Ok(text) => self.window.insert_text(DESCRIPTION, &windows_lines(&text), false),
+        }
+    }
+
     pub(super) fn draft_texts(&self) -> (String, String) {
         if self.settings.commit.single_message_box {
             split_message(&self.window.text(DESCRIPTION).replace("\r\n", "\n"))

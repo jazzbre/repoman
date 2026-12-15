@@ -897,6 +897,17 @@ impl Pane {
         description.set_vexpand(false);
         description.set_min_content_height(44);
         editor.append(&description);
+        let buffer = pane.description.buffer();
+        let subject = pane.message.delegate().expect("commit subject editor");
+        subject.connect_insert_text(move |entry, text, position| {
+            if text.contains(['\n', '\r']) {
+                entry.stop_signal_emission_by_name("insert-text");
+                let lines = commands::clipboard_lines(text);
+                let (subject, body) = commands::subject_paste(&lines, buffer.char_count() != 0);
+                entry.insert_text(subject, position);
+                buffer.insert(&mut buffer.end_iter(), &body);
+            }
+        });
         let owner = Rc::downgrade(&pane);
         pane.message.connect_changed(move |_| {
             if let Some(pane) = owner.upgrade() {
