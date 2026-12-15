@@ -452,6 +452,7 @@ unsafe fn schedule_layout_snapshot(window: HWND) {
 
 #[derive(PartialEq, Eq)]
 pub struct FormattedDiff {
+    pub(crate) lfs: Option<Arc<crate::vcs::lfs::Preview>>,
     // Chunks contain indexed RTF runs. The active colors and fonts are attached when displayed.
     chunks: Vec<Vec<u8>>,
     split: SplitDiff,
@@ -606,6 +607,7 @@ impl FormattedDiff {
             chunks.push(rtf.into_bytes());
         }
         Self {
+            lfs: None,
             chunks,
             split: if matches!(kind, DocumentKind::File | DocumentKind::Conflict) {
                 SplitDiff::default()
@@ -1223,7 +1225,12 @@ impl Window {
             .collect()
     }
 
+    pub fn lfs_preview(&self) -> Option<Arc<crate::vcs::lfs::Preview>> {
+        self.displayed_diff.as_ref()?.lfs.clone()
+    }
+
     pub fn preview(&mut self, text: &str) {
+        let had_lfs = self.lfs_preview().is_some();
         self.restore_diff_position = None;
         if self.rendering_diff() {
             unsafe {
@@ -1241,6 +1248,9 @@ impl Window {
         }
         for id in [SPLIT_OLD, SPLIT_NEW] {
             self.set_rows(id, usize::from(!text.is_empty()), &[]);
+        }
+        if had_lfs {
+            self.layout();
         }
         self.set_rich_text(DIFF, format!("{}\\cf1 {}}}", self.diff_header, workspace::rtf_text(text)));
     }
@@ -1273,8 +1283,11 @@ impl Window {
             let surface = self.surface.borrow();
             (surface.split(), surface.page == Page::Local || surface.tab != Inspector::Commit)
         };
-        if diff_visible && split != self.shown(SPLIT_OLD) {
+        if diff_visible && (split != self.shown(SPLIT_OLD) || document.lfs.is_some() || self.lfs_preview().is_some()) {
             self.layout();
+        }
+        if diff_visible {
+            self.set_text(DIFF_MODE, self.surface.borrow().diff_mode_label());
         }
         self.restore_diff_position = (keep_position && !split).then(|| self.text_position(DIFF));
         self.size_diff_columns(&document);

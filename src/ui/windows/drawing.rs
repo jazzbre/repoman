@@ -104,6 +104,18 @@ impl Surface {
         self.provider.map_or(&[], |provider| provider.provider().features().toolbar_actions)
     }
 
+    pub fn diff_mode_label(&self) -> &'static str {
+        if !self.split() {
+            "Split"
+        }
+        else if self.diff.as_ref().and_then(|document| document.lfs.as_ref()).is_some_and(|preview| preview.pictures.is_some()) {
+            "Wipe"
+        }
+        else {
+            "Unified"
+        }
+    }
+
     pub fn split(&self) -> bool {
         let unsplittable = self.diff.as_ref().is_some_and(|document| document.is_conflict() || document.is_file());
         if self.page == Page::Local {
@@ -698,6 +710,36 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
     let saved = SaveDC(dc);
     let r = item.rcItem;
     let id = item.CtlID as i32;
+    if id == LFS_IMAGES {
+        fill(dc, r, colors.canvas);
+        if let Some(images) = data.diff.as_ref().and_then(|document| document.lfs.as_ref()).and_then(|preview| preview.pictures.as_ref()) {
+            let split = data.split();
+            let fraction = GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) as i32;
+            let divider = if split || fraction == 0 { r.right / 2 } else { r.right * fraction / 10000 };
+            for (picture, (left, right)) in images.iter().zip([(0, divider), (divider, r.right)]) {
+                let saved_clip = SaveDC(dc);
+                IntersectClipRect(dc, left, 0, right, r.bottom);
+                let (x, y, width, height) = if split {
+                    picture.fit(left, right - left, r.bottom)
+                }
+                else {
+                    picture.fit(0, r.right, r.bottom)
+                };
+                let mut info: BITMAPINFO = zeroed();
+                info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+                info.bmiHeader.biWidth = picture.width;
+                info.bmiHeader.biHeight = -picture.height;
+                info.bmiHeader.biPlanes = 1;
+                info.bmiHeader.biBitCount = 32;
+                StretchDIBits(dc, x, y, width, height, 0, 0, picture.width, picture.height,
+                    picture.pixels.as_ptr().cast(), &info, DIB_RGB_COLORS, SRCCOPY);
+                RestoreDC(dc, saved_clip);
+            }
+            fill(dc, rect(divider - 1, 0, divider + 1, r.bottom), colors.accent);
+        }
+        RestoreDC(dc, saved);
+        return;
+    }
     let on = match id {
         AMEND => data.amend,
         PUSH_AFTER_COMMIT => data.push_after_commit,

@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -642,6 +643,8 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         lfs.write_text("""#!/bin/sh
 case "$1" in
     version|fetch) exit 0 ;;
+    env) echo "LocalMediaDir=$PWD/.git/lfs/objects" ;;
+    smudge) /bin/cat >/dev/null; printf before > .git/lfs/objects/aa/aa/$(printf '%064d' 0 | /usr/bin/tr 0 a) ;;
     locks) echo '[{"id":"42","path":"asset.bin","owner":{"name":"tester"}}]' ;;
     lock) test "$*" = "lock -- example.txt" ;;
     unlock) test "$*" = "unlock -- asset.bin" ;;
@@ -671,6 +674,33 @@ esac
         command("xdotool", "mousemove", str(bounds.x + 10), str(bounds.y + 8), "click", "3")
         click(find("LFS: Lock"))
         wait_for(lambda: any("Locked example.txt" in node.name for node in descendants(app)))
+        def pointer(letter, size):
+            return f"version https://git-lfs.github.com/spec/v1\noid sha256:{letter * 64}\nsize {size}\n"
+
+        cache = git / ".git/lfs/objects"
+        (cache / "aa/aa").mkdir(parents=True)
+        (cache / "bb/bb").mkdir(parents=True)
+        (cache / "bb/bb" / ("b" * 64)).write_text("after")
+        (git / "example.txt").write_text(pointer("a", 6))
+        command("git", "add", "example.txt", cwd=git)
+        (git / "example.txt").write_text(pointer("b", 5))
+        shortcut("F5")
+        click(find("Download"))
+        find("External diff")
+        wait_for(lambda: any("+after" in node.queryText().getText(0, -1)
+                             for node in descendants(app) if node.getRoleName() == "text"))
+        header = struct.pack("<2sIHHIIIIHHIIIIII", b"BM", 58, 0, 0, 54, 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0)
+        for letter, color in [("c", [255, 0, 0, 0]), ("d", [0, 0, 255, 0])]:
+            folder = cache / (letter * 2) / (letter * 2)
+            folder.mkdir(parents=True)
+            (folder / (letter * 64)).write_bytes(header + bytes(color))
+            (git / "example.txt").write_text(pointer(letter, 58))
+            if letter == "c":
+                command("git", "add", "example.txt", cwd=git)
+        shortcut("F5")
+        click(find("Wipe"))
+        click(find("Side by side"))
+        find("Wipe")
         shortcut("ctrl+q")
         assert process.wait(timeout=10) == 0
 

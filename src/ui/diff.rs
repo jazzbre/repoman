@@ -1,4 +1,20 @@
 use std::fmt::Write;
+use super::platform::FormattedDiff;
+
+pub fn format_patch(repository: &crate::vcs::Repository, path: &str, patch: &str, working: bool) -> FormattedDiff {
+    if let Some((preview, text)) = crate::vcs::lfs::preview(repository, path, patch) {
+        // Content hunks cannot be applied to the pointer in Git's index.
+        let mut document = FormattedDiff::historical(&text, false);
+        document.lfs = Some(std::sync::Arc::new(preview));
+        return document;
+    }
+    if working {
+        FormattedDiff::new(patch)
+    }
+    else {
+        FormattedDiff::historical(patch, false)
+    }
+}
 use std::ops::Range;
 
 pub fn copy_lines(text: &str, lines: Range<usize>, strip_markers: bool) -> String {

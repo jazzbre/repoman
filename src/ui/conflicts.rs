@@ -135,7 +135,7 @@ pub(super) fn working_diff(repository: &Repository, keys: &[PathBuf], change: &C
         }
     }
     let text = repository.kind.provider().diff(repository, keys, change)?;
-    Ok(FormattedDiff::new(&text))
+    Ok(super::diff::format_patch(repository, &change.path, &text, true))
 }
 
 pub(super) fn resolve_file(

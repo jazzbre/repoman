@@ -801,6 +801,7 @@ impl Desktop {
             SPLIT_OLD,
             SPLIT_NEW,
             DIFF_MODE,
+            LFS_CONTENT,
             HISTORY_LIST,
             TAB_COMMIT,
             TAB_CHANGES,
@@ -957,6 +958,7 @@ impl Desktop {
             && action != Action::Branch(BranchAction::Create))
             || matches!(action, Action::Submodule(SubmoduleAction::Update | SubmoduleAction::Add))
             || matches!(action, Action::Remote(RemoteAction::Add | RemoteAction::Fetch | RemoteAction::Prune))
+            || action == Action::DownloadLfs
             || matches!(action, Action::Lfs(lfs_action) if lfs_action != LfsAction::Prune)
             || (matches!(action, Action::Revision(_)) && repository.kind == ProviderKind::Svn)
             || (action == Action::Commit
@@ -1756,6 +1758,26 @@ impl Desktop {
             }
             LOCAL_PAGE | HISTORY_PAGE_BUTTON | REFLOG_PAGE | REFS | REF_FILTER | TAB_COMMIT | TAB_CHANGES
             | TAB_TREE | FILE_OPEN | LOAD_MORE | DIFF_MODE => self.navigate_browser(id),
+            LFS_CONTENT => {
+                let (Some(repository), Some(preview)) = (self.active(), self.window.lfs_preview()) else {
+                    return;
+                };
+                let action = preview.action();
+                if self.waiting_for_keys(&repository, action) {
+                    return;
+                }
+                let view = self.views.get_mut(&repository.root).unwrap();
+                if !view.ready_for_command() || view.error.is_some() {
+                    return;
+                }
+                view.operation = Operation::Writing(action);
+                let keys = self.settings.effective_keys(&repository.root).to_owned();
+                self.background(move || {
+                    let result = preview.run(&repository, &keys);
+                    Reply::Applied(repository, action, result)
+                });
+                self.controls();
+            }
             RETRY_SETTINGS => match self.library_state {
                 LibraryState::LoadFailed(_) => self.load(),
                 LibraryState::SaveFailed(_) => {

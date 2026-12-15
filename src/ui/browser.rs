@@ -240,6 +240,9 @@ impl Browser {
 
     pub fn after_action(&mut self, action: crate::vcs::Action) {
         use crate::vcs::{Action, branches::BranchAction, remotes::RemoteAction, stashes::StashAction, tags::TagAction};
+        if action == Action::DownloadLfs {
+            self.preview = None;
+        }
         let reset_reference = matches!(
             action,
             Action::Branch(BranchAction::Switch | BranchAction::Track | BranchAction::Create
@@ -451,9 +454,13 @@ impl Browser {
                             (provider.comparison_preview(&repository, &keys, &log, &comparison.base, comparison.target.as_deref(), file)?, false)
                         }
                     };
-                    Ok(ReadResult::Preview(Arc::new(FormattedDiff::historical(
-                        &text, tree,
-                    ))))
+                    let document = if tree {
+                        FormattedDiff::historical(&text, true)
+                    }
+                    else {
+                        super::diff::format_patch(&repository, &file.path, &text, false)
+                    };
+                    Ok(ReadResult::Preview(Arc::new(document)))
                 }
             }
         }

@@ -342,11 +342,20 @@ impl Client {
     }
 
     pub fn with_input(&mut self, input: &[u8]) -> Outcome<Vec<u8>> {
+        self.write_input(input, Stdio::piped())
+    }
+
+    pub fn input_to_cache(&mut self, input: &[u8]) -> Outcome<Vec<u8>> {
+        self.command.env("GIT_LFS_SKIP_SMUDGE", "0");
+        self.write_input(input, Stdio::null())
+    }
+
+    fn write_input(&mut self, input: &[u8], stdout: Stdio) -> Outcome<Vec<u8>> {
         let started = Instant::now();
         let mut child = self
             .command
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(stdout)
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| self.launch_error(started, error))?;
@@ -406,9 +415,6 @@ impl Client {
         }
         let mut preview =
             String::from_utf8_lossy(&result[..result.len().min(PREVIEW_LIMIT)]).into_owned();
-        if let Some(described) = super::lfs::describe_pointers(&preview).filter(|_| !file) {
-            preview = described;
-        }
         if result.len() > PREVIEW_LIMIT {
             preview.push_str("\n[Preview truncated]");
         }

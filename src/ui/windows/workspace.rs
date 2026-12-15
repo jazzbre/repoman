@@ -465,6 +465,25 @@ pub(super) unsafe fn paint_composited_while_dragging(window: HWND, dragging: boo
     }
 }
 
+unsafe extern "system" fn image_drag(window: HWND, message: u32, parameter: usize, position: isize, _: usize, _: usize) -> isize {
+    if message == WM_LBUTTONDOWN {
+        SetCapture(window);
+    }
+    if matches!(message, WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP) && GetCapture() == window {
+        let mut bounds: RECT = zeroed();
+        GetClientRect(window, &mut bounds);
+        let x = position as i16 as i32;
+        let fraction = (x * 10000 / bounds.right.max(1)).clamp(1, 9999);
+        SetWindowLongPtrW(window, GWLP_USERDATA, fraction as isize);
+        InvalidateRect(window, null(), 0);
+        if message == WM_LBUTTONUP {
+            ReleaseCapture();
+        }
+        return 0;
+    }
+    DefSubclassProc(window, message, parameter, position)
+}
+
 unsafe extern "system" fn divider_proc(
     window: HWND,
     message: u32,
@@ -818,6 +837,7 @@ impl Window {
             SetWindowSubclass(self.control(field), Some(commit_editor), field as usize, 0);
         }
         SetWindowTheme(self.control(STATUS), w!(""), w!(""));
+        SetWindowSubclass(self.control(LFS_IMAGES), Some(image_drag), 1, 0);
         SetWindowSubclass(self.control(STATUS), Some(status_proc), 1, 0);
         self.style_controls(true);
     }
@@ -978,9 +998,21 @@ impl Window {
                 DIFF_MODE,
                 !commit_summary && (local_changes || surface.tab == Inspector::Changes),
             );
-            self.visible(DIFF, !commit_summary && !split);
+            let lfs = surface.diff.as_ref().and_then(|document| document.lfs.as_ref()).filter(|_| !commit_summary);
+            let images = lfs.is_some_and(|preview| preview.pictures.is_some());
+            let button = lfs.and_then(|preview| preview.button());
+            let button_width = if button.is_some() { 104 } else { 0 };
+            self.visible(LFS_CONTENT, button.is_some());
+            if let Some(label) = button {
+                self.set_text(LFS_CONTENT, label);
+            }
+            self.visible(LFS_IMAGES, images);
+            if images {
+                InvalidateRect(self.control(LFS_IMAGES), null(), 0);
+            }
+            self.visible(DIFF, !commit_summary && !split && !images);
             for id in [SPLIT_OLD, SPLIT_NEW, OLD_LABEL, NEW_LABEL] {
-                self.visible(id, !commit_summary && split);
+                self.visible(id, !commit_summary && split && !images);
             }
             let (diff_left, diff_top, diff_bottom) = if local_changes {
                 let banner = if sequence.is_some() { SEQUENCE_BANNER_HEIGHT } else { 0 };
@@ -1035,7 +1067,7 @@ impl Window {
                     DIFF_LABEL,
                     files_edge + 4,
                     content_top + 2,
-                    width - files_edge - 84,
+                    width - files_edge - 84 - button_width,
                     24,
                 );
                 place(DIFF_MODE, width - 75, content_top + 4, 68, 20);
@@ -1116,13 +1148,15 @@ impl Window {
                         DIFF_HEADER,
                         files_edge + 7,
                         history_bottom + 61,
-                        width - files_edge - 88,
+                        width - files_edge - 88 - button_width,
                         22,
                     );
                     place(DIFF_MODE, width - 75, history_bottom + 62, 68, 20);
                 }
                 (files_edge, history_bottom + 86, height)
             };
+            place(LFS_CONTENT, width - 179, if local_changes { content_top + 4 } else { history_bottom + 62 }, 100, 20);
+            place(LFS_IMAGES, diff_left, diff_top, width - diff_left, diff_bottom - diff_top);
             let half = (width - diff_left) / 2;
             if !commit_summary {
                 place(
@@ -1502,15 +1536,7 @@ impl Window {
                 self.preview("");
             }
         }
-        self.set_text(
-            DIFF_MODE,
-            if self.surface.borrow().split() {
-                "Unified"
-            }
-            else {
-                "Split"
-            },
-        );
+        self.set_text(DIFF_MODE, self.surface.borrow().diff_mode_label());
     }
 
     pub(super) fn set_rich_text(&self, id: i32, mut value: String) {
@@ -1535,15 +1561,7 @@ impl Window {
         }
         let previous = self.displayed_diff.take();
         self.layout();
-        self.set_text(
-            DIFF_MODE,
-            if self.surface.borrow().split() {
-                "Unified"
-            }
-            else {
-                "Split"
-            },
-        );
+        self.set_text(DIFF_MODE, self.surface.borrow().diff_mode_label());
         if let Some(document) = previous {
             self.show_diff(document);
         }

@@ -237,6 +237,7 @@ pub(super) fn revision_row(log: Arc<History>, index: usize) -> gtk::Box {
 }
 
 pub struct FormattedDiff {
+    pub(crate) lfs: Option<Arc<crate::vcs::lfs::Preview>>,
     text: String,
     hunks: Option<diff::Hunks>,
     conflicts: Vec<conflicts::ConflictBlock>,
@@ -270,6 +271,7 @@ impl FormattedDiff {
             })
             .collect();
         Self {
+            lfs: None,
             hunks: None,
             conflicts: Vec::new(),
             unified,
@@ -280,7 +282,18 @@ impl FormattedDiff {
     }
 }
 
+struct ImageBytes(Arc<lfs::Preview>, usize);
+
+impl AsRef<[u8]> for ImageBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0.pictures.as_ref().unwrap()[self.1].pixels
+    }
+}
+
 pub(super) struct Preview {
+    content: gtk::Button,
+    images: gtk::DrawingArea,
+    divider: Cell<f64>,
     pub root: gtk::Box,
     pub title: gtk::Label,
     toggle: gtk::Button,
@@ -306,6 +319,8 @@ impl Preview {
         heading.append(&title);
         let actions = gtk::Box::new(Horizontal, 3);
         heading.append(&actions);
+        let content = gtk::Button::new();
+        heading.append(&content);
         heading.append(&toggle);
         root.append(&heading);
         let stack = gtk::Stack::new();
@@ -332,8 +347,13 @@ impl Preview {
         sides.set_start_child(Some(&left));
         sides.set_end_child(Some(&right));
         stack.add_named(&sides, Some("split"));
+        let images = gtk::DrawingArea::builder().hexpand(true).vexpand(true).build();
+        stack.add_named(&images, Some("images"));
         root.append(&stack);
         let preview = Rc::new(Self {
+            images,
+            content,
+            divider: Cell::new(0.5),
             root,
             title,
             toggle,
@@ -346,6 +366,56 @@ impl Preview {
             side_by_side: Cell::new(side_by_side),
             data: RefCell::default(),
         });
+        let weak = Rc::downgrade(&preview);
+        preview.images.set_draw_func(move |_, context, width, height| {
+            let Some(preview) = weak.upgrade() else {
+                return;
+            };
+            let data = preview.data.borrow();
+            let Some(lfs) = data.as_ref().and_then(|document| document.lfs.as_ref()) else {
+                return;
+            };
+            let Some(pictures) = &lfs.pictures else {
+                return;
+            };
+            let split = preview.side_by_side.get();
+            let divider = if split { width / 2 } else { (width as f64 * preview.divider.get()) as i32 };
+            for (index, picture) in pictures.iter().enumerate() {
+                let (left, right) = if index == 0 { (0, divider) } else { (divider, width) };
+                let (x, y, w, h) = if split {
+                    picture.fit(left, right - left, height)
+                }
+                else {
+                    picture.fit(0, width, height)
+                };
+                if w <= 0 || h <= 0 {
+                    continue;
+                }
+                let bytes = glib::Bytes::from_owned(ImageBytes(lfs.clone(), index));
+                let bitmap = gtk::gdk_pixbuf::Pixbuf::from_bytes(&bytes, gtk::gdk_pixbuf::Colorspace::Rgb, true, 8,
+                    picture.width, picture.height, picture.width * 4);
+                let _ = context.save();
+                context.rectangle(left as f64, 0.0, (right - left) as f64, height as f64);
+                context.clip();
+                context.translate(x as f64, y as f64);
+                context.scale(w as f64 / picture.width as f64, h as f64 / picture.height as f64);
+                context.set_source_pixbuf(&bitmap, 0.0, 0.0);
+                let _ = context.paint();
+                let _ = context.restore();
+            }
+            context.set_source_rgb(0.6, 0.6, 0.6);
+            context.rectangle(divider as f64 - 1.0, 0.0, 2.0, height as f64);
+            let _ = context.fill();
+        });
+        let drag = gtk::GestureDrag::new();
+        let weak = Rc::downgrade(&preview);
+        drag.connect_drag_update(move |gesture, offset, _| {
+            if let (Some(preview), Some((start, _))) = (weak.upgrade(), gesture.start_point()) {
+                preview.divider.set(((start + offset) / preview.images.width().max(1) as f64).clamp(0.0, 1.0));
+                preview.images.queue_draw();
+            }
+        });
+        preview.images.add_controller(drag);
         let weak = Rc::downgrade(&preview);
         preview.toggle.connect_clicked(move |_| {
             if let Some(preview) = weak.upgrade() {
@@ -371,7 +441,19 @@ impl Preview {
         }
         let tree = self.data.borrow().as_ref().is_some_and(|data| data.tree);
         let split = self.side_by_side.get() && !tree;
+        let preview = self.data.borrow().as_ref().and_then(|document| document.lfs.clone());
+        let action = preview.as_ref().and_then(|item| item.button());
+        self.content.set_visible(action.is_some());
+        if let Some(label) = action {
+            self.content.set_label(label);
+        }
         self.toggle.set_visible(!tree);
+        if preview.is_some_and(|item| item.pictures.is_some()) {
+            self.toggle.set_label(if split { "Wipe" } else { "Side by side" });
+            self.stack.set_visible_child_name("images");
+            self.images.queue_draw();
+            return;
+        }
         self.toggle.set_label(if split { "Unified" } else { "Side by side" });
         self.stack.set_visible_child_name(if split { "split" } else { "unified" });
         let Some(data) = self.data.borrow().clone() else {
@@ -596,6 +678,13 @@ impl Preview {
     }
 
     pub(super) fn bind_context(self: &Rc<Self>, pane: &Rc<Pane>, blame: Option<&gtk::Dialog>) {
+        let owner = Rc::downgrade(self);
+        pane.bind(&self.content, move |pane| {
+            let Some(preview) = owner.upgrade().and_then(|view| view.data.borrow().as_ref()?.lfs.clone()) else {
+                return;
+            };
+            pane.job(preview.action(), move |repository, keys, _| preview.run(repository, keys));
+        });
         for (side, view) in self.views.iter().enumerate() {
             if Rc::ptr_eq(self, &pane.preview) {
                 self.bind_hover(pane, side);
