@@ -206,6 +206,10 @@ unsafe extern "system" fn dialog_colors(
             draw_choice(&*(data as *const DRAWITEMSTRUCT));
             1
         }
+        WM_DRAWITEM if data != 0 && (*(data as *const DRAWITEMSTRUCT)).CtlType == ODT_LISTBOX => {
+            draw_checklist_row(&*(data as *const DRAWITEMSTRUCT));
+            1
+        }
         WM_NOTIFY if data != 0 && (*(data as *const NMHDR)).code == NM_CUSTOMDRAW => {
             let draw = &*(data as *const NMCUSTOMDRAW);
             if draw.dwDrawStage != CDDS_PREPAINT || !has_class(draw.hdr.hwndFrom, "Button") {
@@ -305,6 +309,54 @@ unsafe fn draw_choice(item: &DRAWITEMSTRUCT) {
     label(item.hDC, SendMessageW(item.hwndItem, WM_GETFONT, 0, 0) as HFONT, ink, &String::from_utf16_lossy(&buffer[..length]), bounds, 0);
 }
 
+unsafe fn draw_check_glyph(dc: HDC, check_box: RECT, checked: bool, disabled: bool, hot: bool, background: COLORREF) {
+    let colors = palette();
+    let size = check_box.bottom - check_box.top;
+    if checked {
+        fill(dc, check_box, if disabled { colors.disabled } else { colors.accent });
+        let pen = CreatePen(PS_SOLID, (size / 7).max(2), background);
+        let previous = SelectObject(dc, pen);
+        let point = |x: i32, y: i32| POINT { x: check_box.left + size * x / 100, y: check_box.top + size * y / 100 };
+        let points = [point(22, 52), point(42, 72), point(78, 30)];
+        Polyline(dc, points.as_ptr(), points.len() as i32);
+        SelectObject(dc, previous);
+        DeleteObject(pen);
+    }
+    else {
+        fill(dc, check_box, colors.field);
+        outline(dc, &check_box, if hot && !disabled { colors.accent } else { colors.edge });
+    }
+}
+
+unsafe fn draw_checklist_row(item: &DRAWITEMSTRUCT) {
+    let colors = palette();
+    fill(item.hDC, item.rcItem, colors.field);
+    if (item.itemID as i32) < 0 {
+        return;
+    }
+    let dc = item.hDC;
+    let saved = SaveDC(dc);
+    let font = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0) as HFONT;
+    SelectObject(dc, font);
+    let mut metrics: TEXTMETRICW = zeroed();
+    GetTextMetricsW(dc, &mut metrics);
+    let size = metrics.tmAscent;
+    let left = item.rcItem.left + workspace::units(item.hwndItem, 3);
+    let top = (item.rcItem.top + item.rcItem.bottom - size) / 2;
+    let check_box = rect(left, top, left + size, top + size);
+    draw_check_glyph(dc, check_box, item.itemState & ODS_SELECTED != 0, false, false, colors.field);
+    let length = SendMessageW(item.hwndItem, LB_GETTEXTLEN, item.itemID as usize, 0).max(0) as usize;
+    let mut buffer = vec![0u16; length + 1];
+    SendMessageW(item.hwndItem, LB_GETTEXT, item.itemID as usize, buffer.as_mut_ptr() as isize);
+    let mut bounds = item.rcItem;
+    bounds.left = check_box.right + size / 2;
+    label(dc, font, colors.ink, &String::from_utf16_lossy(&buffer[..length]), bounds, 0);
+    if item.itemState & ODS_FOCUS != 0 {
+        outline(dc, &item.rcItem, colors.edge);
+    }
+    RestoreDC(dc, saved);
+}
+
 unsafe fn draw_checkbox(draw: &NMCUSTOMDRAW) {
     let colors = palette();
     let button = draw.hdr.hwndFrom;
@@ -320,21 +372,7 @@ unsafe fn draw_checkbox(draw: &NMCUSTOMDRAW) {
     let size = metrics.tmAscent;
     let top = (draw.rc.top + draw.rc.bottom - size) / 2;
     let check_box = rect(draw.rc.left, top, draw.rc.left + size, top + size);
-    let mark = if disabled { colors.disabled } else { colors.accent };
-    if checked {
-        fill(dc, check_box, mark);
-        let pen = CreatePen(PS_SOLID, (size / 7).max(2), colors.panel);
-        let previous = SelectObject(dc, pen);
-        let point = |x: i32, y: i32| POINT { x: check_box.left + size * x / 100, y: check_box.top + size * y / 100 };
-        let points = [point(22, 52), point(42, 72), point(78, 30)];
-        Polyline(dc, points.as_ptr(), points.len() as i32);
-        SelectObject(dc, previous);
-        DeleteObject(pen);
-    }
-    else {
-        fill(dc, check_box, colors.field);
-        outline(dc, &check_box, if hot && !disabled { colors.accent } else { colors.edge });
-    }
+    draw_check_glyph(dc, check_box, checked, disabled, hot, colors.panel);
     SetTextColor(dc, if disabled { colors.disabled } else { colors.ink });
     SetBkMode(dc, TRANSPARENT as i32);
     let ui_state = SendMessageW(button, WM_QUERYUISTATE, 0, 0) as u32;

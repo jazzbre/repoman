@@ -135,6 +135,40 @@ def menu(group, key):
     command("xdotool", "key", key)
 
 
+def showing(predicate):
+    return wait_for(lambda: next((node for node in descendants(app)
+                                 if predicate(node.name) and node.getState().contains(pyatspi.STATE_SHOWING)), None))
+
+
+def check_branch_cleanup():
+    command("git", "branch", "stale", cwd=git)
+    click(find("Refresh"))
+    find("Ready  ·  git-demo")
+    right_click(wait_for(lambda: next((node for node in descendants(app)
+                                      if node.getRole() == pyatspi.ROLE_LABEL and node.name == "Branches"), None)))
+    find("Push Branches…")
+    click(find("Clean Up Branches…"))
+    dialog = find("Clean up branches")
+    stale = showing(lambda name: name == "stale  (merged)")
+    assert stale.getState().contains(pyatspi.STATE_CHECKED)
+    feature = showing(lambda name: name == "feature  (merged)")
+    click(feature)
+    wait_for(lambda: not feature.getState().contains(pyatspi.STATE_CHECKED))
+    click(next(node for node in descendants(dialog) if node.name == "Delete"))
+    wait_for(lambda: "stale" not in command("git", "branch", "--format=%(refname:short)", cwd=git).split())
+    assert "feature" in command("git", "branch", "--format=%(refname:short)", cwd=git).split()
+    find("Ready  ·  git-demo")
+
+
+def check_file_restore():
+    for label, content in [("Restore Version from ", "initial\n"), ("Restore This Version", "changed\n")]:
+        right_click(showing(lambda name: name.endswith("example.txt")))
+        click(showing(lambda name: name.startswith(label)))
+        click(find("Continue"))
+        wait_for(lambda: (git / "example.txt").read_text() == content)
+        find("Ready  ·  git-demo")
+
+
 def editors(widget):
     return [node for node in descendants(widget) if node.getState().contains(pyatspi.STATE_EDITABLE)]
 
@@ -546,9 +580,11 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         find("Push smoke-tag…")
         find("Delete smoke-tag…")
         command("xdotool", "key", "Escape")
+        check_branch_cleanup()
         click(find("Changes"))
         wait_for(lambda: any("+changed" in node.queryText().getText(0, -1)
                              for node in descendants(app) if node.getRoleName() == "text"))
+        check_file_restore()
         click(find("File Tree"))
         wait_for(lambda: any(node.queryText().getText(0, -1).strip() == "changed"
                              for node in descendants(app) if node.getRoleName() == "text"))
@@ -742,7 +778,7 @@ esac
         find("Ready  ·  common")
         wait_for(lambda: any(node.name.endswith("linked  topic") for node in descendants(app)))
         assert not any(node.name.endswith(f"common  {branch}") for node in descendants(app))
-        print("Menus, context actions, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, history, checkout, shortcuts, hidden SSH keys, settings, session restoration and tool detection passed")
+        print("Menus, context actions, branch cleanup, file restore, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, history, checkout, shortcuts, hidden SSH keys, settings, session restoration and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():

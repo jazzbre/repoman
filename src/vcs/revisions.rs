@@ -11,6 +11,7 @@ pub enum RevisionAction {
     Copy,
     NewBranch,
     Undo,
+    RestoreFile,
 }
 
 impl RevisionAction {
@@ -23,6 +24,7 @@ impl RevisionAction {
             Self::Copy => "Creating branch or tag",
             Self::NewBranch => "Creating branch",
             Self::Undo => "Undoing the last commit",
+            Self::RestoreFile => "Restoring file",
         }
     }
 }
@@ -58,6 +60,7 @@ pub enum RevisionRequest {
     Copy { destination: String, message: String },
     NewBranch { name: String, checkout: bool },
     Undo,
+    RestoreFile(FileVersion),
 }
 
 pub fn last_message(repository: &Repository, keys: &[PathBuf]) -> Outcome<String> {
@@ -77,6 +80,33 @@ pub fn pushed_upstream(repository: &Repository, keys: &[PathBuf]) -> Outcome<Opt
     let upstream = String::from_utf8_lossy(&upstream).trim().to_owned();
     let unpushed = git().args(&["rev-list", "--count", "HEAD", "--not", &upstream]).output()?;
     Ok((String::from_utf8_lossy(&unpushed).trim() == "0").then_some(upstream))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileVersion {
+    pub working_path: String,
+    pub source: String,
+    pub label: String,
+}
+
+pub fn restore_file(repository: &Repository, keys: &[PathBuf], version: &FileVersion) -> Outcome<String> {
+    let FileVersion { working_path, source, label } = version;
+    match repository.kind {
+        ProviderKind::Git => {
+            Client::new(ProviderKind::Git, &repository.root, keys)
+                .args(&["restore", &format!("--source={source}"), "--worktree", "--", working_path])
+                .output()?;
+        }
+        ProviderKind::Svn => {
+            let content = Client::new(ProviderKind::Svn, &repository.root, keys).args(&["cat", "--", source]).output()?;
+            let destination = repository.root.join(working_path);
+            if let Some(folder) = destination.parent() {
+                std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+            }
+            std::fs::write(&destination, content).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(format!("Restored {working_path} from {label}."))
 }
 
 pub fn short(id: &str) -> &str {
@@ -169,6 +199,9 @@ pub fn replay_preview(repository: &Repository, keys: &[PathBuf], newest_first: &
 }
 
 pub fn apply(repository: &Repository, keys: &[PathBuf], newest_first: &[String], request: &RevisionRequest) -> Outcome<String> {
+    if let RevisionRequest::RestoreFile(version) = request {
+        return restore_file(repository, keys, version);
+    }
     let first = newest_first.first().ok_or("Select a revision first.")?;
     if repository.kind == ProviderKind::Svn {
         return apply_svn(repository, keys, newest_first, request);
@@ -189,6 +222,7 @@ pub fn apply(repository: &Repository, keys: &[PathBuf], newest_first: &[String],
                 checkout()
             }
         }
+        RevisionRequest::RestoreFile(_) => Err("Restore files with restore_file.".into()),
         RevisionRequest::Undo => {
             let head = git().args(&["rev-parse", "HEAD"]).output()?;
             if String::from_utf8_lossy(&head).trim() != first {
@@ -273,5 +307,6 @@ fn apply_svn(repository: &Repository, keys: &[PathBuf], newest_first: &[String],
             Ok(format!("Copied r{first} to {destination}."))
         }
         RevisionRequest::CherryPick(_) | RevisionRequest::NewBranch { .. } | RevisionRequest::Undo => Err("This needs Git.".into()),
+        RevisionRequest::RestoreFile(_) => Err("Restore files with restore_file.".into()),
     }
 }

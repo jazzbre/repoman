@@ -76,6 +76,9 @@ pub enum BranchAction {
     Rename,
     Delete,
     FastForward,
+    SetUpstream,
+    DeleteSeveral,
+    PushSeveral,
 }
 
 impl BranchAction {
@@ -89,6 +92,9 @@ impl BranchAction {
             Self::Rename => "Renaming branch",
             Self::Delete => "Deleting branch",
             Self::FastForward => "Fast-forwarding branch",
+            Self::SetUpstream => "Setting the upstream",
+            Self::DeleteSeveral => "Deleting branches",
+            Self::PushSeveral => "Pushing branches",
         }
     }
 
@@ -106,7 +112,8 @@ impl BranchAction {
             Self::Merge => (local || remote) && current.is_some() && !checked_out,
             Self::Pull => local && checked_out,
             Self::Push => local && branch.upstream.is_some(),
-            Self::Rename => local,
+            Self::Rename | Self::SetUpstream => local,
+            Self::DeleteSeveral | Self::PushSeveral => false,
             Self::FastForward => local && branch.upstream.as_ref().is_some_and(|upstream| upstream.behind > 0 && upstream.ahead == 0),
         }
     }
@@ -310,6 +317,15 @@ pub fn apply(
         BranchAction::Rename => git().args(&["branch", "-m", "--", name, new_name]),
         BranchAction::Delete => git().args(&["branch", "-d", "--", name]),
         BranchAction::Pull => return Err("Pull through the Pull dialog.".into()),
+        BranchAction::DeleteSeveral | BranchAction::PushSeveral => return Err("Choose the branches first.".into()),
+        BranchAction::SetUpstream if new_name.is_empty() => {
+            git().args(&["branch", "--unset-upstream", "--", name]).output()?;
+            return Ok(format!("{name} no longer has an upstream."));
+        }
+        BranchAction::SetUpstream => {
+            git().args(&["branch", &format!("--set-upstream-to={new_name}"), "--", name]).output()?;
+            return Ok(format!("{name} now tracks {new_name}."));
+        }
         BranchAction::FastForward => {
             let upstream = selected.upstream.as_ref().ok_or("Set an upstream for this branch first.")?;
             if current == Some(target.as_str()) {
@@ -335,6 +351,90 @@ pub fn apply(
         return command.output().map(summarize);
     }
     with_stash(repository, keys, "RepoMan: switching branches", || command.output().map(summarize))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BranchBatch {
+    Delete { names: Vec<String>, on_remote: bool },
+    Push { names: Vec<String> },
+}
+
+pub struct CleanupCandidate {
+    pub name: String,
+    pub merged: bool,
+    pub upstream_gone: bool,
+}
+
+pub fn cleanup_candidates(repository: &Repository, keys: &[PathBuf]) -> Outcome<Vec<CleanupCandidate>> {
+    let git = || Client::new(ProviderKind::Git, &repository.root, keys);
+    let merged = git().args(&["for-each-ref", "--merged", "HEAD", "--format=%(refname)", "refs/heads"]).output()?;
+    let merged = String::from_utf8_lossy(&merged);
+    let merged: Vec<&str> = merged.lines().collect();
+    let listed = git().args(&["for-each-ref", "--format=%(refname)%09%(HEAD)%09%(worktreepath)%09%(upstream:track,nobracket)", "refs/heads"]).output()?;
+    Ok(String::from_utf8_lossy(&listed)
+        .lines()
+        .filter_map(|line| {
+            let [target, head, worktree, track] = line.splitn(4, '\t').collect::<Vec<_>>()[..] else {
+                return None;
+            };
+            (head.trim() != "*" && worktree.is_empty()).then(|| CleanupCandidate {
+                name: target.strip_prefix("refs/heads/").unwrap_or(target).to_owned(),
+                merged: merged.contains(&target),
+                upstream_gone: track == "gone",
+            })
+        })
+        .collect())
+}
+
+pub fn apply_batch(repository: &Repository, keys: &[PathBuf], batch: &BranchBatch) -> Outcome<String> {
+    let git = || Client::new(ProviderKind::Git, &repository.root, keys);
+    let (BranchBatch::Delete { names, .. } | BranchBatch::Push { names }) = batch;
+    let listed = git().args(&["for-each-ref", REFERENCE_FORMAT, "refs/heads"]).output()?;
+    let listed = String::from_utf8_lossy(&listed);
+    let branches: Vec<(Reference, bool)> = listed.lines().filter_map(|line| Some((parse_reference(line)?, line.ends_with("\tgone")))).collect();
+    let mut by_remote: Vec<(String, Vec<String>)> = Vec::new();
+    for name in names {
+        let (branch, upstream_gone) = branches
+            .iter()
+            .find(|(reference, _)| &reference.name == name)
+            .ok_or_else(|| format!("{name} has gone away. Refresh and try again."))?;
+        let Some(upstream) = branch.upstream.clone().filter(|_| !upstream_gone) else {
+            continue;
+        };
+        let refspec = match batch {
+            BranchBatch::Delete { .. } => format!(":{}", upstream.destination),
+            BranchBatch::Push { .. } => format!("{}:{}", branch.target, upstream.destination),
+        };
+        match by_remote.iter_mut().find(|(remote, _)| *remote == upstream.remote) {
+            Some((_, refspecs)) => refspecs.push(refspec),
+            None => by_remote.push((upstream.remote, vec![refspec])),
+        }
+    }
+    let count = names.len();
+    let noun = if count == 1 { names[0].clone() } else { format!("{count} branches") };
+    match batch {
+        BranchBatch::Push { .. } => {
+            if by_remote.is_empty() {
+                return Err("None of the selected branches has an upstream.".into());
+            }
+            for (remote, refspecs) in &by_remote {
+                let refspecs: Vec<&str> = refspecs.iter().map(String::as_str).collect();
+                git().args(&["push", "--no-follow-tags", "--", remote]).args(&refspecs).output()?;
+            }
+            Ok(format!("Pushed {noun}."))
+        }
+        BranchBatch::Delete { on_remote, .. } => {
+            if *on_remote {
+                for (remote, refspecs) in &by_remote {
+                    let refspecs: Vec<&str> = refspecs.iter().map(String::as_str).collect();
+                    git().args(&["push", "--", remote]).args(&refspecs).output()?;
+                }
+            }
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            git().args(&["branch", "-D", "--"]).args(&names).output()?;
+            Ok(if *on_remote && !by_remote.is_empty() { format!("Deleted {noun} here and on the remote.") } else { format!("Deleted {noun}.") })
+        }
+    }
 }
 
 pub fn push_current(repository: &Repository, keys: &[PathBuf], force_with_lease: bool) -> Outcome<String> {

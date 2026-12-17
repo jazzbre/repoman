@@ -6,6 +6,7 @@ enum Input {
     Message(gtk::TextBuffer),
     Check(gtk::CheckButton),
     Choice(gtk::ComboBoxText),
+    Checklist(Vec<gtk::CheckButton>),
     Static,
 }
 
@@ -163,6 +164,20 @@ impl Pane {
                     body.append(&choice);
                     Input::Choice(choice)
                 }
+                Field::Checklist { label, items, .. } => {
+                    explain(&label.replace('&', ""));
+                    let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                    let checks: Vec<gtk::CheckButton> = items.iter().map(|item| {
+                        let check = gtk::CheckButton::with_label(&item.label);
+                        check.set_active(item.checked);
+                        list.append(&check);
+                        check
+                    }).collect();
+                    let scroller = scroll(&list);
+                    scroller.set_min_content_height(items.len().clamp(3, 10) as i32 * 28);
+                    body.append(&scroller);
+                    Input::Checklist(checks)
+                }
                 Field::Note(note) => {
                     explain(note);
                     Input::Static
@@ -199,6 +214,14 @@ impl Pane {
                         }
                         (Field::Check { checked, .. }, Input::Check(check)) => {
                             *checked = check.is_active() && check.is_sensitive()
+                        }
+                        (Field::Checklist { items, required, .. }, Input::Checklist(checks)) => {
+                            for (item, check) in items.iter_mut().zip(checks) {
+                                item.checked = check.is_active();
+                            }
+                            if !items.iter().any(|item| item.checked) {
+                                error = error.or(*required);
+                            }
                         }
                         (Field::Choice { selected, required, .. }, Input::Choice(choice)) => {
                             *selected = choice.active_text().unwrap_or_default().to_string();

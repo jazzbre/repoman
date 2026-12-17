@@ -110,6 +110,8 @@ impl Pane {
             "Stashes" => Target::Stash(None),
             "Submodules" => Target::Submodule(None),
             "Worktrees" => Target::NewWorktree,
+            "Branches" if self.repository.kind == ProviderKind::Git => Target::BranchGroup,
+            "Tags" if self.repository.kind == ProviderKind::Git => Target::TagGroup,
             _ => return,
         };
         let heading = gtk::Box::new(Horizontal, 0);

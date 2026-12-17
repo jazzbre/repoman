@@ -24,6 +24,7 @@ pub enum ContextCommand {
     IgnoreExtension, IgnoreFolder, StopTracking, PastePatch, CompareLocal, CompareCurrent, Blame, BlameCommit,
     WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune, BisectGood, BisectBad, LfsLock, LfsUnlock,
     DeleteFromDisk, UndoCommit,
+    RestoreFileVersion, RestoreFileParent, SetUpstream, CleanUpBranches, PushBranches, PushTags,
 }
 
 impl ContextCommand {
@@ -31,10 +32,10 @@ impl ContextCommand {
         use ContextCommand::*;
         match self {
             Open | Reveal | Switch | Track | OpenSubmodule | WorktreeOpen | CheckoutRevision | StashApply | StashPop | TagCheckout => 0,
-            History | Pull | Push | FastForward | UpdateSubmodule | SyncSubmodule | TagPush | RemoteFetch | RemotePrune | CompareLocal | CompareCurrent | Blame | BlameCommit => 1,
-            Prepare | Unstage | Restore | Create | Merge | PrimaryLines | AddSubmodule | BranchFromRevision | StashChanges | StashFiles | BranchHere | TagHere | RemoteAdd | WorktreeAdd | DeleteFromDisk => 2,
+            History | Pull | Push | PushBranches | PushTags | SetUpstream | FastForward | UpdateSubmodule | SyncSubmodule | TagPush | RemoteFetch | RemotePrune | CompareLocal | CompareCurrent | Blame | BlameCommit => 1,
+            Prepare | Unstage | Restore | Create | Merge | PrimaryLines | AddSubmodule | BranchFromRevision | StashChanges | StashFiles | BranchHere | TagHere | RemoteAdd | WorktreeAdd | DeleteFromDisk | RestoreFileVersion | RestoreFileParent => 2,
             CherryPick | RevertRevision => 10,
-            Ignore | IgnoreExtension | IgnoreFolder | StopTracking | Rename | Delete | DiscardLines | ResetToHere | StashRename | StashDrop | TagDelete | RemoteEditUrl | RemoteRename | RemoteRemove | WorktreeRemove | WorktreePrune | UndoCommit => 3,
+            Ignore | IgnoreExtension | IgnoreFolder | StopTracking | Rename | Delete | DiscardLines | ResetToHere | StashRename | StashDrop | TagDelete | RemoteEditUrl | RemoteRename | RemoteRemove | WorktreeRemove | WorktreePrune | UndoCommit | CleanUpBranches => 3,
             CopyPath | CopyFullPath | CopyBranch | CopyRevision | CopySubmodulePath | CopyInfo => 4,
             CopyLines | CopyLinesAsDiff | SelectAllLines => 5,
             UseMine | UseTheirs | MergeTool => 6,
@@ -59,7 +60,8 @@ impl ContextCommand {
             BranchHere, CopyInfo, TagHere, TagCheckout, TagPush, TagDelete,
             RemoteAdd, RemoteFetch, RemotePrune, RemoteEditUrl, RemoteRename, RemoteRemove,
             IgnoreExtension, IgnoreFolder, StopTracking, PastePatch, CompareLocal, CompareCurrent, Blame, BlameCommit,
-            WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune, BisectGood, BisectBad, LfsLock, LfsUnlock, DeleteFromDisk, UndoCommit]
+            WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune, BisectGood, BisectBad, LfsLock, LfsUnlock, DeleteFromDisk, UndoCommit,
+            RestoreFileVersion, RestoreFileParent, SetUpstream, CleanUpBranches, PushBranches, PushTags]
             .into_iter().find(|command| *command as i32 == id)
     }
 }
@@ -130,6 +132,13 @@ pub enum Field {
     Choice { label: &'static str, options: Vec<String>, selected: String, filtered_by: Option<usize>, required: Option<&'static str> },
     Value { label: &'static str, value: String },
     Note(String),
+    Checklist { label: &'static str, items: Vec<ChecklistItem>, required: Option<&'static str> },
+}
+
+pub struct ChecklistItem {
+    pub value: String,
+    pub label: String,
+    pub checked: bool,
 }
 
 impl Form {
@@ -137,7 +146,14 @@ impl Form {
         match &self.fields[index] {
             Field::Text { value, .. } | Field::Value { value, .. } | Field::Note(value) => value,
             Field::Choice { selected, .. } => selected,
-            Field::Check { .. } => "",
+            Field::Check { .. } | Field::Checklist { .. } => "",
+        }
+    }
+
+    pub fn checked_values(&self, index: usize) -> Vec<String> {
+        match &self.fields[index] {
+            Field::Checklist { items, .. } => items.iter().filter(|item| item.checked).map(|item| item.value.clone()).collect(),
+            _ => Vec::new(),
         }
     }
 

@@ -1,14 +1,14 @@
 use super::browser::{Browser, Comparison, Inspector};
-use super::controls::{FormButton, ContextCommand, Field, Form, Prompt};
+use super::controls::{ChecklistItem, FormButton, ContextCommand, Field, Form, Prompt};
 use super::{platform, working_files::WorkingFiles};
 use crate::vcs::{Action, Area, Outcome, ProviderKind, Repository};
 use crate::vcs::history::{HistoryScope, RevisionFile};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use crate::vcs::branches::{self, BranchAction, BranchOptions, MergeKind, MERGE_KINDS};
+use crate::vcs::branches::{self, BranchAction, BranchBatch, BranchOptions, MergeKind, MERGE_KINDS};
 use crate::vcs::history::{History, Reference};
-use crate::vcs::revisions::{self, Replay, ResetMode, RevisionAction, RevisionRequest, MAINLINE_PARENTS, RESET_MODES};
+use crate::vcs::revisions::{self, FileVersion, Replay, ResetMode, RevisionAction, RevisionRequest, MAINLINE_PARENTS, RESET_MODES};
 use crate::vcs::stashes::{self, StashAction, StashRequest};
 use crate::vcs::tags::{self, TagAction, TagRequest};
 use crate::vcs::remotes::{self, Remote, RemoteAction, RemoteRequest};
@@ -42,6 +42,11 @@ const REMOTE_PUSH_FIELD: usize = 3;
 const REMOTE_EDITED_FIELD: usize = 1;
 const STASH_UNTRACKED_FIELD: usize = 1;
 const STASH_KEEP_STAGED_FIELD: usize = 2;
+const BRANCH_CHECKLIST_FIELD: usize = 0;
+const DELETE_ON_REMOTE_FIELD: usize = 1;
+const PUSH_TAGS_REMOTE_FIELD: usize = 0;
+const PUSH_TAGS_CHECKLIST_FIELD: usize = 1;
+const NO_UPSTREAM: &str = "(None)";
 
 #[derive(Clone)]
 pub(super) struct HeadCommit {
@@ -72,7 +77,9 @@ pub(super) enum Target {
     Tag(Reference),
     NewRemote { push_branch: Option<String>, push_after: bool },
     Remote(Remote),
-    RevisionFile(BlameRequest),
+    RevisionFile(BlameRequest, [Option<FileVersion>; 2]),
+    BranchGroup,
+    TagGroup,
     NewWorktree,
     Worktree(Reference),
     FileList,
@@ -96,6 +103,7 @@ pub(super) struct ContextRequest {
     tag: Option<TagRequest>,
     remote: Option<RemoteRequest>,
     worktree: Option<WorktreeRequest>,
+    branch_batch: Option<BranchBatch>,
     submodule_discard: SubmoduleDiscard,
 }
 
@@ -117,6 +125,7 @@ impl ContextCommand {
             Self::Rename => BranchAction::Rename,
             Self::Delete => BranchAction::Delete,
             Self::FastForward => BranchAction::FastForward,
+            Self::SetUpstream => BranchAction::SetUpstream,
             _ => return None,
         })
     }
@@ -173,6 +182,10 @@ impl ContextSelection {
             BisectBad => return Some(Action::Bisect(BisectMark::Bad)),
             LfsLock => return Some(Action::Lfs(LfsAction::Lock)),
             LfsUnlock => return Some(Action::Lfs(LfsAction::Unlock)),
+            RestoreFileVersion | RestoreFileParent => return Some(Action::Revision(RevisionAction::RestoreFile)),
+            CleanUpBranches => return Some(Action::Branch(BranchAction::DeleteSeveral)),
+            PushBranches => return Some(Action::Branch(BranchAction::PushSeveral)),
+            PushTags => return Some(Action::Tag(TagAction::PushSeveral)),
             _ => {}
         }
         let Target::Files { areas, .. } = &self.target else {
@@ -269,6 +282,9 @@ impl ContextSelection {
                     {
                         add(command, label);
                     }
+                }
+                if branch.group == "Branches" && !branch.symbolic {
+                    add(SetUpstream, format!("Set Upstream of {name}…"));
                 }
                 if let Some(current_name) = destination.filter(|_| !checked_out && self.repository.kind == ProviderKind::Git) {
                     add(CompareCurrent, format!("Compare with {current_name}"));
@@ -370,7 +386,20 @@ impl ContextSelection {
                 add(WorktreePrune, "Prune Worktrees".into());
                 add(CopyBranch, "Copy Path\tCtrl+C".into());
             }
-            Target::RevisionFile(request) => add(Blame, format!("Blame {}", crate::ui::working_files::filename(&request.path))),
+            Target::RevisionFile(request, [this_version, parent_version]) => {
+                add(Blame, format!("Blame {}", crate::ui::working_files::filename(&request.path)));
+                if this_version.is_some() {
+                    add(RestoreFileVersion, "Restore This Version…".into());
+                }
+                if let Some(version) = parent_version {
+                    add(RestoreFileParent, format!("Restore Version from {}…", version.label));
+                }
+            }
+            Target::BranchGroup => {
+                add(PushBranches, "Push Branches…".into());
+                add(CleanUpBranches, "Clean Up Branches…".into());
+            }
+            Target::TagGroup => add(PushTags, "Push Tags…".into()),
             Target::Remote(remote) => {
                 let name = &remote.name;
                 add(RemoteFetch, format!("Fetch {name}"));
@@ -507,6 +536,121 @@ impl ContextSelection {
     }
 }
 
+fn file_versions(log: &History, revision: &str, file: &RevisionFile) -> [Option<FileVersion>; 2] {
+    let added = file.status == "A";
+    let deleted = file.status == "D";
+    if log.root_url.is_empty() {
+        let short = revisions::short(revision);
+        return [
+            (!deleted).then(|| FileVersion { working_path: file.path.clone(), source: revision.to_owned(), label: short.to_owned() }),
+            (!added).then(|| FileVersion {
+                working_path: file.previous.clone().unwrap_or_else(|| file.path.clone()),
+                source: format!("{revision}^"),
+                label: format!("{short}^"),
+            }),
+        ];
+    }
+    let project = crate::vcs::history::percent_decoded(log.project_url.strip_prefix(log.root_url.as_str()).unwrap_or_default());
+    let project = project.trim_matches('/');
+    let working_path = if project.is_empty() { Some(file.path.as_str()) } else { file.path.strip_prefix(project).and_then(|rest| rest.strip_prefix('/')) };
+    let Some(working_path) = working_path.filter(|rest| !rest.is_empty()) else {
+        return [None, None];
+    };
+    let Ok(number) = revision.parse::<u64>() else {
+        return [None, None];
+    };
+    let version = |number: u64| FileVersion {
+        working_path: working_path.to_owned(),
+        source: format!("{}@{number}", crate::vcs::history::escaped_url(&log.root_url, &file.path)),
+        label: format!("r{number}"),
+    };
+    [(!deleted).then(|| version(number)), (!added && number > 1).then(|| version(number - 1))]
+}
+
+fn checklist_form(title: &str, intro: String, confirm: FormButton, label: &'static str, items: Vec<ChecklistItem>, required: &'static str) -> Form {
+    Form { title: title.into(), intro, confirm, fields: vec![Field::Checklist { label, items, required: Some(required) }] }
+}
+
+fn push_branches_form(log: &History, repository: &str) -> Form {
+    let items = log.references.iter()
+        .filter(|branch| branch.group == "Branches" && !branch.symbolic)
+        .filter_map(|branch| {
+            let upstream = branch.upstream.as_ref().filter(|upstream| upstream.ahead > 0)?;
+            let behind = if upstream.behind > 0 { format!(", {} behind", upstream.behind) } else { String::new() };
+            Some(ChecklistItem {
+                value: branch.name.clone(),
+                label: format!("{}  →  {}  ({} ahead{behind})", branch.name, upstream.name, upstream.ahead),
+                checked: upstream.behind == 0,
+            })
+        })
+        .collect::<Vec<_>>();
+    let intro = if items.is_empty() {
+        format!("Every branch in {repository} with an upstream is already pushed.")
+    }
+    else {
+        format!("Push the selected branches of {repository} to their upstreams")
+    };
+    checklist_form("Push branches", intro, FormButton::Accept("Push"), "&Branches:", items, "Select at least one branch.")
+}
+
+fn clean_up_branches_form(repository: &Repository, keys: &[PathBuf]) -> Form {
+    let name = repository.name();
+    let mut form = checklist_form(
+        "Clean up branches",
+        format!("Delete local branches in {name}"),
+        FormButton::Destructive("Delete"),
+        "&Branches:",
+        Vec::new(),
+        "Select at least one branch.",
+    );
+    match branches::cleanup_candidates(repository, keys) {
+        Ok(candidates) => {
+            if let Field::Checklist { items, .. } = &mut form.fields[BRANCH_CHECKLIST_FIELD] {
+                *items = candidates.into_iter().map(|candidate| {
+                    let reason = match (candidate.merged, candidate.upstream_gone) {
+                        (true, true) => "  (merged, upstream gone)",
+                        (true, false) => "  (merged)",
+                        (false, true) => "  (upstream gone, not merged)",
+                        (false, false) => "",
+                    };
+                    ChecklistItem { label: format!("{}{reason}", candidate.name), checked: candidate.merged || candidate.upstream_gone, value: candidate.name }
+                }).collect();
+            }
+            form.fields.push(Field::Check { label: "Also delete them on the &remote", checked: false, enabled_by: None });
+            form.fields.push(Field::Note("Merged branches and branches whose upstream is gone are ticked. Commits that are only on an unmerged branch are lost with it.".into()));
+        }
+        Err(error) => form.fields.push(Field::Note(error)),
+    }
+    form
+}
+
+fn push_tags_form(repository: &Repository, keys: &[PathBuf], remotes: Vec<String>) -> Form {
+    let name = repository.name();
+    let Some(remote) = remotes.iter().find(|remote| *remote == "origin").or(remotes.first()).cloned() else {
+        return Form { title: "Push tags".into(), intro: format!("{name} has no remote. Add one first."), confirm: FormButton::Accept("Push"), fields: Vec::new() };
+    };
+    let (items, note) = match tags::missing_on_remote(repository, keys, &remote) {
+        Ok((local, missing)) => (
+            local.into_iter().map(|tag| {
+                let absent = missing.contains(&tag);
+                ChecklistItem { label: if absent { format!("{tag}  (not on {remote})") } else { tag.clone() }, checked: absent, value: tag }
+            }).collect(),
+            format!("Tags missing on {remote} are selected."),
+        ),
+        Err(error) => (Vec::new(), error),
+    };
+    Form {
+        title: "Push tags".into(),
+        intro: format!("Push tags from {name}"),
+        confirm: FormButton::Accept("Push"),
+        fields: vec![
+            remote_choice(&remotes),
+            Field::Checklist { label: "&Tags:", items, required: Some("Select at least one tag.") },
+            Field::Note(note),
+        ],
+    }
+}
+
 fn working_path(repository: &Repository, path: &str) -> PathBuf {
     let mut full = repository.root.clone();
     full.extend(Path::new(path).components());
@@ -590,8 +734,9 @@ fn tag_prompt(selection: &ContextSelection, command: ContextCommand, remotes: &[
     }
 }
 
-fn default_revision_request(action: RevisionAction, autostash: bool) -> RevisionRequest {
-    match action {
+fn default_revision_request(action: RevisionAction, autostash: bool) -> Option<RevisionRequest> {
+    Some(match action {
+        RevisionAction::RestoreFile => return None,
         RevisionAction::Reset => RevisionRequest::Reset(ResetMode::Mixed),
         RevisionAction::Checkout => RevisionRequest::Checkout { autostash },
         RevisionAction::CherryPick => RevisionRequest::CherryPick(Replay::default()),
@@ -599,7 +744,7 @@ fn default_revision_request(action: RevisionAction, autostash: bool) -> Revision
         RevisionAction::Copy => RevisionRequest::Copy { destination: String::new(), message: String::new() },
         RevisionAction::NewBranch => RevisionRequest::NewBranch { name: String::new(), checkout: true },
         RevisionAction::Undo => RevisionRequest::Undo,
-    }
+    })
 }
 
 fn revision_prompt(selection: &ContextSelection, command: ContextCommand, autostash: bool, checkout: bool) -> Option<Prompt> {
@@ -754,6 +899,26 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
     use ContextCommand::*;
     let prompt = match &selection.target {
         _ if command == SavePatch => Some(Prompt::SavePatch { name: selection.patch_name() }),
+        Target::RevisionFile(_, versions) if matches!(command, RestoreFileVersion | RestoreFileParent) => {
+            let version = versions[(command == RestoreFileParent) as usize].as_ref();
+            version.map(|version| Prompt::Confirm(format!(
+                "Replace {} in {} with its version from {}?\n\nUncommitted changes to the file are lost.",
+                version.working_path,
+                selection.repository.name(),
+                version.label
+            )))
+        }
+        Target::Branch { branch, .. } if command == SetUpstream => {
+            let mut options = vec![NO_UPSTREAM.to_owned()];
+            options.extend(remotes.iter().cloned());
+            let selected = branch.upstream.as_ref().map_or(NO_UPSTREAM.to_owned(), |upstream| upstream.name.clone());
+            Some(Prompt::Form(Form {
+                title: "Set upstream".into(),
+                intro: format!("Choose the remote branch that {} pulls from and pushes to", branch.name),
+                confirm: FormButton::Accept("Save"),
+                fields: vec![Field::Choice { label: "&Upstream:", options, selected, filtered_by: None, required: None }],
+            }))
+        }
         Target::Submodule(None) if command == AddSubmodule => Some(Prompt::Form(Form {
             title: "Add submodule".into(),
             intro: format!("Add a Git repository as a submodule of {}", selection.repository.name()),
@@ -961,7 +1126,11 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
         _ => None,
     };
     let options = BranchOptions { checkout: true, autostash: false, merge: branch_options.merge, push_tags: branch_options.push_tags };
-    let revision = command.revision_action().map(|action| default_revision_request(action, branch_options.autostash));
+    let revision = match (&selection.target, command) {
+        (Target::RevisionFile(_, [this_version, _]), RestoreFileVersion) => this_version.clone().map(RevisionRequest::RestoreFile),
+        (Target::RevisionFile(_, [_, parent_version]), RestoreFileParent) => parent_version.clone().map(RevisionRequest::RestoreFile),
+        _ => command.revision_action().and_then(|action| default_revision_request(action, branch_options.autostash)),
+    };
     let prompt = prompt.or_else(|| revision_prompt(&selection, command, branch_options.autostash, branch_options.checkout));
     let stash = match (&selection.target, command) {
         (Target::Stash(Some(stash)), StashApply) => Some(StashRequest::Apply { hash: stash.target.clone() }),
@@ -980,7 +1149,7 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
         _ => None,
     };
     let worktree = (command == WorktreePrune).then_some(WorktreeRequest::Prune);
-    let request = ContextRequest { selection, command, options, addition: None, revision, stash, tag, remote, worktree, submodule_discard: SubmoduleDiscard::Unchecked };
+    let request = ContextRequest { selection, command, options, addition: None, revision, stash, tag, remote, worktree, branch_batch: None, submodule_discard: SubmoduleDiscard::Unchecked };
     (request, prompt)
 }
 
@@ -1151,6 +1320,28 @@ pub(super) fn apply_answers(request: &mut ContextRequest, form: &Form, options: 
             });
             String::new()
         }
+        ContextCommand::SetUpstream => {
+            let selected = form.text(0);
+            if selected == NO_UPSTREAM { String::new() } else { selected.to_owned() }
+        }
+        ContextCommand::CleanUpBranches => {
+            request.branch_batch = Some(BranchBatch::Delete {
+                names: form.checked_values(BRANCH_CHECKLIST_FIELD),
+                on_remote: form.fields.len() > DELETE_ON_REMOTE_FIELD && form.checked(DELETE_ON_REMOTE_FIELD),
+            });
+            String::new()
+        }
+        ContextCommand::PushBranches => {
+            request.branch_batch = Some(BranchBatch::Push { names: form.checked_values(BRANCH_CHECKLIST_FIELD) });
+            String::new()
+        }
+        ContextCommand::PushTags => {
+            request.tag = Some(TagRequest::PushSeveral {
+                names: form.checked_values(PUSH_TAGS_CHECKLIST_FIELD),
+                remote: form.text(PUSH_TAGS_REMOTE_FIELD).to_owned(),
+            });
+            String::new()
+        }
         ContextCommand::BranchFromRevision => {
             request.revision = Some(RevisionRequest::Copy {
                 destination: form.text(COPY_DESTINATION_FIELD).trim().to_owned(),
@@ -1163,7 +1354,7 @@ pub(super) fn apply_answers(request: &mut ContextRequest, form: &Form, options: 
 }
 
 pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str, temporary_directory: &Path) -> Outcome<String> {
-    let ContextRequest { selection, command, options, addition, revision, stash, tag, remote, worktree, submodule_discard } = request;
+    let ContextRequest { selection, command, options, addition, revision, stash, tag, remote, worktree, branch_batch, submodule_discard } = request;
     let ContextSelection {
         repository,
         keys,
@@ -1174,6 +1365,7 @@ pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str
         _ if tag.is_some() => tags::apply(&repository, &keys, tag.as_ref().unwrap()),
         _ if remote.is_some() => remotes::apply(&repository, &keys, remote.as_ref().unwrap()),
         _ if worktree.is_some() => worktrees::apply(&repository, &keys, worktree.as_ref().unwrap()),
+        _ if branch_batch.is_some() => branches::apply_batch(&repository, &keys, branch_batch.as_ref().unwrap()),
         Target::Branch { branch, current } => branches::apply(
             &repository,
             &keys,
@@ -1196,7 +1388,8 @@ pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str
             (None, _) => Err("Unsupported repository operation.".into()),
         },
         Target::Tag(_) => Err("There is no remote to push the tag to. Add a remote first.".into()),
-        Target::FileList | Target::Stash(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::RevisionFile(_) | Target::NewWorktree | Target::Worktree(_) => Err("Unsupported repository operation.".into()),
+        Target::RevisionFile(..) if revision.is_some() => revisions::apply(&repository, &keys, &[], revision.as_ref().unwrap()),
+        Target::FileList | Target::Stash(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::RevisionFile(..) | Target::NewWorktree | Target::Worktree(_) | Target::BranchGroup | Target::TagGroup => Err("Unsupported repository operation.".into()),
         Target::Files { files, indices, .. } => {
             let (submodule_paths, wipe_inside) = match submodule_discard {
                 SubmoduleDiscard::Reset { paths, wipe_inside } => (paths, wipe_inside),
@@ -1272,9 +1465,9 @@ pub(super) fn file_tool(selection: ContextSelection, command: ContextCommand, pa
         Target::Revisions { ids, .. } => copy(&ids.join("\r\n")),
         Target::Submodule(submodule) => copy(submodule.as_ref().map_or("", |submodule| &submodule.path)),
         Target::Remote(remote) => copy(&remote.url),
-        Target::RevisionFile(request) => copy(&request.path),
+        Target::RevisionFile(request, _) => copy(&request.path),
         Target::Worktree(worktree) => copy(&worktree.target),
-        Target::FileList | Target::NewRemote { .. } | Target::NewWorktree => Ok(()),
+        Target::FileList | Target::NewRemote { .. } | Target::NewWorktree | Target::BranchGroup | Target::TagGroup => Ok(()),
         Target::Files { files, indices, .. } => {
             if command == MergeTool {
                 crate::vcs::open_merge_tool(&repository, &keys, &files.status.changes[indices[0]].path)
@@ -1337,7 +1530,11 @@ impl Target {
         else {
             crate::vcs::history::escaped_url(&log.root_url, &file.path)
         };
-        Some(Self::RevisionFile(BlameRequest { path: file.path.clone(), svn_url, revision }))
+        let versions = match (&revision, browser.comparison(), browser.tab) {
+            (Some(revision), None, Inspector::Changes) => file_versions(log, revision, file),
+            _ => [None, None],
+        };
+        Some(Self::RevisionFile(BlameRequest { path: file.path.clone(), svn_url, revision }, versions))
     }
 }
 
@@ -1368,7 +1565,7 @@ impl ContextSelection {
             (Target::Submodule(Some(module)), OpenSubmodule) => {
                 return Some(ContextStep::Open(submodules::working_directory(&self.repository, &module.path)));
             }
-            (Target::RevisionFile(request), Blame) => return Some(ContextStep::Blame(self.keys, request.clone())),
+            (Target::RevisionFile(request, _), Blame) => return Some(ContextStep::Blame(self.keys, request.clone())),
             (Target::Files { files, indices, .. }, Blame | History) => {
                 let file = &files.status.changes[indices[0]];
                 if command == Blame {
@@ -1393,13 +1590,29 @@ impl ContextSelection {
             }
             _ => {}
         }
-        let remotes = match command {
-            RemoteAdd | TagHere | TagPush | TagDelete => browser.log.iter()
+        let remotes: Vec<String> = match command {
+            RemoteAdd | TagHere | TagPush | TagDelete | PushTags => browser.log.iter()
                 .flat_map(|log| log.remotes.iter().map(|remote| remote.name.clone())).collect(),
+            SetUpstream => browser.log.iter()
+                .flat_map(|log| log.references.iter().filter(|reference| reference.group == "Remotes" && !reference.symbolic).map(|reference| reference.name.clone()))
+                .collect(),
             _ => Vec::new(),
         };
+        let log = browser.log.clone();
         let (request, prompt) = prepare_context(self, command, options, &remotes);
         let step = match (&request.selection.target, command, prompt) {
+            (Target::BranchGroup, PushBranches, _) => {
+                let form = push_branches_form(log.as_deref()?, &request.selection.repository.name());
+                ContextStep::Request(request, Some(Prompt::Form(form)))
+            }
+            (Target::BranchGroup, CleanUpBranches, _) => {
+                let (repository, keys) = (request.selection.repository.clone(), request.selection.keys.clone());
+                ContextStep::Preview(request, "Finding branches to clean up", Box::new(move || clean_up_branches_form(&repository, &keys)))
+            }
+            (Target::TagGroup, PushTags, _) => {
+                let (repository, keys) = (request.selection.repository.clone(), request.selection.keys.clone());
+                ContextStep::Preview(request, "Checking which tags the remote has", Box::new(move || push_tags_form(&repository, &keys, remotes)))
+            }
             (Target::Branch { branch, current }, Merge, _) => {
                 let form = merge_form(branch, current.as_deref(), request.options.merge);
                 let target = branch.target.clone();

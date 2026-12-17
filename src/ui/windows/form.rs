@@ -12,7 +12,10 @@ const NOTE_CHARACTERS_PER_LINE: usize = 64;
 const BUTTON_CLASS: u16 = 0x80;
 const EDIT_CLASS: u16 = 0x81;
 const STATIC_CLASS: u16 = 0x82;
+const LIST_CLASS: u16 = 0x83;
 const COMBO_CLASS: u16 = 0x85;
+const CHECKLIST_VISIBLE_ROWS: usize = 10;
+const CHECKLIST_ROW_HEIGHT: i16 = 12;
 const SS_RIGHT: u32 = 0x2;
 const SS_NOPREFIX: u32 = 0x80;
 const SS_ENDELLIPSIS: u32 = 0x4000;
@@ -101,6 +104,13 @@ fn template(form: &Form) -> Vec<u32> {
                 let bounds = [CONTROL_LEFT + indent, top, CONTROL_WIDTH - indent, 12];
                 push_item(&mut words, BUTTON_CLASS, label, id, BS_AUTOCHECKBOX as u32 | WS_TABSTOP, bounds);
                 top += 15;
+            }
+            Field::Checklist { label, items, .. } => {
+                push_label(&mut words, label, top + 2);
+                let height = CHECKLIST_ROW_HEIGHT * items.len().clamp(3, CHECKLIST_VISIBLE_ROWS) as i16 + 4;
+                let style = (LBS_MULTIPLESEL | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED) as u32 | WS_VSCROLL | WS_BORDER | WS_TABSTOP;
+                push_item(&mut words, LIST_CLASS, "", id, style, [CONTROL_LEFT, top, CONTROL_WIDTH, height]);
+                top += height + 6;
             }
             Field::Note(text) if note_lines(text) > 5 => {
                 let style = (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL | WS_TABSTOP;
@@ -191,6 +201,14 @@ unsafe fn read_fields(window: HWND, form: &mut Form) -> Result<(), (usize, &'sta
                 }
             }
             Field::Check { checked, .. } => *checked = is_checked(window, id),
+            Field::Checklist { items, required, .. } => {
+                for (row, item) in items.iter_mut().enumerate() {
+                    item.checked = SendDlgItemMessageW(window, id, LB_GETSEL, row, 0) > 0;
+                }
+                if let Some(message) = required.filter(|_| !items.iter().any(|item| item.checked)) {
+                    return Err((index, message));
+                }
+            }
             Field::Value { .. } | Field::Note(_) => {}
         }
     }
@@ -208,6 +226,12 @@ unsafe extern "system" fn form_proc(window: HWND, message: u32, parameter: WPARA
                 match field {
                     Field::Check { checked, .. } => set_checked(window, field_id(index), *checked),
                     Field::Choice { .. } => fill_choice(window, &state.form, index),
+                    Field::Checklist { items, .. } => {
+                        for (row, item) in items.iter().enumerate() {
+                            SendDlgItemMessageW(window, field_id(index), LB_ADDSTRING, 0, wide(&item.label).as_ptr() as isize);
+                            SendDlgItemMessageW(window, field_id(index), LB_SETSEL, item.checked as usize, row as isize);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -218,6 +242,12 @@ unsafe extern "system" fn form_proc(window: HWND, message: u32, parameter: WPARA
                 SetFocus(GetDlgItem(window, IDCANCEL));
                 return 0;
             }
+            1
+        }
+        WM_MEASUREITEM if data != 0 && (*(data as *const MEASUREITEMSTRUCT)).CtlType == ODT_LISTBOX => {
+            let mut row = RECT { left: 0, top: 0, right: 0, bottom: CHECKLIST_ROW_HEIGHT as i32 };
+            MapDialogRect(window, &mut row);
+            (*(data as *mut MEASUREITEMSTRUCT)).itemHeight = row.bottom as u32;
             1
         }
         WM_CLOSE => {

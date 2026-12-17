@@ -17,7 +17,9 @@ impl ContextSelection {
             | Target::Tag(_)
             | Target::NewRemote { .. }
             | Target::Remote(_)
-            | Target::RevisionFile(_)
+            | Target::RevisionFile(..)
+            | Target::BranchGroup
+            | Target::TagGroup
             | Target::NewWorktree
             | Target::Worktree(_)
             | Target::FileList => true,
@@ -91,8 +93,14 @@ impl Desktop {
             else if let Some((submodule, point)) = self.window.context_submodule(point) {
                 (Target::Submodule(submodule), point)
             }
-            else if let Some(("Worktrees", point)) = self.window.context_group(point) {
-                (Target::NewWorktree, point)
+            else if let Some((group @ ("Worktrees" | "Branches" | "Tags"), point)) = self.window.context_group(point) {
+                let target = match group {
+                    "Branches" if repository.kind == ProviderKind::Git => Target::BranchGroup,
+                    "Tags" if repository.kind == ProviderKind::Git => Target::TagGroup,
+                    "Worktrees" => Target::NewWorktree,
+                    _ => return,
+                };
+                (target, point)
             }
             else if let Some((name, point)) = self.window.context_remote(point) {
                 match name {
