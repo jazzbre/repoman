@@ -237,7 +237,7 @@ pub(super) fn revision_row(log: Arc<History>, index: usize) -> gtk::Box {
 }
 
 pub struct FormattedDiff {
-    pub(crate) lfs: Option<Arc<crate::vcs::lfs::Preview>>,
+    pub(crate) media: Option<Arc<crate::vcs::media::Preview>>,
     text: String,
     hunks: Option<diff::Hunks>,
     conflicts: Vec<conflicts::ConflictBlock>,
@@ -271,7 +271,7 @@ impl FormattedDiff {
             })
             .collect();
         Self {
-            lfs: None,
+            media: None,
             hunks: None,
             conflicts: Vec::new(),
             unified,
@@ -282,7 +282,7 @@ impl FormattedDiff {
     }
 }
 
-struct ImageBytes(Arc<lfs::Preview>, usize);
+struct ImageBytes(Arc<crate::vcs::media::Preview>, usize);
 
 impl AsRef<[u8]> for ImageBytes {
     fn as_ref(&self) -> &[u8] {
@@ -347,7 +347,7 @@ impl Preview {
         sides.set_start_child(Some(&left));
         sides.set_end_child(Some(&right));
         stack.add_named(&sides, Some("split"));
-        let images = gtk::DrawingArea::builder().hexpand(true).vexpand(true).build();
+        let images = gtk::DrawingArea::builder().accessible_role(gtk::AccessibleRole::Img).hexpand(true).vexpand(true).build();
         stack.add_named(&images, Some("images"));
         root.append(&stack);
         let preview = Rc::new(Self {
@@ -372,10 +372,10 @@ impl Preview {
                 return;
             };
             let data = preview.data.borrow();
-            let Some(lfs) = data.as_ref().and_then(|document| document.lfs.as_ref()) else {
+            let Some(media) = data.as_ref().and_then(|document| document.media.as_ref()) else {
                 return;
             };
-            let Some(pictures) = &lfs.pictures else {
+            let Some(pictures) = &media.pictures else {
                 return;
             };
             let split = preview.side_by_side.get();
@@ -391,7 +391,7 @@ impl Preview {
                 if w <= 0 || h <= 0 {
                     continue;
                 }
-                let bytes = glib::Bytes::from_owned(ImageBytes(lfs.clone(), index));
+                let bytes = glib::Bytes::from_owned(ImageBytes(media.clone(), index));
                 let bitmap = gtk::gdk_pixbuf::Pixbuf::from_bytes(&bytes, gtk::gdk_pixbuf::Colorspace::Rgb, true, 8,
                     picture.width, picture.height, picture.width * 4);
                 let _ = context.save();
@@ -406,6 +406,24 @@ impl Preview {
             context.set_source_rgb(0.6, 0.6, 0.6);
             context.rectangle(divider as f64 - 1.0, 0.0, 2.0, height as f64);
             let _ = context.fill();
+            context.set_font_size(12.0);
+            for (index, caption) in media.captions.iter().enumerate().filter(|(_, caption)| !caption.is_empty()) {
+                let Ok(extents) = context.text_extents(caption) else {
+                    continue;
+                };
+                let box_width = extents.x_advance() + 16.0;
+                let left = match (index, split) {
+                    (0, _) => 0.0,
+                    (_, true) => divider as f64 + 1.0,
+                    (_, false) => width as f64 - box_width,
+                };
+                context.set_source_rgba(0.1, 0.1, 0.1, 0.8);
+                context.rectangle(left, 0.0, box_width, 22.0);
+                let _ = context.fill();
+                context.set_source_rgb(0.95, 0.95, 0.95);
+                context.move_to(left + 8.0, 15.0);
+                let _ = context.show_text(caption);
+            }
         });
         let drag = gtk::GestureDrag::new();
         let weak = Rc::downgrade(&preview);
@@ -441,14 +459,15 @@ impl Preview {
         }
         let tree = self.data.borrow().as_ref().is_some_and(|data| data.tree);
         let split = self.side_by_side.get() && !tree;
-        let preview = self.data.borrow().as_ref().and_then(|document| document.lfs.clone());
+        let preview = self.data.borrow().as_ref().and_then(|document| document.media.clone());
         let action = preview.as_ref().and_then(|item| item.button());
         self.content.set_visible(action.is_some());
         if let Some(label) = action {
             self.content.set_label(label);
         }
         self.toggle.set_visible(!tree);
-        if preview.is_some_and(|item| item.pictures.is_some()) {
+        if let Some(media) = preview.filter(|item| item.pictures.is_some()) {
+            self.images.update_property(&[gtk::accessible::Property::Label(&media.captions.join("\n"))]);
             self.toggle.set_label(if split { "Wipe" } else { "Side by side" });
             self.stack.set_visible_child_name("images");
             self.images.queue_draw();
@@ -680,7 +699,7 @@ impl Preview {
     pub(super) fn bind_context(self: &Rc<Self>, pane: &Rc<Pane>, blame: Option<&gtk::Dialog>) {
         let owner = Rc::downgrade(self);
         pane.bind(&self.content, move |pane| {
-            let Some(preview) = owner.upgrade().and_then(|view| view.data.borrow().as_ref()?.lfs.clone()) else {
+            let Some(preview) = owner.upgrade().and_then(|view| view.data.borrow().as_ref()?.media.clone()) else {
                 return;
             };
             pane.job(preview.action(), move |repository, keys, _| preview.run(repository, keys));

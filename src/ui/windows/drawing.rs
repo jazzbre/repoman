@@ -108,7 +108,7 @@ impl Surface {
         if !self.split() {
             "Split"
         }
-        else if self.diff.as_ref().and_then(|document| document.lfs.as_ref()).is_some_and(|preview| preview.pictures.is_some()) {
+        else if self.diff.as_ref().and_then(|document| document.media.as_ref()).is_some_and(|preview| preview.pictures.is_some()) {
             "Wipe"
         }
         else {
@@ -712,7 +712,8 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
     let id = item.CtlID as i32;
     if id == LFS_IMAGES {
         fill(dc, r, colors.canvas);
-        if let Some(images) = data.diff.as_ref().and_then(|document| document.lfs.as_ref()).and_then(|preview| preview.pictures.as_ref()) {
+        let media = data.diff.as_ref().and_then(|document| document.media.as_ref());
+        if let Some((images, captions)) = media.and_then(|preview| Some((preview.pictures.as_ref()?, &preview.captions))) {
             let split = data.split();
             let fraction = GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) as i32;
             let divider = if split || fraction == 0 { r.right / 2 } else { r.right * fraction / 10000 };
@@ -725,6 +726,10 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
                 else {
                     picture.fit(0, r.right, r.bottom)
                 };
+                if width <= 0 || height <= 0 {
+                    RestoreDC(dc, saved_clip);
+                    continue;
+                }
                 let mut info: BITMAPINFO = zeroed();
                 info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
                 info.bmiHeader.biWidth = picture.width;
@@ -736,6 +741,18 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
                 RestoreDC(dc, saved_clip);
             }
             fill(dc, rect(divider - 1, 0, divider + 1, r.bottom), colors.accent);
+            let caption_height = data.fonts.code_character_width * 3;
+            for (index, caption) in captions.iter().enumerate().filter(|(_, caption)| !caption.is_empty()) {
+                let width = measure(dc, data.fonts.small, caption) + caption_height;
+                let left = match (index, split) {
+                    (0, _) => 0,
+                    (_, true) => divider + 1,
+                    (_, false) => r.right - width,
+                };
+                let area = rect(left, 0, left + width, caption_height);
+                fill(dc, area, colors.canvas);
+                label(dc, data.fonts.small, colors.ink, caption, area, DT_CENTER);
+            }
         }
         RestoreDC(dc, saved);
         return;

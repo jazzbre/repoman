@@ -998,16 +998,17 @@ impl Window {
                 DIFF_MODE,
                 !commit_summary && (local_changes || surface.tab == Inspector::Changes),
             );
-            let lfs = surface.diff.as_ref().and_then(|document| document.lfs.as_ref()).filter(|_| !commit_summary);
-            let images = lfs.is_some_and(|preview| preview.pictures.is_some());
-            let button = lfs.and_then(|preview| preview.button());
+            let media = surface.diff.as_ref().and_then(|document| document.media.as_ref()).filter(|_| !commit_summary);
+            let images = media.is_some_and(|preview| preview.pictures.is_some());
+            let button = media.and_then(|preview| preview.button());
             let button_width = if button.is_some() { 104 } else { 0 };
             self.visible(LFS_CONTENT, button.is_some());
             if let Some(label) = button {
                 self.set_text(LFS_CONTENT, label);
             }
             self.visible(LFS_IMAGES, images);
-            if images {
+            if let Some(preview) = media.filter(|_| images) {
+                self.set_text(LFS_IMAGES, &preview.captions.join("\n"));
                 InvalidateRect(self.control(LFS_IMAGES), null(), 0);
             }
             self.visible(DIFF, !commit_summary && !split && !images);

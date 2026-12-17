@@ -448,17 +448,25 @@ impl Browser {
                     let log = log.ok_or("History is unavailable.")?;
                     let files = files.ok_or("File listing is unavailable.")?;
                     let file = &files.nodes[file].file;
-                    let (text, tree) = match source {
-                        FileSource::Revision { row, tree } => (provider.revision_preview(&repository, &keys, &log, &log.revisions[row], file, tree)?, tree),
+                    let (text, tree, origin) = match source {
+                        FileSource::Revision { row, tree } => {
+                            let revision = &log.revisions[row];
+                            let text = provider.revision_preview(&repository, &keys, &log, revision, file, tree)?;
+                            let before = revision.id.parse::<u64>().map_or(String::new(), |number| number.saturating_sub(1).to_string());
+                            (text, tree, media_origin(&log.root_url, &file.path, [&before, &revision.id]))
+                        }
                         FileSource::Comparison(comparison) => {
-                            (provider.comparison_preview(&repository, &keys, &log, &comparison.base, comparison.target.as_deref(), file)?, false)
+                            let target = comparison.target.as_deref();
+                            let text = provider.comparison_preview(&repository, &keys, &log, &comparison.base, target, file)?;
+                            let url = if log.root_url.is_empty() { "" } else { log.project_url.as_str() };
+                            (text, false, media_origin(url, &file.path, [&comparison.base, target.unwrap_or_default()]))
                         }
                     };
                     let document = if tree {
                         FormattedDiff::historical(&text, true)
                     }
                     else {
-                        super::diff::format_patch(&repository, &file.path, &text, false)
+                        super::diff::format_patch(&repository, &file.path, &text, &origin)
                     };
                     Ok(ReadResult::Preview(Arc::new(document)))
                 }
@@ -505,4 +513,12 @@ mod tests {
         browser.after_action(Action::Branch(BranchAction::Switch));
         assert!(browser.scope == HistoryScope::File("example.txt".into()));
     }
+}
+
+fn media_origin(svn_url: &str, path: &str, revisions: [&str; 2]) -> crate::vcs::media::Origin {
+    if svn_url.is_empty() {
+        return crate::vcs::media::Origin::Committed;
+    }
+    let url = crate::vcs::history::escaped_url(svn_url, path);
+    crate::vcs::media::Origin::Svn(revisions.map(|revision| format!("{url}@{revision}")))
 }

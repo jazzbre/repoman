@@ -135,7 +135,7 @@ pub(super) fn working_diff(repository: &Repository, keys: &[PathBuf], change: &C
         }
     }
     let text = repository.kind.provider().diff(repository, keys, change)?;
-    Ok(super::diff::format_patch(repository, &change.path, &text, true))
+    Ok(super::diff::format_patch(repository, &change.path, &text, &crate::vcs::media::Origin::Working))
 }
 
 pub(super) fn resolve_file(

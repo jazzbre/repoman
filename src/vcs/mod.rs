@@ -10,6 +10,7 @@ pub mod blame;
 pub mod worktrees;
 pub mod bisect;
 pub mod lfs;
+pub mod media;
 pub mod submodules;
 mod process;
 pub use process::activity_report;
@@ -380,7 +381,7 @@ impl Action {
             Self::Bisect(mark) => mark.progress(),
             Self::Lfs(action) => action.progress(),
             Self::DownloadLfs => "Downloading LFS content",
-            Self::ExternalDiff => "Comparing LFS content",
+            Self::ExternalDiff => "Opening the external diff",
             Self::CleanUp => "Cleaning up",
             Self::ApplyPatch => "Applying patch",
             Self::DeleteFromDisk => "Moving files to the Recycle Bin",

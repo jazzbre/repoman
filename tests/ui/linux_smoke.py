@@ -169,6 +169,21 @@ def check_file_restore():
         find("Ready  ·  git-demo")
 
 
+def check_image_diff():
+    def bitmap(color):
+        return struct.pack("<2sIHHIIIIHHIIIIII", b"BM", 58, 0, 0, 54, 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0) + bytes(color)
+    (svn / "picture.bmp").write_bytes(bitmap([0, 0, 255, 0]))
+    command("svn", "add", "-q", "picture.bmp", cwd=svn)
+    command("svn", "commit", "-q", "-m", "Picture", cwd=svn)
+    (svn / "picture.bmp").write_bytes(bitmap([255, 0, 0, 0]))
+    click(find("Refresh"))
+    click(showing(lambda name: name.endswith("picture.bmp")))
+    showing(lambda name: name == "BMP image 1 × 1  (58 bytes)\nBMP image 1 × 1  (58 bytes)")
+    command("svn", "revert", "-q", "picture.bmp", cwd=svn)
+    click(find("Refresh"))
+    find("Ready  ·  svn-demo")
+
+
 def editors(widget):
     return [node for node in descendants(widget) if node.getState().contains(pyatspi.STATE_EDITABLE)]
 
@@ -615,6 +630,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         commit("Commit selected", "Added sample")
         wait_for(lambda: command("svn", "status", cwd=svn) == "")
         find("Ready  ·  svn-demo")
+        check_image_diff()
         shortcut("ctrl+Tab")
         find("Ready  ·  git-demo")
         click(find("Second checkpoint"))
@@ -784,7 +800,7 @@ esac
         find("Ready  ·  common")
         wait_for(lambda: any(node.name.endswith("linked  topic") for node in descendants(app)))
         assert not any(node.name.endswith(f"common  {branch}") for node in descendants(app))
-        print("Menus, context actions, branch cleanup, file restore, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, history, checkout, shortcuts, hidden SSH keys, settings, session restoration and tool detection passed")
+        print("Menus, context actions, branch cleanup, file restore, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, history, checkout, shortcuts, hidden SSH keys, settings, session restoration and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():

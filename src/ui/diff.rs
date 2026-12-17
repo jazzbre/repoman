@@ -1,14 +1,15 @@
 use std::fmt::Write;
 use super::platform::FormattedDiff;
+use crate::vcs::media::Origin;
 
-pub fn format_patch(repository: &crate::vcs::Repository, path: &str, patch: &str, working: bool) -> FormattedDiff {
-    if let Some((preview, text)) = crate::vcs::lfs::preview(repository, path, patch) {
+pub fn format_patch(repository: &crate::vcs::Repository, path: &str, patch: &str, origin: &Origin) -> FormattedDiff {
+    if let Some((preview, text)) = crate::vcs::media::preview(repository, path, patch, origin) {
         // Content hunks cannot be applied to the pointer in Git's index.
         let mut document = FormattedDiff::historical(&text, false);
-        document.lfs = Some(std::sync::Arc::new(preview));
+        document.media = Some(std::sync::Arc::new(preview));
         return document;
     }
-    if working {
+    if matches!(origin, Origin::Working) {
         FormattedDiff::new(patch)
     }
     else {

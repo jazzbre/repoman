@@ -1762,7 +1762,7 @@ impl Desktop {
             LOCAL_PAGE | HISTORY_PAGE_BUTTON | REFLOG_PAGE | REFS | REF_FILTER | TAB_COMMIT | TAB_CHANGES
             | TAB_TREE | FILE_OPEN | LOAD_MORE | DIFF_MODE => self.navigate_browser(id),
             LFS_CONTENT => {
-                let (Some(repository), Some(preview)) = (self.active(), self.window.lfs_preview()) else {
+                let (Some(repository), Some(preview)) = (self.active(), self.window.media_preview()) else {
                     return;
                 };
                 let action = preview.action();
