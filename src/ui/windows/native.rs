@@ -914,7 +914,7 @@ impl Window {
             if (VIEW_LIST..=SORT_DESCENDING).contains(&id) {
                 return self.command_enabled(FILE_LIST_MENU);
             }
-            if (SHOW_STASHES..=FIRST_PARENT).contains(&id) || (SEARCH_RANGE_FIRST..SEARCH_RANGE_FIRST + SEARCH_RANGES.len() as i32).contains(&id) {
+            if (SHOW_STASHES..=FIRST_PARENT).contains(&id) || (SEARCH_RANGE_FIRST..SEARCH_RANGE_FIRST + SEARCH_RANGES.len() as i32).contains(&id) || id == SEARCH_CONTENTS {
                 return self.command_enabled(HISTORY_MENU);
             }
             if id == COMMIT_AND_PUSH {

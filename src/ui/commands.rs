@@ -21,12 +21,13 @@ pub(super) enum ViewOption {
     OtherRefs,
     FirstParent,
     Range(SearchRange),
+    SearchContents,
 }
 
 impl ViewOption {
     pub fn available(self, kind: ProviderKind) -> bool {
         use ViewOption::*;
-        kind == ProviderKind::Git || !matches!(self, Remotes | Tags | Stashes | OtherRefs | FirstParent)
+        kind == ProviderKind::Git || !matches!(self, Remotes | Tags | Stashes | OtherRefs | FirstParent | SearchContents)
     }
 
     pub fn checked(self, settings: &Settings) -> bool {
@@ -45,6 +46,7 @@ impl ViewOption {
             OtherRefs => history.show_other_refs,
             FirstParent => history.first_parent,
             Range(value) => history.search_range == value,
+            SearchContents => history.search_contents,
         }
     }
 
@@ -63,6 +65,7 @@ impl ViewOption {
             OtherRefs => settings.history.show_other_refs ^= true,
             FirstParent => settings.history.first_parent ^= true,
             Range(range) => settings.history.search_range = range,
+            SearchContents => settings.history.search_contents ^= true,
         }
     }
 }

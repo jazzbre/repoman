@@ -100,6 +100,7 @@ pub struct HistoryOptions {
     pub first_parent: bool,
     pub regex_search: bool,
     pub search_range: SearchRange,
+    pub search_contents: bool,
 }
 
 impl Default for HistoryOptions {
@@ -112,6 +113,7 @@ impl Default for HistoryOptions {
             first_parent: false,
             regex_search: false,
             search_range: SearchRange::All,
+            search_contents: false,
         }
     }
 }
@@ -452,7 +454,10 @@ impl RevisionReader for super::git::Git {
                 .chain(range.since_date().map(|date| format!("--since={date}")))
                 .collect();
             let range_arguments: Vec<&str> = range_arguments.iter().map(String::as_str).collect();
-            log.args(&["--name-only", "--format=%x1e%H%x00%P%x00%an%x00%ae%x00%ai%x00%D%x00%B%x00"])
+            let contents = filter.options.search_contents;
+            let content_pattern = if filter.options.regex_search { filter.search.to_string() } else { regex::escape(&filter.search) };
+            let content_arguments: &[&str] = if contents { &["--perl-regexp", "--regexp-ignore-case", "-G", &content_pattern] } else { &[] };
+            log.args(content_arguments).args(&["--name-only", "--format=%x1e%H%x00%P%x00%an%x00%ae%x00%ai%x00%D%x00%B%x00"])
                 .args(&range_arguments)
                 .args(&targets)
                 .each_record(0x1e, |record| {
@@ -468,7 +473,8 @@ impl RevisionReader for super::git::Git {
                     match next_revision(id, &mut fields) {
                         Ok(revision) => {
                             searched_back_to = Some(revision.date.chars().take(10).collect::<String>());
-                            if revision_matches(pattern, &revision)
+                            if contents
+                                || revision_matches(pattern, &revision)
                                 || fields.any(|path| pattern.is_match(path.trim_start_matches('\n')))
                             {
                                 revisions.push(revision);

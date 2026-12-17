@@ -166,6 +166,7 @@ impl Desktop {
                 ("Search _All History", View(Range(SearchRange::All))),
             ],
         );
+        self.section(history, &[("Search File _Contents", View(SearchContents))]);
         gtk::PopoverMenuBar::from_model(Some(&bar))
     }
 

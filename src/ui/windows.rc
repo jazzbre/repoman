@@ -81,6 +81,8 @@ BEGIN
         MENUITEM "Search Last 30 &Days", 427
         MENUITEM "Search Last &Year", 428
         MENUITEM "Search &All History", 429
+        MENUITEM SEPARATOR
+        MENUITEM "Search File &Contents", 430
     END
 END
 

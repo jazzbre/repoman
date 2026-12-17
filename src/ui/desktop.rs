@@ -1659,7 +1659,7 @@ impl Desktop {
                 else if settings.history != self.settings.history {
                     self.save_settings(settings, true);
                     for view in self.views.values_mut() {
-                        if !matches!(option, commands::ViewOption::Range(_)) || !view.browser.search.is_empty() {
+                        if !matches!(option, commands::ViewOption::Range(_) | commands::ViewOption::SearchContents) || !view.browser.search.is_empty() {
                             view.browser.restart_history();
                         }
                     }

@@ -123,6 +123,7 @@ pub const LFS_PULL: i32 = 421;
 pub const LFS_PRUNE: i32 = 422;
 pub const LFS_LOCKS: i32 = 423;
 pub const SEARCH_RANGE_FIRST: i32 = 424;
+pub const SEARCH_CONTENTS: i32 = 430;
 
 pub struct SearchControls {
     pub search: SearchBox,
@@ -197,6 +198,7 @@ pub(crate) fn view_option(id: i32) -> Option<ViewOption> {
         SHOW_REMOTES => Remotes,
         SHOW_TAGS => Tags,
         FIRST_PARENT => FirstParent,
+        SEARCH_CONTENTS => SearchContents,
         _ => Range(*SEARCH_RANGES.get(id.checked_sub(SEARCH_RANGE_FIRST)? as usize)?),
     })
 }

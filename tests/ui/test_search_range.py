@@ -24,6 +24,7 @@ def body():
     git_repository(git)
     old_commit("needle from long ago")
     git_commit(git, "needle from today")
+    git_commit(git, "add pricing", {"code.c": "int Price = 5; // (sale)\n"})
     svn_repository(svn, {"a.txt": "1\n"}, "needle in the first revision")
     for index in range(2, 5):
         write(svn / "a.txt", f"{index}\n")
@@ -42,6 +43,17 @@ def body():
     shot(main, "search-range.png", [ID.HISTORY_TITLE, ID.HISTORY_SEARCH])
     command(LOADED)
     expect("loaded commits", lambda: history_title() == "All Commits · 2 found · back to 2020-01-15")
+    command(ALL)
+    expect("all history again", lambda: history_title() == "All Commits · 2 found")
+    set_text(control(ID.HISTORY_SEARCH), "price = 5; // (sale)")
+    expect("the message search misses code", lambda: history_title() == "All Commits · 0 found")
+    command(ID.SEARCH_CONTENTS)
+    expect("file contents found literally", lambda: history_title() == "All Commits · 1 found")
+    assert "add pricing" in label(ID.REVISION_SUMMARY) or count(ID.HISTORY_LIST) == 1
+    wait(lambda: saved_library().get("history", {}).get("search_contents") is True, "content search saved")
+    command(ID.SEARCH_CONTENTS)
+    expect("message search again", lambda: history_title() == "All Commits · 0 found")
+    command(LOADED)
 
     choose(ID.REPOSITORIES, 1)
     ready(svn.name)

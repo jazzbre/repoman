@@ -219,6 +219,7 @@ impl Window {
 
     pub fn show_history_menu(&self, settings: &crate::settings::Settings, kind: crate::vcs::ProviderKind) {
         let ranges = SEARCH_RANGE_FIRST..SEARCH_RANGE_FIRST + SEARCH_RANGES.len() as i32;
+        let ranges = ranges.chain([SEARCH_CONTENTS]);
         self.show_option_menu(self.history_menu, HISTORY_MENU, settings, kind, (SHOW_STASHES..=FIRST_PARENT).chain(ranges));
     }
 

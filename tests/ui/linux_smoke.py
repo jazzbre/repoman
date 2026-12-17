@@ -384,6 +384,12 @@ def check_menus():
     menu_option("History", 4)  # First Parent Only
     wait_for(lambda: not settings().get("history", {}).get("first_parent"))
     return_to_clone()
+    menu_option("History", 11)  # Search File Contents
+    wait_for(lambda: settings().get("history", {}).get("search_contents"))
+    return_to_clone()
+    menu_option("History", 11)  # Search File Contents
+    wait_for(lambda: not settings().get("history", {}).get("search_contents"))
+    return_to_clone()
     # Leave the History popover and its tooltip before sending the Repository mnemonic.
     command("xdotool", "mousemove", "1", "1", "key", "Escape")
     menu("r", "r")
