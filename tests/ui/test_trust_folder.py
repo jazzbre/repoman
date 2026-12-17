@@ -20,7 +20,11 @@ def body():
     box = wait(prompt_box, "trust prompt")
     question = " ".join(title(hwnd) for hwnd in descendants(box))
     assert repository.as_posix() in question and "safe.directory" in question, question
-    answer(box, IDNO)
+    yes, no = child(box, IDYES), child(box, IDNO)
+    wait(lambda: send(no, 0xF2, 0, 0) & 8, "No focused by default")
+    key(no, 0x25)
+    wait(lambda: send(yes, 0xF2, 0, 0) & 8, "Left selects Yes")
+    key(yes, VK.ESCAPE)
     wait(lambda: "Could not refresh" in status(), "error kept after No")
     time.sleep(2)
     assert prompt_box() is None, "asked again without a manual refresh"

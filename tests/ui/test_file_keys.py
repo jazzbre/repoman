@@ -21,6 +21,15 @@ def git_keys():
     workspaces(("W", [repository]))
     start_at(repository)
     ready("Keys", 3)
+    command(ID.NEW_WORKSPACE)
+    box = dialog("New workspace")
+    editor = child(box, 301)
+    set_text(editor, "abc")
+    send(editor, 0xB1, 2, 2)
+    key(editor, 0x25)
+    wait(lambda: send(editor, 0xB0, 0, 0) == 0x10001, "Left moves the edit caret")
+    key(editor, VK.ESCAPE)
+    wait(lambda: not u.IsWindow(box), "Escape cancels workspace creation")
 
     key_on_file("tracked.txt", VK.RETURN)
     wait(lambda: git_here(repository, "diff", "--cached", "--name-only") == "tracked.txt", "Enter stages the file")
@@ -28,14 +37,30 @@ def git_keys():
     wait(lambda: git_here(repository, "diff", "--cached", "--name-only") == "", "Enter unstages the file")
 
     key_on_file("fresh.txt", VK.DELETE)
-    confirm("Delete files", IDCANCEL)
+    box = dialog("Delete files")
+    key(child(box, IDCANCEL), VK.RETURN)
+    wait(lambda: not u.IsWindow(box), "Enter on Cancel keeps the file")
     assert (repository / "fresh.txt").exists(), "cancel keeps the file"
     key_on_file("fresh.txt", VK.DELETE)
     confirm("Delete files")
     wait(lambda: not (repository / "fresh.txt").exists(), "Delete removes an untracked file")
 
-    key_on_file("tracked.txt", VK.DELETE)
-    confirm("Discard unstaged changes")
+    for finish in [VK.ESCAPE, VK.RETURN]:
+        key_on_file("tracked.txt", VK.DELETE)
+        box = dialog("Discard unstaged changes")
+        cancel, discard = child(box, IDCANCEL), child(box, IDOK)
+        focused = lambda button: send(button, 0xF2, 0, 0) & 8  # BM_GETSTATE, BST_FOCUS
+        wait(lambda: focused(cancel), "Discard defaults to Cancel")
+        key(cancel, 0x25)
+        wait(lambda: focused(discard), "Left selects Confirm")
+        key(discard, 0x27)
+        wait(lambda: focused(cancel), "Right selects Cancel")
+        key(cancel, 0x25)
+        wait(lambda: focused(discard), "Confirm focused")
+        key(discard, finish)
+        wait(lambda: not u.IsWindow(box), "keyboard dismisses Discard")
+        if finish == VK.ESCAPE:
+            assert (repository / "tracked.txt").read_text() == "changed\n"
     wait(lambda: (repository / "tracked.txt").read_text() == "base\n", "Delete discards a modified file")
 
     settled()

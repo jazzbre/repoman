@@ -1646,6 +1646,11 @@ unsafe extern "system" fn editor_proc(
                 SetDlgItemTextW(window, 303, wide(description).as_ptr());
             }
             SetWindowLongPtrW(window, GWLP_USERDATA, data);
+            if GetWindowLongW(GetDlgItem(window, IDCANCEL), GWL_STYLE) & BS_TYPEMASK == BS_DEFPUSHBUTTON
+                && !GetDlgItem(window, IDOK).is_null() {
+                SetFocus(GetDlgItem(window, IDCANCEL));
+                return 0;
+            }
             1
         }
         WM_CLOSE => {

@@ -91,10 +91,34 @@ pub enum Prompt {
     Form(Form),
 }
 
+#[derive(Clone, Copy)]
+pub enum FormButton {
+    Accept(&'static str),
+    Destructive(&'static str),
+}
+
+impl FormButton {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Accept(label) | Self::Destructive(label) => label,
+        }
+    }
+
+    pub fn cancel_by_default(self) -> bool {
+        matches!(self, Self::Destructive(_))
+    }
+}
+
+#[test]
+fn destructive_forms_default_to_cancel_regardless_of_button_text() {
+    assert!(FormButton::Destructive("Continue").cancel_by_default());
+    assert!(!FormButton::Accept("Continue").cancel_by_default());
+}
+
 pub struct Form {
     pub title: String,
     pub intro: String,
-    pub confirm: &'static str,
+    pub confirm: FormButton,
     pub fields: Vec<Field>,
 }
 

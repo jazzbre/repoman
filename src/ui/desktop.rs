@@ -2333,7 +2333,7 @@ impl Desktop {
                         let form = Form {
                             title: format!("LFS locks — {}", repository.name()),
                             intro: format!("{} locked file{} on the LFS server.", locks.len(), if locks.len() == 1 { "" } else { "s" }),
-                            confirm: "Unlock",
+                            confirm: FormButton::Accept("Unlock"),
                             fields: vec![
                                 Field::Choice { label: "Lock", options: locks.iter().map(LfsLock::label).collect(), selected: locks[0].label(), filtered_by: None, required: None },
                                 Field::Check { label: "Force unlock a lock held by someone else", checked: false, enabled_by: None },

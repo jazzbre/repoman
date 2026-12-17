@@ -54,6 +54,9 @@ pub(super) unsafe fn apply(window: HWND) {
             let margin = workspace::units(control, 4) as isize;
             SendMessageW(control, EM_SETMARGINS, 3, (margin << 16) | margin);
         }
+        else if has_class(control, "Button") && matches!(GetDlgCtrlID(control), IDOK | IDCANCEL | IDYES | IDNO) {
+            SetWindowSubclass(control, Some(action_key), 1, 0);
+        }
         else if has_class(control, "ComboBox") {
             SetWindowTheme(control, combo_theme(), null());
             SendMessageW(control, CB_SETITEMHEIGHT, usize::MAX, workspace::units(control, 18) as isize);
@@ -61,6 +64,44 @@ pub(super) unsafe fn apply(window: HWND) {
         }
         control = GetWindow(control, GW_HWNDNEXT);
     }
+}
+
+unsafe extern "system" fn action_key(
+    button: HWND, message: u32, key: WPARAM, data: LPARAM, _: usize, _: usize,
+) -> LRESULT {
+    let dialog = GetParent(button);
+    let yes_no = matches!(GetDlgCtrlID(button), IDYES | IDNO);
+    let key_code = key as u16;
+    if message == WM_GETDLGCODE {
+        let code = DefSubclassProc(button, message, key, data);
+        if yes_no && key_code == VK_ESCAPE {
+            return code | DLGC_WANTMESSAGE as isize;
+        }
+        if matches!(key_code, VK_LEFT | VK_RIGHT) {
+            return code | DLGC_WANTARROWS as isize;
+        }
+        return code;
+    }
+    if message == WM_KEYDOWN {
+        if yes_no && key_code == VK_ESCAPE {
+            SendDlgItemMessageW(dialog, IDNO, BM_CLICK, 0, 0);
+            return 0;
+        }
+        if matches!(key_code, VK_LEFT | VK_RIGHT) {
+            let other = match GetDlgCtrlID(button) {
+                IDOK => IDCANCEL,
+                IDCANCEL => IDOK,
+                IDYES => IDNO,
+                _ => IDYES,
+            };
+            let target = GetDlgItem(dialog, other);
+            if IsWindowVisible(target) != 0 && IsWindowEnabled(target) != 0 {
+                SendMessageW(dialog, WM_NEXTDLGCTL, target as usize, 1);
+            }
+            return 0;
+        }
+    }
+    DefSubclassProc(button, message, key, data)
 }
 
 unsafe fn has_class(window: HWND, name: &str) -> bool {
@@ -188,7 +229,13 @@ unsafe fn draw_button(dialog: HWND, draw: &NMCUSTOMDRAW) {
     let dc = draw.hdc;
     let saved = SaveDC(dc);
     let default_id = SendMessageW(dialog, DM_GETDEFID, 0, 0) as u32;
-    let primary = default_id >> 16 == DC_HASDEFID && default_id as u16 as usize == draw.hdr.idFrom;
+    let focus = GetFocus();
+    let primary = if matches!(GetDlgCtrlID(focus), IDOK | IDCANCEL | IDYES | IDNO) {
+        focus == button
+    }
+    else {
+        default_id >> 16 == DC_HASDEFID && default_id as u16 as usize == draw.hdr.idFrom
+    };
     let disabled = draw.uItemState & CDIS_DISABLED != 0;
     let background = if disabled {
         colors.inspect
@@ -203,11 +250,10 @@ unsafe fn draw_button(dialog: HWND, draw: &NMCUSTOMDRAW) {
         colors.button
     };
     fill(dc, draw.rc, background);
-    let focused = GetFocus() == button;
     outline(
         dc,
         &draw.rc,
-        if focused || primary {
+        if primary {
             colors.accent
         }
         else {

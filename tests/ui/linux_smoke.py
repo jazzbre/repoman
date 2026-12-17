@@ -715,9 +715,16 @@ esac
                         GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_NOSYSTEM="1", GIT_TEST_ASSUME_DIFFERENT_OWNER="1")
         process = subprocess.Popen([sys.argv[1], rejected, git], env=isolated)
         app = wait_for(lambda: next((item for item in desktop if item.get_process_id() == process.pid), None))
-        for folder, action in [(rejected, "Cancel"), (git, "Trust folder")]:
+        for folder, key in [(rejected, "Escape"), (git, "Return")]:
             wait_for(lambda: any(str(folder) in node.name and "safe.directory" in node.name for node in descendants(app)))
-            click(find(action))
+            window = command("xdotool", "search", "--onlyvisible", "--pid", str(process.pid)).splitlines()[-1]
+            command("xdotool", "windowfocus", "--sync", window)
+            for arrow, label in [(None, "Cancel"), ("Right", "Trust folder"), ("Left", "Cancel"), ("Right", "Trust folder")]:
+                if arrow:
+                    command("xdotool", "key", arrow)
+                wait_for(lambda: any(node.name == label and node.getState().contains(pyatspi.STATE_FOCUSED)
+                                     for node in descendants(app)))
+            command("xdotool", "key", key)
         find("Ready  ·  git-demo")
         assert command("git", "config", "--file", config, "--get-all", "safe.directory") == str(git)
         assert not any(node.name == rejected.name for node in descendants(app))

@@ -299,6 +299,7 @@ impl Desktop {
             .build();
         dialog.add_button("Cancel", gtk::ResponseType::Cancel);
         dialog.add_button("Remove", gtk::ResponseType::Accept);
+        forms::action_keys(&dialog, true);
         let app = self.clone();
         dialog.connect_response(move |dialog, response| {
             if response == gtk::ResponseType::Accept {
@@ -377,6 +378,7 @@ impl Desktop {
         };
         let accept = gtk::Button::with_label(selected_provider(&provider).checkout_label());
         dialog.add_action_widget(&accept, gtk::ResponseType::Accept);
+        forms::action_keys(&dialog, false);
         provider
             .connect_selected_notify(move |provider| accept.set_label(selected_provider(provider).checkout_label()));
         let app = self.clone();
@@ -449,6 +451,7 @@ impl Desktop {
                 dialog.content_area().append(&force);
                 dialog.add_button("Cancel", gtk::ResponseType::Cancel);
                 dialog.add_button("Unlock", gtk::ResponseType::Accept);
+                forms::action_keys(&dialog, false);
                 dialog.connect_response(move |dialog, response| {
                     if response == gtk::ResponseType::Accept && list.selected_row().is_some() {
                         let lock = &locks[selected.get()];

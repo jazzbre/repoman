@@ -459,6 +459,7 @@ impl Desktop {
         dialog.add_button("Cancel", gtk::ResponseType::Cancel);
         dialog.add_button(if rename { "Rename" } else { "Create" }, gtk::ResponseType::Accept);
         dialog.set_default_response(gtk::ResponseType::Accept);
+        forms::action_keys(&dialog, false);
         let app = self.clone();
         dialog.connect_response(move |dialog, response| {
             if response == gtk::ResponseType::Accept {

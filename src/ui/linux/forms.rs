@@ -9,10 +9,49 @@ enum Input {
     Static,
 }
 
+pub(super) fn action_keys(dialog: &impl IsA<gtk::Dialog>, cancel_by_default: bool) {
+    use gtk::ResponseType::{Accept, Cancel, Ok};
+    use gtk::gdk::Key;
+
+    let Some(cancel) = dialog.widget_for_response(Cancel) else {
+        return;
+    };
+    let Some(accept) = dialog.widget_for_response(Accept).or_else(|| dialog.widget_for_response(Ok)) else {
+        return;
+    };
+    for (button, other) in [(&cancel, &accept), (&accept, &cancel)] {
+        let target = other.downgrade();
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed(move |controller, key, _, _| {
+            match key {
+                Key::Left | Key::Right | Key::KP_Left | Key::KP_Right => {
+                    if let Some(target) = target.upgrade() {
+                        target.grab_focus();
+                    }
+                }
+                Key::Return | Key::KP_Enter => {
+                    if let Some(button) = controller.widget().and_downcast::<gtk::Button>() {
+                        button.emit_clicked();
+                    }
+                }
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+        button.add_controller(keys);
+    }
+    if cancel_by_default {
+        dialog.set_default_response(Cancel);
+        gtk::prelude::GtkWindowExt::set_focus(dialog.as_ref(), Some(&cancel));
+    }
+}
+
 pub(super) fn confirm(owner: &impl IsA<gtk::Window>, question: &str, accept: &str, respond: impl FnOnce(bool) + 'static) {
     let dialog = gtk::MessageDialog::builder().transient_for(owner).modal(true).text(question).build();
     dialog.add_button("Cancel", gtk::ResponseType::Cancel);
     dialog.add_button(accept, gtk::ResponseType::Accept);
+    action_keys(&dialog, true);
     glib::spawn_future_local(async move {
         let response = dialog.run_future().await;
         dialog.close();
@@ -39,8 +78,9 @@ impl Pane {
         let dialog =
             gtk::Dialog::builder().title(&form.title).transient_for(&owner).modal(true).default_width(470).build();
         dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-        dialog.add_button(form.confirm, gtk::ResponseType::Accept);
+        dialog.add_button(form.confirm.label(), gtk::ResponseType::Accept);
         dialog.set_default_response(gtk::ResponseType::Accept);
+        action_keys(&dialog, form.confirm.cancel_by_default());
         let body = dialog.content_area();
         body.set_spacing(8);
         body.set_margin_start(16);

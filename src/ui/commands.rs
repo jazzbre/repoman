@@ -1,4 +1,4 @@
-use super::controls::{Field, Form};
+use super::controls::{FormButton, Field, Form};
 use crate::settings::{FileSort, PullOptions, Settings};
 use crate::vcs::history::SearchRange;
 use crate::vcs::{
@@ -112,7 +112,7 @@ pub(super) fn pull_form(
     let form = Form {
         title: "Pull".into(),
         intro: "Pull a remote branch into your local branch".into(),
-        confirm: "Pull",
+        confirm: FormButton::Accept("Pull"),
         fields: vec![
             Field::Choice { label: "&Remote:", options: remotes, selected: remote, filtered_by: None, required: None },
             Field::Choice {

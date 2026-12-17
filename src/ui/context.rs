@@ -1,5 +1,5 @@
 use super::browser::{Browser, Comparison, Inspector};
-use super::controls::{ContextCommand, Field, Form, Prompt};
+use super::controls::{FormButton, ContextCommand, Field, Form, Prompt};
 use super::{platform, working_files::WorkingFiles};
 use crate::vcs::{Action, Area, Outcome, ProviderKind, Repository};
 use crate::vcs::history::{HistoryScope, RevisionFile};
@@ -563,14 +563,14 @@ fn tag_prompt(selection: &ContextSelection, command: ContextCommand, remotes: &[
             Some(Prompt::Form(Form {
                 title: "New tag".into(),
                 intro: format!("Tag a commit in {repository}. A message makes it an annotated tag."),
-                confirm: "Create",
+                confirm: FormButton::Accept("Create"),
                 fields,
             }))
         }
         (Target::Tag(tag), ContextCommand::TagPush) if !remotes.is_empty() => Some(Prompt::Form(Form {
             title: "Push tag".into(),
             intro: format!("Push a tag from {repository}"),
-            confirm: "Push",
+            confirm: FormButton::Accept("Push"),
             fields: vec![Field::Value { label: "Tag:", value: tag.name.clone() }, remote_choice(remotes)],
         })),
         (Target::Tag(tag), ContextCommand::TagDelete) => {
@@ -580,7 +580,7 @@ fn tag_prompt(selection: &ContextSelection, command: ContextCommand, remotes: &[
                 fields.push(remote_choice(remotes));
             }
             fields.push(Field::Note(format!("Delete tag {} in {repository}?", tag.name)));
-            Some(Prompt::Form(Form { title: "Delete tag".into(), intro: format!("Delete {}", tag.name), confirm: "Delete", fields }))
+            Some(Prompt::Form(Form { title: "Delete tag".into(), intro: format!("Delete {}", tag.name), confirm: FormButton::Destructive("Delete"), fields }))
         }
         (Target::Tag(tag), ContextCommand::TagCheckout) => Some(Prompt::Confirm(format!(
             "Check out tag {} in {repository}?\n\nYou will be on a detached HEAD.",
@@ -620,7 +620,7 @@ fn revision_prompt(selection: &ContextSelection, command: ContextCommand, autost
             ContextCommand::BranchFromRevision => Prompt::Form(Form {
                 title: "Create branch or tag".into(),
                 intro: format!("Copy r{first} of {repository} to a new branch or tag in the repository"),
-                confirm: "Create",
+                confirm: FormButton::Accept("Create"),
                 fields: vec![
                     revision,
                     Field::Text { label: "&To URL:", value: "^/branches/".into(), lines: 1, required: Some("Enter the URL of the new branch or tag."), suggested_from: None },
@@ -649,7 +649,7 @@ fn revision_prompt(selection: &ContextSelection, command: ContextCommand, autost
         ContextCommand::ResetToHere => Form {
             title: "Reset".into(),
             intro: format!("Move {branch_name} in {repository} to another commit"),
-            confirm: "Reset",
+            confirm: FormButton::Destructive("Reset"),
             fields: vec![
                 Field::Value { label: "Branch:", value: branch_name.to_owned() },
                 Field::Value { label: "To:", value: summary.clone() },
@@ -666,7 +666,7 @@ fn revision_prompt(selection: &ContextSelection, command: ContextCommand, autost
         ContextCommand::BranchHere => Form {
             title: "New branch".into(),
             intro: format!("Create a branch in {repository} at this commit"),
-            confirm: "Create",
+            confirm: FormButton::Accept("Create"),
             fields: vec![
                 revision,
                 Field::Text { label: "&Name:", value: String::new(), lines: 1, required: Some("Enter a branch name."), suggested_from: None },
@@ -676,7 +676,7 @@ fn revision_prompt(selection: &ContextSelection, command: ContextCommand, autost
         ContextCommand::CheckoutRevision => Form {
             title: "Checkout commit".into(),
             intro: format!("Check out a commit in {repository} without a branch"),
-            confirm: "Checkout",
+            confirm: FormButton::Accept("Checkout"),
             fields: vec![
                 revision,
                 Field::Note("You will be on a detached HEAD. Create a branch to keep any commits you make there.".into()),
@@ -707,7 +707,7 @@ fn revision_prompt(selection: &ContextSelection, command: ContextCommand, autost
                 else {
                     format!("Create commits on {branch_name} that undo these commits")
                 },
-                confirm: if cherry_pick { "Cherry-pick" } else { "Revert" },
+                confirm: if cherry_pick { FormButton::Accept("Cherry-pick") } else { FormButton::Destructive("Revert") },
                 fields,
             }
         }
@@ -757,7 +757,7 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
         Target::Submodule(None) if command == AddSubmodule => Some(Prompt::Form(Form {
             title: "Add submodule".into(),
             intro: format!("Add a Git repository as a submodule of {}", selection.repository.name()),
-            confirm: "Add",
+            confirm: FormButton::Accept("Add"),
             fields: vec![
                 Field::Text { label: "&URL:", value: String::new(), lines: 1, required: Some("Enter the submodule URL."), suggested_from: None },
                 Field::Text {
@@ -804,7 +804,7 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
                     Some(Prompt::Form(Form {
                         title: title.into(),
                         intro: format!("Local branch name for {name} in {repo}"),
-                        confirm: if command == Create { "Create" } else { "OK" },
+                        confirm: FormButton::Accept(if command == Create { "Create" } else { "OK" }),
                         fields,
                     }))
                 }
@@ -814,7 +814,7 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
                 Push => Some(Prompt::Form(Form {
                     title: "Push".into(),
                     intro: format!("Push {name} to {upstream} in {repo}"),
-                    confirm: "Push",
+                    confirm: FormButton::Accept("Push"),
                     fields: vec![Field::Check { label: "Include &tags", checked: branch_options.push_tags, enabled_by: None }],
                 })),
                 _ => None,
@@ -831,7 +831,7 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
             Some(Prompt::Form(Form {
                 title: "Stash".into(),
                 intro,
-                confirm: "Stash",
+                confirm: FormButton::Accept("Stash"),
                 fields: vec![
                     Field::Text { label: "&Message:", value: String::new(), lines: 1, required: None, suggested_from: None },
                     Field::Check { label: "Include &untracked files", checked: untracked_selected, enabled_by: None },
@@ -856,12 +856,12 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
             else {
                 format!("Add a remote to {}", selection.repository.name())
             };
-            Some(Prompt::Form(Form { title: "Add remote".into(), intro, confirm: "Add", fields }))
+            Some(Prompt::Form(Form { title: "Add remote".into(), intro, confirm: FormButton::Accept("Add"), fields }))
         }
         Target::NewWorktree if command == WorktreeAdd => Some(Prompt::Form(Form {
             title: "New worktree".into(),
             intro: format!("Check out a branch of {} in another folder", selection.repository.name()),
-            confirm: "Create",
+            confirm: FormButton::Accept("Create"),
             fields: vec![
                 Field::Text { label: "&Branch:", value: String::new(), lines: 1, required: Some("Enter a branch name."), suggested_from: None },
                 Field::Check { label: "&Create a new branch", checked: false, enabled_by: None },
@@ -878,7 +878,7 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
         Target::Worktree(worktree) if command == WorktreeRemove => Some(Prompt::Form(Form {
             title: "Remove worktree".into(),
             intro: format!("Remove {}", worktree.target),
-            confirm: "Remove",
+            confirm: FormButton::Destructive("Remove"),
             fields: vec![
                 Field::Check { label: "&Force, discarding uncommitted changes in it", checked: false, enabled_by: None },
                 Field::Note("The folder is deleted. Its branch stays.".into()),
@@ -887,7 +887,7 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
         Target::Remote(remote) if command == RemoteEditUrl => Some(Prompt::Form(Form {
             title: "Edit remote URL".into(),
             intro: format!("Change where {} fetches from and pushes to", remote.name),
-            confirm: "Save",
+            confirm: FormButton::Accept("Save"),
             fields: vec![
                 Field::Value { label: "Remote:", value: remote.name.clone() },
                 Field::Text { label: "&URL:", value: remote.url.clone(), lines: 1, required: Some("Enter the remote URL."), suggested_from: None },
@@ -896,7 +896,7 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
         Target::Remote(remote) if command == RemoteRename => Some(Prompt::Form(Form {
             title: "Rename remote".into(),
             intro: format!("New name for {} in {}", remote.name, selection.repository.name()),
-            confirm: "Rename",
+            confirm: FormButton::Accept("Rename"),
             fields: vec![Field::Text { label: "&Name:", value: remote.name.clone(), lines: 1, required: Some("Enter a remote name."), suggested_from: None }],
         })),
         Target::Remote(remote) if command == RemoteRemove => Some(Prompt::Confirm(format!(
@@ -913,7 +913,7 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
         Target::Stash(Some(stash)) if command == StashRename => Some(Prompt::Form(Form {
             title: "Rename stash".into(),
             intro: format!("New message for {}", stash.name.split_once("  ").map_or(stash.name.as_str(), |(label, _)| label)),
-            confirm: "Rename",
+            confirm: FormButton::Accept("Rename"),
             fields: vec![Field::Text {
                 label: "&Message:",
                 value: stashes::message_of(&stash.name).to_owned(),
@@ -988,7 +988,7 @@ fn merge_form(branch: &Reference, current: Option<&str>, merge: MergeKind) -> Fo
     Form {
         title: "Merge".into(),
         intro: "Merge a branch into the current branch".into(),
-        confirm: "Merge",
+        confirm: FormButton::Accept("Merge"),
         fields: vec![
             Field::Value { label: "Merge:", value: branch.name.clone() },
             Field::Value { label: "Into:", value: current.unwrap_or("").trim_start_matches("refs/heads/").to_owned() },

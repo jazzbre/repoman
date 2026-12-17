@@ -117,8 +117,10 @@ fn template(form: &Form) -> Vec<u32> {
     top += 6;
     let cancel_left = DIALOG_WIDTH - MARGIN - BUTTON_WIDTH;
     let confirm_left = cancel_left - 6 - BUTTON_WIDTH;
-    push_item(&mut words, BUTTON_CLASS, form.confirm, IDOK, BS_DEFPUSHBUTTON as u32 | WS_TABSTOP, [confirm_left, top, BUTTON_WIDTH, 16]);
-    push_item(&mut words, BUTTON_CLASS, "Cancel", IDCANCEL, BS_PUSHBUTTON as u32 | WS_TABSTOP, [cancel_left, top, BUTTON_WIDTH, 16]);
+    let button_style = |default: bool| WS_TABSTOP | if default { BS_DEFPUSHBUTTON as u32 } else { BS_PUSHBUTTON as u32 };
+    let cancel = form.confirm.cancel_by_default();
+    push_item(&mut words, BUTTON_CLASS, form.confirm.label(), IDOK, button_style(!cancel), [confirm_left, top, BUTTON_WIDTH, 16]);
+    push_item(&mut words, BUTTON_CLASS, "Cancel", IDCANCEL, button_style(cancel), [cancel_left, top, BUTTON_WIDTH, 16]);
     words[8] = (top + 16 + 8) as u16;
     let mut aligned = vec![0u32; words.len().div_ceil(2)];
     unsafe {
@@ -211,6 +213,10 @@ unsafe extern "system" fn form_proc(window: HWND, message: u32, parameter: WPARA
             }
             for index in 0..state.form.fields.len() {
                 update_dependents(window, &state.form, index);
+            }
+            if state.form.confirm.cancel_by_default() {
+                SetFocus(GetDlgItem(window, IDCANCEL));
+                return 0;
             }
             1
         }

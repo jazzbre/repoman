@@ -14,6 +14,7 @@ fn choose_private_key(owner: &gtk::Dialog, buffer: gtk::TextBuffer) {
     );
     dialog.set_modal(true);
     dialog.set_default_response(Accept);
+    forms::action_keys(&dialog, false);
     dialog.present();
     let chooser = dialog.content_area().first_child().and_downcast::<gtk::FileChooserWidget>();
     let visibility_changed = Rc::new(Cell::new(false));
@@ -280,6 +281,7 @@ pub(super) fn preferences_dialog(window: &gtk::ApplicationWindow, name: &str) ->
     body.set_margin_bottom(15);
     dialog.add_button("Cancel", gtk::ResponseType::Cancel);
     dialog.add_button("Save", gtk::ResponseType::Accept);
+    forms::action_keys(&dialog, false);
     dialog
 }
 
@@ -426,6 +428,7 @@ impl Desktop {
         let font = if diff { &style.diff_font } else { &style.interface_font };
         let title = if diff { "Diff font and size" } else { "Interface font and size" };
         let dialog = gtk::FontChooserDialog::new(Some(title), Some(&self.window));
+        forms::action_keys(&dialog, false);
         dialog.set_modal(true);
         dialog.set_font(&format!("{} {}", font.family, font.points));
         let app = self.clone();
