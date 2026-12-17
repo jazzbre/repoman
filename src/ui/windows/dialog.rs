@@ -207,7 +207,13 @@ unsafe extern "system" fn dialog_colors(
             1
         }
         WM_DRAWITEM if data != 0 && (*(data as *const DRAWITEMSTRUCT)).CtlType == ODT_LISTBOX => {
-            draw_checklist_row(&*(data as *const DRAWITEMSTRUCT));
+            let item = &*(data as *const DRAWITEMSTRUCT);
+            if GetWindowLongW(item.hwndItem, GWL_STYLE) as u32 & LBS_MULTIPLESEL as u32 != 0 {
+                draw_checklist_row(item);
+            }
+            else {
+                draw_todo_row(item);
+            }
             1
         }
         WM_NOTIFY if data != 0 && (*(data as *const NMHDR)).code == NM_CUSTOMDRAW => {
@@ -328,6 +334,43 @@ unsafe fn draw_check_glyph(dc: HDC, check_box: RECT, checked: bool, disabled: bo
     }
 }
 
+unsafe fn list_row_text(item: &DRAWITEMSTRUCT) -> String {
+    let length = SendMessageW(item.hwndItem, LB_GETTEXTLEN, item.itemID as usize, 0).max(0) as usize;
+    let mut buffer = vec![0u16; length + 1];
+    SendMessageW(item.hwndItem, LB_GETTEXT, item.itemID as usize, buffer.as_mut_ptr() as isize);
+    String::from_utf16_lossy(&buffer[..length])
+}
+
+unsafe fn draw_todo_row(item: &DRAWITEMSTRUCT) {
+    let colors = palette();
+    let selected = item.itemState & ODS_SELECTED != 0;
+    let background = if selected { colors.selected } else { colors.field };
+    fill(item.hDC, item.rcItem, background);
+    if (item.itemID as i32) < 0 {
+        return;
+    }
+    let dc = item.hDC;
+    let saved = SaveDC(dc);
+    let font = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0) as HFONT;
+    let text = list_row_text(item);
+    let (action, commit) = text.split_once('\t').unwrap_or(("", &text));
+    let dropped = action == crate::vcs::rebase::TodoAction::Drop.label();
+    let mut bounds = item.rcItem;
+    bounds.left += workspace::units(item.hwndItem, 4);
+    let action_color = match (dropped, selected) {
+        (true, _) => colors.disabled,
+        (false, true) => colors.ink,
+        (false, false) => colors.accent,
+    };
+    label(dc, font, action_color, action, bounds, 0);
+    bounds.left += workspace::units(item.hwndItem, 52);
+    label(dc, font, if dropped { colors.disabled } else { colors.ink }, commit, bounds, 0);
+    if item.itemState & ODS_FOCUS != 0 {
+        outline(dc, &item.rcItem, colors.edge);
+    }
+    RestoreDC(dc, saved);
+}
+
 unsafe fn draw_checklist_row(item: &DRAWITEMSTRUCT) {
     let colors = palette();
     fill(item.hDC, item.rcItem, colors.field);
@@ -345,12 +388,9 @@ unsafe fn draw_checklist_row(item: &DRAWITEMSTRUCT) {
     let top = (item.rcItem.top + item.rcItem.bottom - size) / 2;
     let check_box = rect(left, top, left + size, top + size);
     draw_check_glyph(dc, check_box, item.itemState & ODS_SELECTED != 0, false, false, colors.field);
-    let length = SendMessageW(item.hwndItem, LB_GETTEXTLEN, item.itemID as usize, 0).max(0) as usize;
-    let mut buffer = vec![0u16; length + 1];
-    SendMessageW(item.hwndItem, LB_GETTEXT, item.itemID as usize, buffer.as_mut_ptr() as isize);
     let mut bounds = item.rcItem;
     bounds.left = check_box.right + size / 2;
-    label(dc, font, colors.ink, &String::from_utf16_lossy(&buffer[..length]), bounds, 0);
+    label(dc, font, colors.ink, &list_row_text(item), bounds, 0);
     if item.itemState & ODS_FOCUS != 0 {
         outline(dc, &item.rcItem, colors.edge);
     }

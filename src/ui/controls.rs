@@ -25,6 +25,7 @@ pub enum ContextCommand {
     WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune, BisectGood, BisectBad, LfsLock, LfsUnlock,
     DeleteFromDisk, UndoCommit,
     RestoreFileVersion, RestoreFileParent, SetUpstream, CleanUpBranches, PushBranches, PushTags,
+    RebaseOnto, RebaseOntoRevision, InteractiveRebase,
 }
 
 impl ContextCommand {
@@ -33,8 +34,8 @@ impl ContextCommand {
         match self {
             Open | Reveal | Switch | Track | OpenSubmodule | WorktreeOpen | CheckoutRevision | StashApply | StashPop | TagCheckout => 0,
             History | Pull | Push | PushBranches | PushTags | SetUpstream | FastForward | UpdateSubmodule | SyncSubmodule | TagPush | RemoteFetch | RemotePrune | CompareLocal | CompareCurrent | Blame | BlameCommit => 1,
-            Prepare | Unstage | Restore | Create | Merge | PrimaryLines | AddSubmodule | BranchFromRevision | StashChanges | StashFiles | BranchHere | TagHere | RemoteAdd | WorktreeAdd | DeleteFromDisk | RestoreFileVersion | RestoreFileParent => 2,
-            CherryPick | RevertRevision => 10,
+            Prepare | Unstage | Restore | Create | Merge | RebaseOnto | PrimaryLines | AddSubmodule | BranchFromRevision | StashChanges | StashFiles | BranchHere | TagHere | RemoteAdd | WorktreeAdd | DeleteFromDisk | RestoreFileVersion | RestoreFileParent => 2,
+            CherryPick | RevertRevision | RebaseOntoRevision | InteractiveRebase => 10,
             Ignore | IgnoreExtension | IgnoreFolder | StopTracking | Rename | Delete | DiscardLines | ResetToHere | StashRename | StashDrop | TagDelete | RemoteEditUrl | RemoteRename | RemoteRemove | WorktreeRemove | WorktreePrune | UndoCommit | CleanUpBranches => 3,
             CopyPath | CopyFullPath | CopyBranch | CopyRevision | CopySubmodulePath | CopyInfo => 4,
             CopyLines | CopyLinesAsDiff | SelectAllLines => 5,
@@ -61,7 +62,8 @@ impl ContextCommand {
             RemoteAdd, RemoteFetch, RemotePrune, RemoteEditUrl, RemoteRename, RemoteRemove,
             IgnoreExtension, IgnoreFolder, StopTracking, PastePatch, CompareLocal, CompareCurrent, Blame, BlameCommit,
             WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune, BisectGood, BisectBad, LfsLock, LfsUnlock, DeleteFromDisk, UndoCommit,
-            RestoreFileVersion, RestoreFileParent, SetUpstream, CleanUpBranches, PushBranches, PushTags]
+            RestoreFileVersion, RestoreFileParent, SetUpstream, CleanUpBranches, PushBranches, PushTags,
+            RebaseOnto, RebaseOntoRevision, InteractiveRebase]
             .into_iter().find(|command| *command as i32 == id)
     }
 }
@@ -133,6 +135,7 @@ pub enum Field {
     Value { label: &'static str, value: String },
     Note(String),
     Checklist { label: &'static str, items: Vec<ChecklistItem>, required: Option<&'static str> },
+    Todo(Vec<crate::vcs::rebase::TodoItem>),
 }
 
 pub struct ChecklistItem {
@@ -146,13 +149,20 @@ impl Form {
         match &self.fields[index] {
             Field::Text { value, .. } | Field::Value { value, .. } | Field::Note(value) => value,
             Field::Choice { selected, .. } => selected,
-            Field::Check { .. } | Field::Checklist { .. } => "",
+            Field::Check { .. } | Field::Checklist { .. } | Field::Todo(_) => "",
         }
     }
 
     pub fn checked_values(&self, index: usize) -> Vec<String> {
         match &self.fields[index] {
             Field::Checklist { items, .. } => items.iter().filter(|item| item.checked).map(|item| item.value.clone()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn todo(&self, index: usize) -> Vec<crate::vcs::rebase::TodoItem> {
+        match &self.fields[index] {
+            Field::Todo(items) => items.clone(),
             _ => Vec::new(),
         }
     }

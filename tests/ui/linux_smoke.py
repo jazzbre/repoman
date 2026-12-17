@@ -184,6 +184,64 @@ def check_image_diff():
     find("Ready  ·  svn-demo")
 
 
+def check_rebase():
+    def git_command(*args):
+        return command("git", "-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", *args, cwd=git)
+
+    def subjects():
+        return git_command("log", "--format=%s", "-4").splitlines()
+
+    def button_in(dialog, name):
+        return next(node for node in descendants(dialog) if node.name == name and node.getRole() == pyatspi.ROLE_PUSH_BUTTON)
+
+    original = git_command("branch", "--show-current")
+    git_command("switch", "-q", "-c", "rebase-base")
+    (git / "base.txt").write_text("base\n")
+    git_command("add", "base.txt")
+    git_command("commit", "-qm", "Base extra")
+    git_command("switch", "-q", "-c", "rebase-demo", original)
+    for name in ("one", "two"):
+        (git / f"rebase-{name}.txt").write_text(name + "\n")
+        git_command("add", f"rebase-{name}.txt")
+        git_command("commit", "-qm", f"Rebase {name}")
+    click(find("Refresh"))
+    find("Ready  ·  git-demo")
+    right_click(showing(lambda name: name.endswith("  rebase-base")))
+    click(find("Rebase 'rebase-demo' onto rebase-base…"))
+    click(button_in(find("Rebase"), "Rebase"))
+    wait_for(lambda: subjects()[:3] == ["Rebase two", "Rebase one", "Base extra"])
+    find("Ready  ·  git-demo")
+    click(find("All commits"))
+    def history_row(subject):
+        def in_list(node):
+            while node is not None and node.getRoleName() != "list item":
+                node = node.parent
+            return node is not None
+        return wait_for(lambda: next((node for node in descendants(app) if node.name == subject
+                                      and node.getState().contains(pyatspi.STATE_SHOWING) and in_list(node)), None))
+
+    click(history_row("Rebase one"))
+    right_click(history_row("Rebase one"))
+    click(find("Interactive Rebase 'rebase-demo' from Here…"))
+    dialog = find("Interactive rebase")
+    click(showing(lambda name: name.startswith("Pick") and name.endswith("Rebase two")))
+    command("xdotool", "key", "d")
+    showing(lambda name: name.startswith("Drop") and name.endswith("Rebase two"))
+    click(showing(lambda name: name.startswith("Pick") and name.endswith("Rebase one")))
+    command("xdotool", "key", "r")
+    message = wait_for(lambda: next((node for node in descendants(dialog) if node.name == "Message"
+                                    and node.getState().contains(pyatspi.STATE_EDITABLE)
+                                    and node.getState().contains(pyatspi.STATE_SENSITIVE)), None))
+    message.queryEditableText().setTextContents("Rebase first")
+    click(button_in(dialog, "Rebase"))
+    wait_for(lambda: subjects()[:2] == ["Rebase first", "Base extra"])
+    assert not (git / "rebase-two.txt").exists()
+    find("Ready  ·  git-demo")
+    git_command("switch", "-q", original)
+    click(find("Refresh"))
+    find("Ready  ·  git-demo")
+
+
 def editors(widget):
     return [node for node in descendants(widget) if node.getState().contains(pyatspi.STATE_EDITABLE)]
 
@@ -619,6 +677,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         click(find("Switch to feature"))
         wait_for(lambda: command("git", "branch", "--show-current", cwd=git) == "feature")
         find("Ready  ·  git-demo")
+        check_rebase()
         click(find("Refresh"))
         click(find("svn-demo"))
         find("Working copy  (1)")
@@ -800,7 +859,7 @@ esac
         find("Ready  ·  common")
         wait_for(lambda: any(node.name.endswith("linked  topic") for node in descendants(app)))
         assert not any(node.name.endswith(f"common  {branch}") for node in descendants(app))
-        print("Menus, context actions, branch cleanup, file restore, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, history, checkout, shortcuts, hidden SSH keys, settings, session restoration and tool detection passed")
+        print("Menus, context actions, branch cleanup, file restore, rebase, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, history, checkout, shortcuts, hidden SSH keys, settings, session restoration and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():

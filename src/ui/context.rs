@@ -15,6 +15,7 @@ use crate::vcs::remotes::{self, Remote, RemoteAction, RemoteRequest};
 use crate::vcs::blame::BlameRequest;
 use crate::vcs::worktrees::{self, WorktreeAction, WorktreeRequest};
 use crate::vcs::bisect::{self, BisectMark};
+use crate::vcs::rebase::{self, RebaseKind, RebaseRequest};
 use crate::vcs::lfs::{self, LfsAction};
 use crate::vcs::submodules::{self, Addition, Submodule, SubmoduleAction, SubmoduleState};
 use crate::vcs::{can_save_as_patch, Change, IgnoreRule, PatchSource, Resolution};
@@ -46,6 +47,11 @@ const BRANCH_CHECKLIST_FIELD: usize = 0;
 const DELETE_ON_REMOTE_FIELD: usize = 1;
 const PUSH_TAGS_REMOTE_FIELD: usize = 0;
 const PUSH_TAGS_CHECKLIST_FIELD: usize = 1;
+const REBASE_ONTO_AUTOSTASH_FIELD: usize = 2;
+const REBASE_ONTO_UPDATE_REFS_FIELD: usize = 3;
+const INTERACTIVE_TODO_FIELD: usize = 0;
+const INTERACTIVE_AUTOSTASH_FIELD: usize = 1;
+const INTERACTIVE_UPDATE_REFS_FIELD: usize = 2;
 const NO_UPSTREAM: &str = "(None)";
 
 #[derive(Clone)]
@@ -139,6 +145,7 @@ impl ContextCommand {
             Self::BranchFromRevision => RevisionAction::Copy,
             Self::BranchHere => RevisionAction::NewBranch,
             Self::UndoCommit => RevisionAction::Undo,
+            Self::RebaseOnto | Self::RebaseOntoRevision | Self::InteractiveRebase => RevisionAction::Rebase,
             _ => return None,
         })
     }
@@ -287,6 +294,7 @@ impl ContextSelection {
                     add(SetUpstream, format!("Set Upstream of {name}…"));
                 }
                 if let Some(current_name) = destination.filter(|_| !checked_out && self.repository.kind == ProviderKind::Git) {
+                    add(RebaseOnto, format!("Rebase '{current_name}' onto {name}…"));
                     add(CompareCurrent, format!("Compare with {current_name}"));
                 }
                 add(CopyBranch, "Copy Branch Name\tCtrl+C".into());
@@ -308,6 +316,12 @@ impl ContextSelection {
                         add(BranchHere, "New Branch Here…".into());
                         add(TagHere, "New Tag Here…".into());
                         add(ResetToHere, format!("Reset '{}' to Here…", branch.as_deref().unwrap_or("HEAD")));
+                        if let Some(name) = branch {
+                            if head_commit.is_none() {
+                                add(RebaseOntoRevision, format!("Rebase '{name}' onto Here…"));
+                            }
+                            add(InteractiveRebase, format!("Interactive Rebase '{name}' from Here…"));
+                        }
                         add(CompareLocal, "Compare with Local Changes".into());
                         add(BisectGood, "Bisect: Mark Good".into());
                         add(BisectBad, "Bisect: Mark Bad".into());
@@ -567,6 +581,36 @@ fn file_versions(log: &History, revision: &str, file: &RevisionFile) -> [Option<
     [(!deleted).then(|| version(number)), (!added && number > 1).then(|| version(number - 1))]
 }
 
+fn rebase_options(autostash: bool) -> [Field; 2] {
+    [
+        Field::Check { label: "&Stash and reapply local changes", checked: autostash, enabled_by: None },
+        Field::Check { label: "Also move other &branches (--update-refs)", checked: false, enabled_by: None },
+    ]
+}
+
+fn rebase_onto_form(current: &str, onto: &str, autostash: bool) -> Form {
+    let mut fields = vec![Field::Value { label: "Rebase:", value: current.to_owned() }, Field::Value { label: "Onto:", value: onto.to_owned() }];
+    fields.extend(rebase_options(autostash));
+    fields.push(Field::Note(String::new()));
+    Form { title: "Rebase".into(), intro: format!("Replay the commits of {current} on top of {onto}"), confirm: FormButton::Accept("Rebase"), fields }
+}
+
+fn interactive_rebase_form(repository: &Repository, keys: &[PathBuf], from: &str, current: &str, autostash: bool) -> Form {
+    let (items, note) = match rebase::interactive_plan(repository, keys, from) {
+        Ok(plan) => (plan.items, rebase::pushed_note(plan.pushed)),
+        Err(error) => (Vec::new(), error),
+    };
+    let mut fields = vec![Field::Todo(items)];
+    fields.extend(rebase_options(autostash));
+    fields.push(Field::Note(note));
+    Form {
+        title: "Interactive rebase".into(),
+        intro: format!("Rewrite the commits of {current}, oldest first"),
+        confirm: FormButton::Accept("Rebase"),
+        fields,
+    }
+}
+
 fn checklist_form(title: &str, intro: String, confirm: FormButton, label: &'static str, items: Vec<ChecklistItem>, required: &'static str) -> Form {
     Form { title: title.into(), intro, confirm, fields: vec![Field::Checklist { label, items, required: Some(required) }] }
 }
@@ -736,7 +780,7 @@ fn tag_prompt(selection: &ContextSelection, command: ContextCommand, remotes: &[
 
 fn default_revision_request(action: RevisionAction, autostash: bool) -> Option<RevisionRequest> {
     Some(match action {
-        RevisionAction::RestoreFile => return None,
+        RevisionAction::RestoreFile | RevisionAction::Rebase => return None,
         RevisionAction::Reset => RevisionRequest::Reset(ResetMode::Mixed),
         RevisionAction::Checkout => RevisionRequest::Checkout { autostash },
         RevisionAction::CherryPick => RevisionRequest::CherryPick(Replay::default()),
@@ -1342,6 +1386,29 @@ pub(super) fn apply_answers(request: &mut ContextRequest, form: &Form, options: 
             });
             String::new()
         }
+        ContextCommand::RebaseOnto | ContextCommand::RebaseOntoRevision => {
+            let (target, label) = match &request.selection.target {
+                Target::Branch { branch, .. } => (branch.target.clone(), branch.name.clone()),
+                Target::Revisions { ids, .. } => (ids[0].clone(), revisions::short(&ids[0]).to_owned()),
+                _ => return String::new(),
+            };
+            request.revision = Some(RevisionRequest::Rebase(RebaseRequest {
+                kind: RebaseKind::Onto { target, label },
+                autostash: form.checked(REBASE_ONTO_AUTOSTASH_FIELD),
+                update_refs: form.checked(REBASE_ONTO_UPDATE_REFS_FIELD),
+            }));
+            String::new()
+        }
+        ContextCommand::InteractiveRebase => {
+            if let Target::Revisions { ids, .. } = &request.selection.target {
+                request.revision = Some(RevisionRequest::Rebase(RebaseRequest {
+                    kind: RebaseKind::Interactive { from: ids[0].clone(), plan: form.todo(INTERACTIVE_TODO_FIELD) },
+                    autostash: form.checked(INTERACTIVE_AUTOSTASH_FIELD),
+                    update_refs: form.checked(INTERACTIVE_UPDATE_REFS_FIELD),
+                }));
+            }
+            String::new()
+        }
         ContextCommand::BranchFromRevision => {
             request.revision = Some(RevisionRequest::Copy {
                 destination: form.text(COPY_DESTINATION_FIELD).trim().to_owned(),
@@ -1366,6 +1433,7 @@ pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str
         _ if remote.is_some() => remotes::apply(&repository, &keys, remote.as_ref().unwrap()),
         _ if worktree.is_some() => worktrees::apply(&repository, &keys, worktree.as_ref().unwrap()),
         _ if branch_batch.is_some() => branches::apply_batch(&repository, &keys, branch_batch.as_ref().unwrap()),
+        _ if matches!(revision, Some(RevisionRequest::Rebase(_))) => revisions::apply(&repository, &keys, &[], revision.as_ref().unwrap()),
         Target::Branch { branch, current } => branches::apply(
             &repository,
             &keys,
@@ -1612,6 +1680,21 @@ impl ContextSelection {
             (Target::TagGroup, PushTags, _) => {
                 let (repository, keys) = (request.selection.repository.clone(), request.selection.keys.clone());
                 ContextStep::Preview(request, "Checking which tags the remote has", Box::new(move || push_tags_form(&repository, &keys, remotes)))
+            }
+            (Target::Branch { branch, current: Some(current) }, RebaseOnto, _) => {
+                let form = rebase_onto_form(current.trim_start_matches("refs/heads/"), &branch.name, options.autostash);
+                let target = branch.target.clone();
+                request.preview(form, "Checking which commits are pushed", move |repo, keys| rebase::pushed_note(rebase::pushed_count(repo, keys, Some(&target))))
+            }
+            (Target::Revisions { ids, branch: Some(name), summary, .. }, RebaseOntoRevision, _) => {
+                let form = rebase_onto_form(name, summary, options.autostash);
+                let target = ids[0].clone();
+                request.preview(form, "Checking which commits are pushed", move |repo, keys| rebase::pushed_note(rebase::pushed_count(repo, keys, Some(&target))))
+            }
+            (Target::Revisions { ids, branch: Some(name), .. }, InteractiveRebase, _) => {
+                let (repository, keys) = (request.selection.repository.clone(), request.selection.keys.clone());
+                let (from, name, autostash) = (ids[0].clone(), name.clone(), options.autostash);
+                ContextStep::Preview(request, "Listing commits to rebase", Box::new(move || interactive_rebase_form(&repository, &keys, &from, &name, autostash)))
             }
             (Target::Branch { branch, current }, Merge, _) => {
                 let form = merge_form(branch, current.as_deref(), request.options.merge);

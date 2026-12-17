@@ -7,6 +7,7 @@ enum Input {
     Check(gtk::CheckButton),
     Choice(gtk::ComboBoxText),
     Checklist(Vec<gtk::CheckButton>),
+    Todo(Rc<super::todo::TodoEditor>),
     Static,
 }
 
@@ -178,6 +179,7 @@ impl Pane {
                     body.append(&scroller);
                     Input::Checklist(checks)
                 }
+                Field::Todo(items) => Input::Todo(super::todo::TodoEditor::build(items, &body)),
                 Field::Note(note) => {
                     explain(note);
                     Input::Static
@@ -221,6 +223,12 @@ impl Pane {
                             }
                             if !items.iter().any(|item| item.checked) {
                                 error = error.or(*required);
+                            }
+                        }
+                        (Field::Todo(items), Input::Todo(editor)) => {
+                            *items = editor.items.borrow().clone();
+                            if let Err(message) = crate::vcs::rebase::validate(items) {
+                                error = error.or(Some(message));
                             }
                         }
                         (Field::Choice { selected, required, .. }, Input::Choice(choice)) => {

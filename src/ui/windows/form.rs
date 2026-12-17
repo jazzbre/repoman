@@ -1,4 +1,5 @@
 use super::*;
+use crate::vcs::rebase::{TodoAction, TodoItem, TODO_ACTIONS};
 
 const FIRST_FIELD_ID: i32 = 400;
 const DIALOG_WIDTH: i16 = 320;
@@ -16,6 +17,11 @@ const LIST_CLASS: u16 = 0x83;
 const COMBO_CLASS: u16 = 0x85;
 const CHECKLIST_VISIBLE_ROWS: usize = 10;
 const CHECKLIST_ROW_HEIGHT: i16 = 12;
+const TODO_VISIBLE_ROWS: i16 = 10;
+const TODO_ACTION_ID: i32 = 600;
+const TODO_UP_ID: i32 = 601;
+const TODO_DOWN_ID: i32 = 602;
+const TODO_MESSAGE_ID: i32 = 603;
 const SS_RIGHT: u32 = 0x2;
 const SS_NOPREFIX: u32 = 0x80;
 const SS_ENDELLIPSIS: u32 = 0x4000;
@@ -111,6 +117,23 @@ fn template(form: &Form) -> Vec<u32> {
                 let style = (LBS_MULTIPLESEL | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED) as u32 | WS_VSCROLL | WS_BORDER | WS_TABSTOP;
                 push_item(&mut words, LIST_CLASS, "", id, style, [CONTROL_LEFT, top, CONTROL_WIDTH, height]);
                 top += height + 6;
+            }
+            Field::Todo(_) => {
+                let height = CHECKLIST_ROW_HEIGHT * TODO_VISIBLE_ROWS + 4;
+                let style = (LBS_NOTIFY | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED) as u32 | WS_VSCROLL | WS_BORDER | WS_TABSTOP;
+                push_item(&mut words, LIST_CLASS, "", id, style, [MARGIN, top, FULL_WIDTH, height]);
+                top += height + 6;
+                push_label(&mut words, "&Action:", top + 2);
+                let combo = (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32 | WS_VSCROLL | WS_TABSTOP;
+                push_item(&mut words, COMBO_CLASS, "", TODO_ACTION_ID, combo, [CONTROL_LEFT, top, 70, 120]);
+                let down_left = DIALOG_WIDTH - MARGIN - BUTTON_WIDTH;
+                push_item(&mut words, BUTTON_CLASS, "Move &Down", TODO_DOWN_ID, BS_PUSHBUTTON as u32 | WS_TABSTOP, [down_left, top - 1, BUTTON_WIDTH, 15]);
+                push_item(&mut words, BUTTON_CLASS, "Move &Up", TODO_UP_ID, BS_PUSHBUTTON as u32 | WS_TABSTOP, [down_left - 4 - BUTTON_WIDTH, top - 1, BUTTON_WIDTH, 15]);
+                top += 20;
+                push_label(&mut words, "&Message:", top + 2);
+                let edit = (ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL) as u32 | WS_VSCROLL | WS_TABSTOP;
+                push_item(&mut words, EDIT_CLASS, "", TODO_MESSAGE_ID, edit, [CONTROL_LEFT, top, CONTROL_WIDTH, 44]);
+                top += 50;
             }
             Field::Note(text) if note_lines(text) > 5 => {
                 let style = (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL | WS_TABSTOP;
@@ -209,10 +232,145 @@ unsafe fn read_fields(window: HWND, form: &mut Form) -> Result<(), (usize, &'sta
                     return Err((index, message));
                 }
             }
+            Field::Todo(items) => {
+                if let Err(message) = crate::vcs::rebase::validate(items) {
+                    return Err((index, message));
+                }
+            }
             Field::Value { .. } | Field::Note(_) => {}
         }
     }
     Ok(())
+}
+
+fn todo_field(form: &mut Form) -> Option<(usize, &mut Vec<TodoItem>)> {
+    form.fields.iter_mut().enumerate().find_map(|(index, field)| match field {
+        Field::Todo(items) => Some((index, items)),
+        _ => None,
+    })
+}
+
+fn todo_row_text(item: &TodoItem) -> Vec<u16> {
+    wide(&format!("{}\t{}", item.action.label(), item.row_label()))
+}
+
+unsafe fn selected_todo_row(window: HWND, index: usize) -> Option<usize> {
+    usize::try_from(SendDlgItemMessageW(window, field_id(index), LB_GETCURSEL, 0, 0)).ok()
+}
+
+unsafe fn show_todo_row(window: HWND, index: usize, items: &[TodoItem]) {
+    let Some(row) = selected_todo_row(window, index).filter(|row| *row < items.len()) else {
+        return;
+    };
+    let item = &items[row];
+    let action = TODO_ACTIONS.iter().position(|(candidate, ..)| *candidate == item.action).unwrap_or_default();
+    SendDlgItemMessageW(window, TODO_ACTION_ID, CB_SETCURSEL, action, 0);
+    let reword = item.action == TodoAction::Reword;
+    let message = if reword { item.message.replace('\n', "\r\n") } else { String::new() };
+    SetDlgItemTextW(window, TODO_MESSAGE_ID, wide(&message).as_ptr());
+    EnableWindow(GetDlgItem(window, TODO_MESSAGE_ID), reword as i32);
+    EnableWindow(GetDlgItem(window, TODO_UP_ID), (row > 0) as i32);
+    EnableWindow(GetDlgItem(window, TODO_DOWN_ID), (row + 1 < items.len()) as i32);
+}
+
+unsafe fn refresh_todo_row(window: HWND, index: usize, items: &[TodoItem], row: usize) {
+    let list = GetDlgItem(window, field_id(index));
+    SendMessageW(list, LB_DELETESTRING, row, 0);
+    SendMessageW(list, LB_INSERTSTRING, row, todo_row_text(&items[row]).as_ptr() as isize);
+}
+
+unsafe fn move_todo_row(window: HWND, state: &mut FormDialog, from: usize, to: usize) {
+    let Some((index, items)) = todo_field(&mut state.form) else {
+        return;
+    };
+    if from >= items.len() || to >= items.len() || from == to {
+        return;
+    }
+    let item = items.remove(from);
+    items.insert(to, item);
+    for row in from.min(to)..=from.max(to) {
+        refresh_todo_row(window, index, items, row);
+    }
+    SendDlgItemMessageW(window, field_id(index), LB_SETCURSEL, to, 0);
+    show_todo_row(window, index, items);
+}
+
+unsafe fn todo_command(window: HWND, state: &mut FormDialog, id: i32, notification: u32) -> bool {
+    let Some((index, items)) = todo_field(&mut state.form) else {
+        return false;
+    };
+    let row = selected_todo_row(window, index).filter(|row| *row < items.len());
+    match (id, notification, row) {
+        (_, LBN_SELCHANGE, _) if id == field_id(index) => show_todo_row(window, index, items),
+        (TODO_ACTION_ID, CBN_SELCHANGE, Some(row)) => {
+            let choice = SendDlgItemMessageW(window, TODO_ACTION_ID, CB_GETCURSEL, 0, 0);
+            let Some((action, ..)) = usize::try_from(choice).ok().and_then(|choice| TODO_ACTIONS.get(choice)) else {
+                return true;
+            };
+            items[row].action = *action;
+            refresh_todo_row(window, index, items, row);
+            SendDlgItemMessageW(window, field_id(index), LB_SETCURSEL, row, 0);
+            show_todo_row(window, index, items);
+        }
+        (TODO_MESSAGE_ID, EN_CHANGE, Some(row)) if items[row].action == TodoAction::Reword => {
+            items[row].message = handle_text(GetDlgItem(window, TODO_MESSAGE_ID)).replace("\r\n", "\n");
+        }
+        (TODO_UP_ID, BN_CLICKED, Some(row)) if row > 0 => move_todo_row(window, state, row, row - 1),
+        (TODO_DOWN_ID, BN_CLICKED, Some(row)) => move_todo_row(window, state, row, row + 1),
+        _ => return id == field_id(index) || (TODO_ACTION_ID..=TODO_MESSAGE_ID).contains(&id),
+    }
+    true
+}
+
+unsafe extern "system" fn todo_list_keys(list: HWND, message: u32, parameter: WPARAM, data: LPARAM, _: usize, _: usize) -> LRESULT {
+    let dialog = GetParent(list);
+    let send = |id: i32, notification: u32| {
+        SendMessageW(dialog, WM_COMMAND, (id as u32 | (notification << 16)) as usize, GetDlgItem(dialog, id) as isize);
+    };
+    match message {
+        WM_SYSKEYDOWN if parameter == VK_UP as usize => send(TODO_UP_ID, BN_CLICKED),
+        WM_SYSKEYDOWN if parameter == VK_DOWN as usize => send(TODO_DOWN_ID, BN_CLICKED),
+        WM_CHAR => {
+            let Some(action) = char::from_u32(parameter as u32).and_then(TodoAction::from_key) else {
+                return DefSubclassProc(list, message, parameter, data);
+            };
+            let choice = TODO_ACTIONS.iter().position(|(candidate, ..)| *candidate == action).unwrap_or_default();
+            SendDlgItemMessageW(dialog, TODO_ACTION_ID, CB_SETCURSEL, choice, 0);
+            send(TODO_ACTION_ID, CBN_SELCHANGE);
+        }
+        _ => return DefSubclassProc(list, message, parameter, data),
+    }
+    0
+}
+
+fn drag_list_message() -> u32 {
+    static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(wide("commctrl_DragListMsg").as_ptr()) })
+}
+
+unsafe fn todo_drag(window: HWND, state: &mut FormDialog, info: &DRAGLISTINFO) -> isize {
+    let target = LBItemFromPt(info.hWnd, info.ptCursor, 1);
+    match info.uNotification {
+        DL_BEGINDRAG => 1,
+        DL_DRAGGING => {
+            DrawInsert(window, info.hWnd, target);
+            if target < 0 { DL_STOPCURSOR as isize } else { DL_MOVECURSOR as isize }
+        }
+        DL_DROPPED => {
+            DrawInsert(window, info.hWnd, -1);
+            let Some(from) = todo_field(&mut state.form).and_then(|(index, _)| selected_todo_row(window, index)) else {
+                return 0;
+            };
+            if let Ok(to) = usize::try_from(target) {
+                move_todo_row(window, state, from, to);
+            }
+            0
+        }
+        _ => {
+            DrawInsert(window, info.hWnd, -1);
+            0
+        }
+    }
 }
 
 unsafe extern "system" fn form_proc(window: HWND, message: u32, parameter: WPARAM, data: LPARAM) -> isize {
@@ -231,6 +389,19 @@ unsafe extern "system" fn form_proc(window: HWND, message: u32, parameter: WPARA
                             SendDlgItemMessageW(window, field_id(index), LB_ADDSTRING, 0, wide(&item.label).as_ptr() as isize);
                             SendDlgItemMessageW(window, field_id(index), LB_SETSEL, item.checked as usize, row as isize);
                         }
+                    }
+                    Field::Todo(items) => {
+                        let list = GetDlgItem(window, field_id(index));
+                        for item in items {
+                            SendMessageW(list, LB_ADDSTRING, 0, todo_row_text(item).as_ptr() as isize);
+                        }
+                        for (_, label, _) in TODO_ACTIONS {
+                            SendDlgItemMessageW(window, TODO_ACTION_ID, CB_ADDSTRING, 0, wide(label).as_ptr() as isize);
+                        }
+                        SendMessageW(list, LB_SETCURSEL, 0, 0);
+                        show_todo_row(window, index, items);
+                        MakeDragList(list);
+                        SetWindowSubclass(list, Some(todo_list_keys), 1, 0);
                     }
                     _ => {}
                 }
@@ -254,12 +425,23 @@ unsafe extern "system" fn form_proc(window: HWND, message: u32, parameter: WPARA
             EndDialog(window, IDCANCEL as isize);
             1
         }
+        _ if message == drag_list_message() && data != 0 => {
+            let Some(state) = (GetWindowLongPtrW(window, GWLP_USERDATA) as *mut FormDialog).as_mut() else {
+                return 0;
+            };
+            let result = todo_drag(window, state, &*(data as *const DRAGLISTINFO));
+            SetWindowLongPtrW(window, DWLP_MSGRESULT as i32, result);
+            1
+        }
         WM_COMMAND => {
             let Some(state) = (GetWindowLongPtrW(window, GWLP_USERDATA) as *mut FormDialog).as_mut() else {
                 return 0;
             };
             let id = (parameter & 0xffff) as i32;
             let notification = (parameter >> 16) as u32;
+            if todo_command(window, state, id, notification) {
+                return 1;
+            }
             match id {
                 IDOK => match read_fields(window, &mut state.form) {
                     Ok(()) => {

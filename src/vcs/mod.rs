@@ -11,6 +11,7 @@ pub mod worktrees;
 pub mod bisect;
 pub mod lfs;
 pub mod media;
+pub mod rebase;
 pub mod submodules;
 mod process;
 pub use process::activity_report;

@@ -12,6 +12,7 @@ pub enum RevisionAction {
     NewBranch,
     Undo,
     RestoreFile,
+    Rebase,
 }
 
 impl RevisionAction {
@@ -25,6 +26,7 @@ impl RevisionAction {
             Self::NewBranch => "Creating branch",
             Self::Undo => "Undoing the last commit",
             Self::RestoreFile => "Restoring file",
+            Self::Rebase => "Rebasing",
         }
     }
 }
@@ -61,6 +63,7 @@ pub enum RevisionRequest {
     NewBranch { name: String, checkout: bool },
     Undo,
     RestoreFile(FileVersion),
+    Rebase(super::rebase::RebaseRequest),
 }
 
 pub fn last_message(repository: &Repository, keys: &[PathBuf]) -> Outcome<String> {
@@ -199,8 +202,10 @@ pub fn replay_preview(repository: &Repository, keys: &[PathBuf], newest_first: &
 }
 
 pub fn apply(repository: &Repository, keys: &[PathBuf], newest_first: &[String], request: &RevisionRequest) -> Outcome<String> {
-    if let RevisionRequest::RestoreFile(version) = request {
-        return restore_file(repository, keys, version);
+    match request {
+        RevisionRequest::RestoreFile(version) => return restore_file(repository, keys, version),
+        RevisionRequest::Rebase(rebase) => return super::rebase::run(repository, keys, rebase),
+        _ => {}
     }
     let first = newest_first.first().ok_or("Select a revision first.")?;
     if repository.kind == ProviderKind::Svn {
@@ -222,7 +227,7 @@ pub fn apply(repository: &Repository, keys: &[PathBuf], newest_first: &[String],
                 checkout()
             }
         }
-        RevisionRequest::RestoreFile(_) => Err("Restore files with restore_file.".into()),
+        RevisionRequest::RestoreFile(_) | RevisionRequest::Rebase(_) => Err("Run this through revisions::apply.".into()),
         RevisionRequest::Undo => {
             let head = git().args(&["rev-parse", "HEAD"]).output()?;
             if String::from_utf8_lossy(&head).trim() != first {
@@ -307,6 +312,6 @@ fn apply_svn(repository: &Repository, keys: &[PathBuf], newest_first: &[String],
             Ok(format!("Copied r{first} to {destination}."))
         }
         RevisionRequest::CherryPick(_) | RevisionRequest::NewBranch { .. } | RevisionRequest::Undo => Err("This needs Git.".into()),
-        RevisionRequest::RestoreFile(_) => Err("Restore files with restore_file.".into()),
+        RevisionRequest::RestoreFile(_) | RevisionRequest::Rebase(_) => Err("Run this through revisions::apply.".into()),
     }
 }

@@ -11,6 +11,7 @@ use crate::settings::SearchBox;
 mod activity;
 use activity::{Indicator, Indicators};
 mod forms;
+mod todo;
 mod menubar;
 use super::{commands, controls::ContextCommand};
 use actions::Operation;
