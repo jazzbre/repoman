@@ -179,12 +179,18 @@ pub struct Browser {
     pub expanded: HashSet<String>,
     pub reference_toggles: HashSet<String>,
     pending_history: HistoryRefresh,
-    seeking_head: bool,
+    sought_revision: Option<SoughtRevision>,
     pub loading_log: bool,
     pub log_error: Option<String>,
     pub generation: u64,
     pub busy: Option<Read>,
     pub error: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum SoughtRevision {
+    Head,
+    Id(String),
 }
 
 impl Default for Browser {
@@ -207,7 +213,7 @@ impl Default for Browser {
             expanded: HashSet::new(),
             reference_toggles: HashSet::new(),
             pending_history: HistoryRefresh::RevisionsAndReferences,
-            seeking_head: false,
+            sought_revision: None,
             loading_log: false,
             log_error: None,
             generation: 0,
@@ -220,7 +226,7 @@ impl Default for Browser {
 impl Browser {
     pub fn show_history(&mut self, scope: HistoryScope) {
         self.page = Page::History;
-        self.seeking_head = false;
+        self.sought_revision = None;
         if self.scope != scope || self.log_error.is_some() {
             self.scope = scope;
             self.compare = None;
@@ -231,7 +237,7 @@ impl Browser {
 
     pub fn search_history(&mut self, search: &str) {
         if *self.search != *search {
-            self.seeking_head = false;
+            self.sought_revision = None;
             self.search = Arc::from(search);
             self.restart_history();
         }
@@ -283,21 +289,29 @@ impl Browser {
     }
 
     pub fn jump_to_head(&mut self) {
+        self.show_history_at(HistoryScope::All, SoughtRevision::Head);
+    }
+
+    pub fn show_history_at(&mut self, scope: HistoryScope, sought: SoughtRevision) {
         self.compare = None;
-        self.show_history(HistoryScope::All);
-        self.seeking_head = true;
+        self.show_history(scope);
+        self.sought_revision = Some(sought);
         if self.pending_history == HistoryRefresh::Idle {
-            self.select_head();
+            self.select_sought_revision();
         }
     }
 
-    fn select_head(&mut self) {
-        let Some(log) = &self.log else {
+    fn select_sought_revision(&mut self) {
+        let (Some(log), Some(sought)) = (&self.log, &self.sought_revision) else {
             return;
         };
-        match log.revisions.iter().position(|revision| revision.head) {
+        let found = log.revisions.iter().position(|revision| match sought {
+            SoughtRevision::Head => revision.head,
+            SoughtRevision::Id(id) => revision.id == *id,
+        });
+        match found {
             Some(row) => {
-                self.seeking_head = false;
+                self.sought_revision = None;
                 self.selected_revisions = vec![row];
                 self.select_revision(Some(row));
             }
@@ -305,7 +319,7 @@ impl Browser {
                 self.limit += HISTORY_PAGE;
                 self.request_log(HistoryRefresh::Revisions);
             }
-            None => self.seeking_head = false,
+            None => self.sought_revision = None,
         }
     }
 
@@ -412,9 +426,7 @@ impl Browser {
                     self.selected_revisions = vec![revision];
                 }
                 self.log = Some(log);
-                if self.seeking_head {
-                    self.select_head();
-                }
+                self.select_sought_revision();
             }
             Ok(ReadResult::Files(files)) => {
                 self.select_file((!files.nodes.is_empty()).then_some(0));
@@ -571,6 +583,18 @@ mod tests {
         browser.select_revision(Some(0));
         browser.accept(&read, Ok(ReadResult::Log(page_of_history(Some(1), false), Vec::new())));
         assert_eq!(browser.revision, Some(0));
+    }
+
+    #[test]
+    fn file_history_selects_the_requested_commit_once_its_page_loads() {
+        let mut browser = Browser::default();
+        let scope = HistoryScope::File("example.txt".into());
+        browser.show_history_at(scope.clone(), SoughtRevision::Id("2".into()));
+        assert!(browser.scope == scope);
+        let read = Read::Log { scope, filter: HistoryFilter::default(), limit: HISTORY_PAGE };
+        browser.accept(&read, Ok(ReadResult::Log(page_of_history(None, false), Vec::new())));
+        assert_eq!(browser.revision, Some(2));
+        assert_eq!(browser.selected_revisions, [2]);
     }
 }
 

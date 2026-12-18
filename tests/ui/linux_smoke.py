@@ -167,6 +167,17 @@ def check_file_restore():
         click(find("Continue"))
         wait_for(lambda: (git / "example.txt").read_text() == content)
         find("Ready  ·  git-demo")
+    click(history_row("Initial commit"))
+    wait_for(lambda: "Initial commit" in selected_history_subjects())
+    right_click(showing(lambda name: name.endswith("example.txt")))
+    click(showing(lambda name: name == "File History"))
+    wait_for(lambda: "Initial commit" in selected_history_subjects()
+             and not any(node.name == "First checkpoint" and node.getState().contains(pyatspi.STATE_SHOWING)
+                         for node in descendants(app)))
+    history_row("Updated example")
+    click(find("All commits"))
+    click(history_row("Updated example"))
+    wait_for(lambda: "Updated example" in selected_history_subjects())
 
 
 def check_image_diff():
@@ -763,7 +774,8 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         assert command("gsettings", "get", "org.gtk.gtk4.Settings.FileChooser", "show-hidden") == "false"
         click(find("Save"))
         config = root / "config" / "repoman"
-        wait_for(lambda: json.loads((config / "workspaces.json").read_text()).get("ssh_keys") == [str(private_key)])
+        wait_for(lambda: (config / "workspaces.json").exists()
+                 and json.loads((config / "workspaces.json").read_text()).get("ssh_keys") == [str(private_key)])
         shortcut("ctrl+q")
         assert process.wait(timeout=10) == 0
         session = json.loads((config / "session.json").read_text())

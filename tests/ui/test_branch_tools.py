@@ -67,6 +67,15 @@ def revision_file_menu(subject):
     return menu_at(ID.REVISION_FILES)
 
 
+def open_file_history(subject, path, rows, selected):
+    menu = revision_file_menu(subject)
+    assert labels(menu)[MENU.History] == "File History", labels(menu)
+    click(menu, MENU.History)
+    wait(lambda: label(ID.SIDEBAR_TITLE) == "File history · " + path, "file history of " + path)
+    wait(lambda: count(ID.HISTORY_LIST) == rows and selected_row(ID.HISTORY_LIST) == selected, "clicked commit selected in file history")
+    wait(lambda: shows_subject(subject), "summary of " + subject)
+
+
 def body():
     git_repository(git, {"a.txt": "one\n"}, "c1")
     g("config", "core.autocrlf", "false")
@@ -160,12 +169,14 @@ def body():
     click(revision_file_menu("c2"), MENU.RestoreFileVersion)
     confirm(answer=IDYES)
     wait(lambda: (git / "a.txt").read_text() == "two\n", "version of the commit restored")
+    open_file_history("c1", "a.txt", 2, 1)
 
     choose(ID.REPOSITORIES, 1)
     ready(svn.name, 1)
     click(revision_file_menu("second"), MENU.RestoreFileParent)
     confirm(answer=IDYES)
     wait(lambda: (svn / "s.txt").read_text() == "first\n", "SVN version before the revision restored")
+    open_file_history("second", "s.txt", 2, 0)
 
 
 test(body)

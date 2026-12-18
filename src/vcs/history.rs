@@ -798,6 +798,7 @@ impl RevisionReader for super::svn::Subversion {
             .to_owned();
         let search_range = filter.options.search_range;
         let (target, newest) = match scope {
+            HistoryScope::File(url) if url.contains("://") => (format!("{url}@HEAD"), "HEAD"),
             HistoryScope::File(path) => (super::svn::target(path), "BASE"),
             _ => (format!("{project_url}@HEAD"), "HEAD"),
         };

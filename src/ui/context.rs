@@ -1,4 +1,4 @@
-use super::browser::{Browser, Comparison, Inspector};
+use super::browser::{Browser, Comparison, Inspector, SoughtRevision};
 use super::controls::{ChecklistItem, FormButton, ContextCommand, Field, Form, Prompt};
 use super::{platform, working_files::WorkingFiles};
 use crate::vcs::{Action, Area, Outcome, ProviderKind, Repository};
@@ -401,6 +401,7 @@ impl ContextSelection {
                 add(CopyBranch, "Copy Path\tCtrl+C".into());
             }
             Target::RevisionFile(request, [this_version, parent_version]) => {
+                add(History, "File History".into());
                 add(Blame, format!("Blame {}", crate::ui::working_files::filename(&request.path)));
                 if this_version.is_some() {
                     add(RestoreFileVersion, "Restore This Version…".into());
@@ -547,6 +548,19 @@ impl ContextSelection {
             _ => "changes".to_owned(),
         };
         format!("{repository}-{subject}.patch")
+    }
+}
+
+fn file_history_path(log: &History, request: &BlameRequest) -> String {
+    if log.root_url.is_empty() {
+        return request.path.clone();
+    }
+    let decoded = |url: &str| crate::vcs::history::percent_decoded(url.trim_end_matches('/'));
+    let project = decoded(&log.project_url);
+    let file = decoded(&request.svn_url);
+    match file.strip_prefix(&project).and_then(|rest| rest.strip_prefix('/')) {
+        Some(working_path) => working_path.to_owned(),
+        None => request.svn_url.clone(),
     }
 }
 
@@ -1592,8 +1606,12 @@ impl Target {
             Some(comparison) => comparison.target,
             None => browser.revision.and_then(|row| log.revisions.get(row)).map(|revision| revision.id.clone()),
         };
+        let comparing = browser.comparison().is_some() && browser.tab == Inspector::Changes;
         let svn_url = if browser.tab == Inspector::Tree && !file.object.is_empty() {
             file.object.clone()
+        }
+        else if comparing {
+            crate::vcs::history::escaped_url(&log.project_url, &file.path)
         }
         else {
             crate::vcs::history::escaped_url(&log.root_url, &file.path)
@@ -1634,6 +1652,12 @@ impl ContextSelection {
                 return Some(ContextStep::Open(submodules::working_directory(&self.repository, &module.path)));
             }
             (Target::RevisionFile(request, _), Blame) => return Some(ContextStep::Blame(self.keys, request.clone())),
+            (Target::RevisionFile(request, _), History) => {
+                let path = file_history_path(browser.log.as_ref()?, request);
+                let sought = request.revision.clone().map_or(SoughtRevision::Head, SoughtRevision::Id);
+                browser.show_history_at(HistoryScope::File(path), sought);
+                return Some(ContextStep::Browse);
+            }
             (Target::Files { files, indices, .. }, Blame | History) => {
                 let file = &files.status.changes[indices[0]];
                 if command == Blame {
@@ -1761,5 +1785,31 @@ impl ContextRequest {
         let listing = inside.iter().map(|changes| format!("{}: {} modified, {} untracked", changes.path, changes.modified, changes.untracked))
             .collect::<Vec<_>>().join("\n");
         Ok(Some(format!("These submodules have their own uncommitted changes:\n\n{listing}\n\nDelete those changes and untracked files, then check out the recorded commits? This cannot be undone.")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn svn_history() -> History {
+        let mut log = History::default();
+        log.root_url = "https://example.com/svn/repo".into();
+        log.project_url = "https://example.com/svn/repo/trunk%20one".into();
+        log
+    }
+
+    fn request(path: &str, svn_url: &str) -> BlameRequest {
+        BlameRequest { path: path.into(), svn_url: svn_url.into(), revision: Some("7".into()) }
+    }
+
+    #[test]
+    fn file_history_uses_the_working_copy_path_when_the_file_is_inside_it() {
+        assert_eq!(file_history_path(&History::default(), &request("src/main.rs", "")), "src/main.rs");
+        let log = svn_history();
+        let inside = request("trunk one/src/a b.txt", "https://example.com/svn/repo/trunk%20one/src/a%20b.txt");
+        assert_eq!(file_history_path(&log, &inside), "src/a b.txt");
+        let outside = request("branches/x/a.txt", "https://example.com/svn/repo/branches/x/a.txt");
+        assert_eq!(file_history_path(&log, &outside), outside.svn_url);
     }
 }
