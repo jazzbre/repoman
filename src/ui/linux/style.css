@@ -33,6 +33,8 @@ button:disabled { background: @rm_field; color: @rm_disabled; }
 .summary { background: @rm_inspect; padding: 10px 20px; }
 .avatar { padding: 10px; font-size: 13pt; border-radius: 3px; }
 .refs { background: @rm_inactive; color: @rm_ink; border-radius: 2px; padding: 0 5px; margin: 3px 0; font-size: 0.9em; }
+.refs.current-ref { font-weight: bold; }
+row.head:not(:selected) { background: @rm_head; }
 .badge { color: white; font-size: 8pt; border-radius: 2px; min-width: 15px; margin: 4px 0; }
 .added { background: #386eac; }
 .modified { background: #a07919; }

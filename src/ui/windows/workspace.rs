@@ -984,6 +984,7 @@ impl Window {
             }
             let history_options = surface.provider.is_some();
             self.visible(HISTORY_MENU, !local_changes && history_options);
+            self.visible(JUMP_TO_HEAD, !local_changes && surface.provider == Some(ProviderKind::Git));
             self.visible(
                 LOAD_MORE,
                 !local_changes && surface.log.as_ref().is_some_and(|log| log.more),
@@ -1090,8 +1091,11 @@ impl Window {
                 let more = surface.log.as_ref().is_some_and(|log| log.more);
                 let search_right = if history_options { width - 44 } else { width - 8 };
                 let title_width = if surface.log.as_ref().is_some_and(|log| log.searched_back_to.is_some()) { 360 } else { 240 };
+                let jump_width = if surface.provider == Some(ProviderKind::Git) { 104 } else { 0 };
                 place(HISTORY_TITLE, side + 9, content_top + 8, title_width, 20);
-                place(HISTORY_SEARCH, side + title_width + 16, content_top + 5, search_right - side - title_width - 16, 23);
+                place(JUMP_TO_HEAD, side + title_width + 12, content_top + 6, jump_width - 8, 21);
+                let search_left = side + title_width + 16 + jump_width;
+                place(HISTORY_SEARCH, search_left, content_top + 5, search_right - search_left, 23);
                 place(HISTORY_MENU, width - 36, content_top + 6, 27, 21);
                 let banner_top = content_top + HISTORY_HEADER_HEIGHT;
                 let mut button_right = width - 8;

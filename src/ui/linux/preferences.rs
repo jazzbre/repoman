@@ -96,8 +96,18 @@ impl Desktop {
             ("selected", theme.selected),
             ("disabled", theme.disabled),
             ("inspect", theme.inspect),
+            ("head", theme.head_row()),
         ] {
             css.push_str(&format!("@define-color rm_{name} {};\n", color(value)));
+        }
+        for (kind, class) in REFERENCE_LABEL_CLASSES {
+            let chip = theme.reference_chip(kind);
+            css.push_str(&format!(
+                ".refs.{class} {{ background: {}; color: {}; border: 1px solid {}; }}\n",
+                color(chip.fill),
+                color(chip.ink),
+                color(chip.border)
+            ));
         }
         css.push_str(
             &include_str!("style.css")

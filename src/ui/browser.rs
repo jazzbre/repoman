@@ -179,6 +179,7 @@ pub struct Browser {
     pub expanded: HashSet<String>,
     pub reference_toggles: HashSet<String>,
     pending_history: HistoryRefresh,
+    seeking_head: bool,
     pub loading_log: bool,
     pub log_error: Option<String>,
     pub generation: u64,
@@ -206,6 +207,7 @@ impl Default for Browser {
             expanded: HashSet::new(),
             reference_toggles: HashSet::new(),
             pending_history: HistoryRefresh::RevisionsAndReferences,
+            seeking_head: false,
             loading_log: false,
             log_error: None,
             generation: 0,
@@ -218,6 +220,7 @@ impl Default for Browser {
 impl Browser {
     pub fn show_history(&mut self, scope: HistoryScope) {
         self.page = Page::History;
+        self.seeking_head = false;
         if self.scope != scope || self.log_error.is_some() {
             self.scope = scope;
             self.compare = None;
@@ -228,6 +231,7 @@ impl Browser {
 
     pub fn search_history(&mut self, search: &str) {
         if *self.search != *search {
+            self.seeking_head = false;
             self.search = Arc::from(search);
             self.restart_history();
         }
@@ -276,6 +280,33 @@ impl Browser {
         }
         self.log_error = None;
         self.error = None;
+    }
+
+    pub fn jump_to_head(&mut self) {
+        self.compare = None;
+        self.show_history(HistoryScope::All);
+        self.seeking_head = true;
+        if self.pending_history == HistoryRefresh::Idle {
+            self.select_head();
+        }
+    }
+
+    fn select_head(&mut self) {
+        let Some(log) = &self.log else {
+            return;
+        };
+        match log.revisions.iter().position(|revision| revision.head) {
+            Some(row) => {
+                self.seeking_head = false;
+                self.selected_revisions = vec![row];
+                self.select_revision(Some(row));
+            }
+            None if log.more && self.search.is_empty() => {
+                self.limit += HISTORY_PAGE;
+                self.request_log(HistoryRefresh::Revisions);
+            }
+            None => self.seeking_head = false,
+        }
     }
 
     pub fn select_revision(&mut self, revision: Option<usize>) {
@@ -381,6 +412,9 @@ impl Browser {
                     self.selected_revisions = vec![revision];
                 }
                 self.log = Some(log);
+                if self.seeking_head {
+                    self.select_head();
+                }
             }
             Ok(ReadResult::Files(files)) => {
                 self.select_file((!files.nodes.is_empty()).then_some(0));
@@ -512,6 +546,31 @@ mod tests {
         browser.show_history(HistoryScope::File("example.txt".into()));
         browser.after_action(Action::Branch(BranchAction::Switch));
         assert!(browser.scope == HistoryScope::File("example.txt".into()));
+    }
+
+    fn page_of_history(head_row: Option<usize>, more: bool) -> Arc<History> {
+        let mut log = History::default();
+        log.revisions = (0..3)
+            .map(|index| crate::vcs::history::Revision { id: index.to_string(), head: head_row == Some(index), ..Default::default() })
+            .collect();
+        log.more = more;
+        Arc::new(log)
+    }
+
+    #[test]
+    fn jump_to_head_loads_older_pages_until_the_checked_out_commit_appears() {
+        let mut browser = Browser::default();
+        let read = Read::Log { scope: HistoryScope::All, filter: HistoryFilter::default(), limit: HISTORY_PAGE };
+        browser.accept(&read, Ok(ReadResult::Log(page_of_history(None, true), Vec::new())));
+        browser.jump_to_head();
+        assert_eq!(browser.limit, 2 * HISTORY_PAGE);
+        assert!(browser.wanted_log(crate::vcs::ProviderKind::Git, HistoryOptions::default()).is_some());
+        browser.accept(&read, Ok(ReadResult::Log(page_of_history(Some(2), false), Vec::new())));
+        assert_eq!(browser.revision, Some(2));
+        assert_eq!(browser.selected_revisions, [2]);
+        browser.select_revision(Some(0));
+        browser.accept(&read, Ok(ReadResult::Log(page_of_history(Some(1), false), Vec::new())));
+        assert_eq!(browser.revision, Some(0));
     }
 }
 

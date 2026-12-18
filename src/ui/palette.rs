@@ -2,6 +2,21 @@ pub(crate) const fn rgb(red: u32, green: u32, blue: u32) -> u32 {
     red | (green << 8) | (blue << 16)
 }
 
+pub(crate) fn blend(color: u32, background: u32, background_share: u32) -> u32 {
+    let channel = |shift: u32| {
+        let from = (color >> shift) & 0xFF;
+        let to = (background >> shift) & 0xFF;
+        ((from * (255 - background_share) + to * background_share) / 255) << shift
+    };
+    channel(0) | channel(8) | channel(16)
+}
+
+pub(crate) struct ChipStyle {
+    pub fill: u32,
+    pub border: u32,
+    pub ink: u32,
+}
+
 pub(crate) struct Palette {
     pub chrome: u32,
     pub canvas: u32,
@@ -81,3 +96,19 @@ pub(crate) static REPO: Palette = Palette {
     added_line: rgb(33, 76, 68),
     removed_line: rgb(87, 53, 68),
 };
+
+impl Palette {
+    pub(crate) fn head_row(&self) -> u32 {
+        blend(self.accent, self.canvas, 195)
+    }
+
+    pub(crate) fn reference_chip(&self, kind: crate::vcs::history::LabelKind) -> ChipStyle {
+        use crate::vcs::history::LabelKind;
+        match kind {
+            LabelKind::Current => ChipStyle { fill: self.accent, border: self.accent, ink: self.canvas },
+            LabelKind::Branch => ChipStyle { fill: self.inactive_selection, border: self.inactive_selection, ink: self.ink },
+            LabelKind::Remote => ChipStyle { fill: self.canvas, border: self.edge, ink: self.muted },
+            LabelKind::Tag => ChipStyle { fill: self.button, border: self.button, ink: self.ink },
+        }
+    }
+}

@@ -2,7 +2,8 @@ use super::*;
 use crate::vcs::bisect::BisectMark;
 use crate::ui::browser::{FilePage, Inspector, Page};
 use crate::ui::diff::LineKind;
-use crate::vcs::history::History;
+use crate::vcs::history::{History, LabelKind};
+use crate::ui::palette::blend;
 
 
 
@@ -250,14 +251,6 @@ pub(super) fn visible_activity(activity: &[Option<Instant>], index: usize) -> Op
     activity.get(index).copied().flatten().filter(|started| started.elapsed() >= crate::ui::activity::DELAY)
 }
 
-fn blend(color: u32, background: u32, background_share: u32) -> u32 {
-    let channel = |shift: u32| {
-        let from = (color >> shift) & 0xFF;
-        let to = (background >> shift) & 0xFF;
-        ((from * (255 - background_share) + to * background_share) / 255) << shift
-    };
-    channel(0) | channel(8) | channel(16)
-}
 
 pub(super) unsafe fn spinner(dc: HDC, color: u32, background: u32, x: i32, y: i32, radius: i32, dot_radius: i32, started: Instant) {
     for (dx, dy, fade) in crate::ui::activity::dots(started.elapsed()) {
@@ -451,6 +444,9 @@ pub(super) unsafe fn draw_row(window: HWND, control: i32, draw: &NMLVCUSTOMDRAW,
         }
         HISTORY_LIST => {
             if let Some(revision) = data.log.as_ref().and_then(|log| log.revisions.get(row)) {
+                if revision.head && !selected {
+                    fill(dc, rect(0, top, client.right, bottom), colors.head_row());
+                }
                 let graph_colors = [
                     colors.accent,
                     rgb(119, 187, 101),
@@ -497,25 +493,38 @@ pub(super) unsafe fn draw_row(window: HWND, control: i32, draw: &NMLVCUSTOMDRAW,
                     Some(BisectMark::Good) => (colors.added_ink, scale(5)),
                     Some(BisectMark::Bad) => (colors.removed_ink, scale(5)),
                     Some(BisectMark::Skip | BisectMark::Reset) => (colors.disabled, scale(5)),
+                    None if revision.head => (colors.accent, scale(6)),
                     None => (graph_colors[graph.color % 6], scale(3)),
                 };
                 dot(dc, dot_color, lane_x(graph.lane), center_y, dot_radius);
+                if revision.head {
+                    dot(dc, if selected { background } else { colors.head_row() }, lane_x(graph.lane), center_y, scale(3));
+                }
                 x = lane_x(max_lane) + scale(12);
                 let width = client.right;
                 let date_x = width - scale(112);
                 let hash_x = date_x - scale(76);
                 let author_x = hash_x - (width / 7).clamp(scale(80), scale(170));
-                if !revision.refs.is_empty() {
-                    let tag = revision.refs.split(", ").next().unwrap_or("");
-                    let badge_width = (measure(dc, data.fonts.small, tag) + scale(12)).min(scale(140));
-                    let chip = rect(x, top + scale(2), x + badge_width, bottom - scale(2));
-                    fill(dc, chip, colors.inactive_selection);
-                    label(dc, data.fonts.small, colors.ink, tag, chip, DT_CENTER);
-                    x += badge_width + scale(5);
+                let labels_right = author_x - scale(10) - scale(80);
+                for reference in &revision.labels {
+                    if x >= labels_right {
+                        break;
+                    }
+                    let chip_style = colors.reference_chip(reference.kind);
+                    let font = if reference.kind == LabelKind::Current { data.fonts.bold } else { data.fonts.small };
+                    let text = reference.text();
+                    let chip_width = (measure(dc, font, &text) + scale(12)).min(scale(180)).min(labels_right - x);
+                    let chip = rect(x, top + scale(2), x + chip_width, bottom - scale(2));
+                    fill(dc, chip, chip_style.fill);
+                    if chip_style.border != chip_style.fill {
+                        outline(dc, &chip, chip_style.border);
+                    }
+                    label(dc, font, chip_style.ink, &text, rect(chip.left + scale(4), chip.top, chip.right - scale(4), chip.bottom), DT_CENTER);
+                    x += chip_width + scale(5);
                 }
                 label(
                     dc,
-                    if selected {
+                    if selected || revision.head {
                         data.fonts.bold
                     }
                     else {

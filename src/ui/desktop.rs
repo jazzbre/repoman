@@ -800,6 +800,7 @@ impl Desktop {
             FILE_FILTER,
             HISTORY_SEARCH,
             HISTORY_MENU,
+            JUMP_TO_HEAD,
             REFS,
             SPLIT_OLD,
             SPLIT_NEW,
@@ -1505,6 +1506,12 @@ impl Desktop {
                 browser.limit += HISTORY_PAGE;
                 browser.reload_history();
             }
+            JUMP_TO_HEAD => {
+                if repository.kind != ProviderKind::Git {
+                    return;
+                }
+                browser.jump_to_head();
+            }
             FILE_OPEN => {
                 let Some(node) = browser
                     .file
@@ -1760,7 +1767,7 @@ impl Desktop {
                 self.edit_keys(scope, None);
             }
             LOCAL_PAGE | HISTORY_PAGE_BUTTON | REFLOG_PAGE | REFS | REF_FILTER | TAB_COMMIT | TAB_CHANGES
-            | TAB_TREE | FILE_OPEN | LOAD_MORE | DIFF_MODE => self.navigate_browser(id),
+            | TAB_TREE | FILE_OPEN | LOAD_MORE | DIFF_MODE | JUMP_TO_HEAD => self.navigate_browser(id),
             LFS_CONTENT => {
                 let (Some(repository), Some(preview)) = (self.active(), self.window.media_preview()) else {
                     return;

@@ -1491,6 +1491,9 @@ impl Window {
                             return Some(Event::Command(FILE_OPEN))
                         }
                         VK_F5 => return Some(Event::Command(REFRESH)),
+                        0x48 if control && IsWindowVisible(self.control(JUMP_TO_HEAD)) != 0 && self.command_enabled(JUMP_TO_HEAD) => {
+                            return Some(Event::Command(JUMP_TO_HEAD))
+                        }
                         0x46 if control => {
                             let search = [HISTORY_SEARCH, FILE_FILTER].into_iter().find(|&id| {
                                 IsWindowVisible(self.control(id)) != 0 && self.command_enabled(id)

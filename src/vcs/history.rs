@@ -23,9 +23,38 @@ pub struct Revision {
     pub email: String,
     pub date: String,
     pub refs: String,
+    pub labels: Vec<ReferenceLabel>,
+    pub head: bool,
     pub subject: String,
     pub body: String,
     pub graph: GraphRow,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LabelKind {
+    Current,
+    #[default]
+    Branch,
+    Remote,
+    Tag,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ReferenceLabel {
+    pub kind: LabelKind,
+    pub name: String,
+    pub counts: String,
+}
+
+impl ReferenceLabel {
+    pub fn text(&self) -> String {
+        if self.counts.is_empty() {
+            self.name.clone()
+        }
+        else {
+            format!("{}  {}", self.name, self.counts)
+        }
+    }
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -245,7 +274,9 @@ fn next_revision<'a>(id: &str, fields: &mut impl Iterator<Item = &'a str>) -> Ou
     let author = field()?.into();
     let email = field()?.into();
     let date = field()?.into();
-    let refs = field()?.replace("HEAD -> ", "");
+    let decoration = field()?;
+    let head = decoration == "HEAD" || decoration.starts_with("HEAD -> ") || decoration.starts_with("HEAD, ");
+    let refs = decoration.replace("HEAD -> ", "");
     let (subject, body) = message_parts(field()?);
     Ok(Revision {
         id: id.into(),
@@ -254,10 +285,59 @@ fn next_revision<'a>(id: &str, fields: &mut impl Iterator<Item = &'a str>) -> Ou
         email,
         date,
         refs,
+        labels: Vec::new(),
+        head,
         subject,
         body,
         graph: GraphRow::default(),
     })
+}
+
+fn tracking_counts(upstream: &super::branches::Upstream) -> String {
+    let mut counts = String::new();
+    if upstream.behind > 0 {
+        let _ = write!(counts, "↓{}", upstream.behind);
+    }
+    if upstream.ahead > 0 {
+        if !counts.is_empty() {
+            counts.push(' ');
+        }
+        let _ = write!(counts, "↑{}", upstream.ahead);
+    }
+    counts
+}
+
+pub(super) fn reference_labels(refs: &str, head: bool, references: &[Reference]) -> Vec<ReferenceLabel> {
+    let current = references.iter().find(|reference| reference.current);
+    let current_upstream = current.and_then(|reference| reference.upstream.as_ref());
+    let mut labels: Vec<ReferenceLabel> = refs
+        .split(", ")
+        .filter(|name| !name.is_empty())
+        .filter_map(|name| {
+            if let Some(tag) = name.strip_prefix("tag: ") {
+                return Some(ReferenceLabel { kind: LabelKind::Tag, name: tag.into(), counts: String::new() });
+            }
+            let reference = references.iter().find(|reference| reference.name == name && reference.group != "Tags");
+            if reference.is_some_and(|reference| reference.symbolic) {
+                return None;
+            }
+            let is_current = head && (name == "HEAD" || current.is_some_and(|branch| branch.name == name));
+            let is_remote = reference.is_some_and(|reference| reference.group == "Remotes");
+            let (kind, counts) = if is_current {
+                (LabelKind::Current, current.and_then(|branch| branch.upstream.as_ref()).map(tracking_counts).unwrap_or_default())
+            }
+            else if is_remote {
+                let behind = current_upstream.filter(|upstream| upstream.name == name && upstream.behind > 0);
+                (LabelKind::Remote, behind.map(|upstream| format!("↓{}", upstream.behind)).unwrap_or_default())
+            }
+            else {
+                (LabelKind::Branch, reference.and_then(|reference| reference.upstream.as_ref()).map(tracking_counts).unwrap_or_default())
+            };
+            Some(ReferenceLabel { kind, name: name.into(), counts })
+        })
+        .collect();
+    labels.sort_by_key(|label| label.kind != LabelKind::Current);
+    labels
 }
 
 fn revision_matches(pattern: &regex::Regex, revision: &Revision) -> bool {
@@ -507,6 +587,7 @@ impl RevisionReader for super::git::Git {
             if reflog {
                 for revision in &mut revisions {
                     let message = if revision.body.is_empty() { revision.subject.clone() } else { format!("{}\n\n{}", revision.subject, revision.body) };
+                    revision.head = false;
                     revision.subject = std::mem::take(&mut revision.refs);
                     revision.body = message;
                 }
@@ -517,6 +598,9 @@ impl RevisionReader for super::git::Git {
         }
         let more = revisions.len() > limit;
         revisions.truncate(limit);
+        for revision in &mut revisions {
+            revision.labels = reference_labels(&revision.refs, revision.head, &references);
+        }
         if searching.is_none() && !reflog {
             graph_rows(&mut revisions);
         }
@@ -968,4 +1052,61 @@ pub fn percent_decoded(text: &str) -> String {
         }
     }
     String::from_utf8_lossy(&decoded).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn references() -> Vec<Reference> {
+        [
+            "refs/heads/master\t*\t\torigin/master\torigin\trefs/heads/master\trefs/remotes/origin/master\tahead 1, behind 3",
+            "refs/heads/feature\t \t\torigin/feature\torigin\trefs/heads/feature\trefs/remotes/origin/feature\tbehind 2",
+            "refs/remotes/origin/master\t \t\t\t\t\t\t",
+            "refs/remotes/origin/HEAD\t \trefs/remotes/origin/master\t\t\t\t\t",
+            "refs/tags/v1\t \t\t\t\t\t\t",
+        ]
+        .into_iter()
+        .filter_map(super::super::branches::parse_reference)
+        .collect()
+    }
+
+    fn summary(labels: &[ReferenceLabel]) -> Vec<(LabelKind, String)> {
+        labels.iter().map(|label| (label.kind, label.text())).collect()
+    }
+
+    #[test]
+    fn checked_out_branch_leads_labels_with_tracking_counts() {
+        let references = references();
+        let mut fields = "\0a\0a@example.com\02026-01-01\0HEAD -> master, tag: v1, origin/HEAD\0Subject".split('\0');
+        let revision = next_revision("1", &mut fields).unwrap();
+        assert!(revision.head);
+        assert_eq!(revision.refs, "master, tag: v1, origin/HEAD");
+        assert_eq!(
+            summary(&reference_labels(&revision.refs, revision.head, &references)),
+            [(LabelKind::Current, "master  ↓3 ↑1".to_owned()), (LabelKind::Tag, "v1".to_owned())]
+        );
+    }
+
+    #[test]
+    fn upstream_ahead_of_head_shows_how_far_behind_the_branch_is() {
+        let references = references();
+        let labels = reference_labels("feature, origin/master", false, &references);
+        assert_eq!(
+            summary(&labels),
+            [(LabelKind::Branch, "feature  ↓2".to_owned()), (LabelKind::Remote, "origin/master  ↓3".to_owned())]
+        );
+    }
+
+    #[test]
+    fn detached_head_is_the_current_label() {
+        let mut fields = "\0a\0a@example.com\02026-01-01\0HEAD, origin/master\0Subject".split('\0');
+        let revision = next_revision("1", &mut fields).unwrap();
+        assert!(revision.head);
+        let detached: Vec<Reference> = references().into_iter().map(|reference| Reference { current: false, ..reference }).collect();
+        let labels = reference_labels(&revision.refs, revision.head, &detached);
+        assert_eq!(summary(&labels), [(LabelKind::Current, "HEAD".to_owned()), (LabelKind::Remote, "origin/master".to_owned())]);
+        let mut fields = "\0a\0a@example.com\02026-01-01\0HEADS-UP\0Subject".split('\0');
+        assert!(!next_revision("1", &mut fields).unwrap().head);
+    }
 }

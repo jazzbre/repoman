@@ -184,6 +184,37 @@ def check_image_diff():
     find("Ready  ·  svn-demo")
 
 
+def list_item_of(node):
+    while node is not None and node.getRoleName() != "list item":
+        node = node.parent
+    return node
+
+
+def history_row(subject):
+    return wait_for(lambda: next((node for node in descendants(app) if node.name == subject
+                                  and node.getState().contains(pyatspi.STATE_SHOWING) and list_item_of(node) is not None), None))
+
+
+def selected_history_subjects():
+    return [node.name for node in descendants(app) if node.getRoleName() == "label"
+            and (item := list_item_of(node)) is not None and item.getState().contains(pyatspi.STATE_SELECTED)]
+
+
+def check_current_commit():
+    head = command("git", "log", "-1", "--format=%s", cwd=git)
+    branch = command("git", "branch", "--show-current", cwd=git)
+    click(find("All commits"))
+    click(history_row("Rebase first"))
+    wait_for(lambda: "Rebase first" in selected_history_subjects())
+    click(find("Jump to HEAD"))
+    wait_for(lambda: head in selected_history_subjects())
+    showing(lambda name: name == branch or name.startswith(branch + "  "))
+    click(history_row("Rebase first"))
+    wait_for(lambda: head not in selected_history_subjects())
+    shortcut("ctrl+h")
+    wait_for(lambda: head in selected_history_subjects())
+
+
 def check_rebase():
     def git_command(*args):
         return command("git", "-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", *args, cwd=git)
@@ -212,14 +243,6 @@ def check_rebase():
     wait_for(lambda: subjects()[:3] == ["Rebase two", "Rebase one", "Base extra"])
     find("Ready  ·  git-demo")
     click(find("All commits"))
-    def history_row(subject):
-        def in_list(node):
-            while node is not None and node.getRoleName() != "list item":
-                node = node.parent
-            return node is not None
-        return wait_for(lambda: next((node for node in descendants(app) if node.name == subject
-                                      and node.getState().contains(pyatspi.STATE_SHOWING) and in_list(node)), None))
-
     click(history_row("Rebase one"))
     right_click(history_row("Rebase one"))
     click(find("Interactive Rebase 'rebase-demo' from Here…"))
@@ -678,6 +701,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         wait_for(lambda: command("git", "branch", "--show-current", cwd=git) == "feature")
         find("Ready  ·  git-demo")
         check_rebase()
+        check_current_commit()
         click(find("Refresh"))
         click(find("svn-demo"))
         find("Working copy  (1)")
@@ -859,7 +883,7 @@ esac
         find("Ready  ·  common")
         wait_for(lambda: any(node.name.endswith("linked  topic") for node in descendants(app)))
         assert not any(node.name.endswith(f"common  {branch}") for node in descendants(app))
-        print("Menus, context actions, branch cleanup, file restore, rebase, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, history, checkout, shortcuts, hidden SSH keys, settings, session restoration and tool detection passed")
+        print("Menus, context actions, branch cleanup, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, history, checkout, shortcuts, hidden SSH keys, settings, session restoration and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():

@@ -1,5 +1,13 @@
 use super::*;
 use crate::ui::{conflicts, diff};
+use crate::vcs::history::LabelKind;
+
+pub(super) const REFERENCE_LABEL_CLASSES: [(LabelKind, &str); 4] = [
+    (LabelKind::Current, "current-ref"),
+    (LabelKind::Branch, "branch-ref"),
+    (LabelKind::Remote, "remote-ref"),
+    (LabelKind::Tag, "tag-ref"),
+];
 
 pub(super) fn tool(name: &str, icon: &str, clicked: impl Fn() + 'static) -> gtk::Button {
     let control = button(name, clicked);
@@ -206,19 +214,33 @@ pub(super) fn revision_row(log: Arc<History>, index: usize) -> gtk::Box {
             ctx.line_to(x(graph.lane), middle);
             let _ = ctx.stroke();
         }
-        ctx.arc(x(graph.lane), middle, 3.2, 0., std::f64::consts::TAU);
-        let _ = ctx.fill();
+        if data.revisions[index].head {
+            ctx.set_line_width(2.4);
+            ctx.arc(x(graph.lane), middle, 4.8, 0., std::f64::consts::TAU);
+            let _ = ctx.stroke();
+        }
+        else {
+            ctx.arc(x(graph.lane), middle, 3.2, 0., std::f64::consts::TAU);
+            let _ = ctx.fill();
+        }
     });
     row.append(&graph);
     if let Some(mark) = log.bisect.as_ref().and_then(|state| state.mark_of(&revision.id)) {
         row.append(&styled(&format!("{mark:?}"), "refs"));
     }
-    if !revision.refs.is_empty() {
-        let refs = styled(&revision.refs, "refs");
-        refs.set_max_width_chars(24);
-        row.append(&refs);
+    for reference in &revision.labels {
+        let chip = styled(&reference.text(), "refs");
+        if let Some((_, class)) = REFERENCE_LABEL_CLASSES.iter().find(|(kind, _)| *kind == reference.kind) {
+            chip.add_css_class(class);
+        }
+        chip.set_max_width_chars(24);
+        chip.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        row.append(&chip);
     }
     let subject = label(&revision.subject);
+    if revision.head {
+        subject.add_css_class("current");
+    }
     subject.set_hexpand(true);
     row.append(&subject);
     for (text, width) in [

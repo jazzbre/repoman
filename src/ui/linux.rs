@@ -958,6 +958,12 @@ impl Pane {
         bottom.append(&pane.inspector);
         let history = column();
         let controls = gtk::Box::new(Horizontal, 4);
+        if git {
+            let jump = gtk::Button::with_label("Jump to HEAD");
+            jump.set_tooltip_text(Some("Select the checked out commit (Ctrl+H)"));
+            pane.bind(&jump, |pane| pane.jump_to_head());
+            controls.append(&jump);
+        }
         controls.append(&pane.search_controls(SearchBox::History, &pane.history_search));
         controls.append(
             &gtk::MenuButton::builder()
@@ -1031,6 +1037,7 @@ impl Pane {
             Key::_3 if control && self.in_history() => self.inspect(Inspector::Commit),
             Key::_4 if control && self.in_history() => self.inspect(Inspector::Changes),
             Key::_5 if control && self.in_history() => self.inspect(Inspector::Tree),
+            Key::h if control => self.jump_to_head(),
             Key::_1 if control => self.local(),
             Key::_2 if control => self.browse(HistoryScope::All),
             Key::f if control => {
@@ -1485,6 +1492,14 @@ impl Pane {
         self.display_history();
     }
 
+    fn jump_to_head(self: &Rc<Self>) {
+        if self.repository.kind != ProviderKind::Git {
+            return;
+        }
+        self.browser.borrow_mut().jump_to_head();
+        self.display_history();
+    }
+
     fn display_history(self: &Rc<Self>) {
         self.stack.set_visible_child_name("history");
         mark(&self.local_button, false);
@@ -1802,7 +1817,10 @@ impl Pane {
             &self.revisions,
             log.revisions.len(),
             browser.revision,
-            move |index, _| {
+            move |index, list_row| {
+                if data.revisions[index].head {
+                    list_row.add_css_class("head");
+                }
                 let row = revision_row(data.clone(), index);
                 let owner = owner.clone();
                 let log = data.clone();

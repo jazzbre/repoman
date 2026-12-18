@@ -113,6 +113,7 @@ pub const BISECT_GOOD: i32 = 171;
 pub const BISECT_BAD: i32 = 172;
 pub const BISECT_SKIP: i32 = 173;
 pub const BISECT_RESET: i32 = 174;
+pub const JUMP_TO_HEAD: i32 = 175;
 pub const REFERENCE_REGEX: i32 = 400;
 pub const RECENT_REFERENCES: i32 = 401;
 pub const RECENT_FILES: i32 = 402;
