@@ -266,6 +266,26 @@ pub enum SequenceStep {
     Continue,
     Skip,
     Abort,
+    DiscardAndAbort,
+}
+
+const CHANGED_SINCE_START: &str = "Changed since it started:";
+
+pub fn abort_blocked_error(error: &str, paths: &[String]) -> String {
+    format!("{error}\n{CHANGED_SINCE_START}\n{}", paths.join("\n"))
+}
+
+pub fn abort_blocked_by(error: &str) -> Option<Vec<String>> {
+    let (_, listing) = error.split_once(CHANGED_SINCE_START)?;
+    let paths: Vec<String> = listing.lines().filter(|line| !line.is_empty()).map(str::to_owned).collect();
+    (!paths.is_empty()).then_some(paths)
+}
+
+#[test]
+fn abort_blockers_survive_the_error_text() {
+    let error = abort_blocked_error("fatal: Could not reset index file to revision 'HEAD'.", &["a.h".into(), "dir/b.h".into()]);
+    assert_eq!(abort_blocked_by(&error), Some(vec!["a.h".to_owned(), "dir/b.h".to_owned()]));
+    assert_eq!(abort_blocked_by("fatal: other"), None);
 }
 
 pub const CONFLICT_STATUSES: [&str; 8] = [
@@ -373,6 +393,7 @@ impl Action {
             Self::Sequence(SequenceStep::Continue) => "Continuing",
             Self::Sequence(SequenceStep::Skip) => "Skipping commit",
             Self::Sequence(SequenceStep::Abort) => "Aborting",
+            Self::Sequence(SequenceStep::DiscardAndAbort) => "Discarding later changes and aborting",
             Self::Branch(action) => action.progress(),
             Self::Submodule(action) => action.progress(),
             Self::Revision(action) => action.progress(),

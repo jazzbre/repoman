@@ -343,7 +343,22 @@ pub(super) fn sequence_question(repository: &Repository, step: crate::vcs::Seque
             "Abort and return {} to the state before it started? Resolved conflicts are lost.",
             repository.name()
         )),
+        DiscardAndAbort => None,
     }
+}
+
+pub(super) fn discard_and_abort_question(paths: &[String]) -> String {
+    const SHOWN: usize = 10;
+    let mut listing: Vec<&str> = paths.iter().take(SHOWN).map(String::as_str).collect();
+    let more = paths.len().saturating_sub(SHOWN);
+    let more_line = format!("and {more} more");
+    if more > 0 {
+        listing.push(&more_line);
+    }
+    format!(
+        "Abort can't finish because these files changed after it started:\n\n{}\n\nDiscard those changes and abort? They cannot be recovered.",
+        listing.join("\n")
+    )
 }
 
 pub(super) fn push_after_commit(

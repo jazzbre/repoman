@@ -227,14 +227,41 @@ impl Provider for Git {
                     (SequenceStep::Skip, _) => {
                         command().without_editor().args(&[name, "--skip"]).output()?;
                     }
-                    (SequenceStep::Abort, _) => {
-                        command().args(&[name, "--abort"]).output()?;
+                    (SequenceStep::Abort | SequenceStep::DiscardAndAbort, _) => {
+                        let changed_since_start = || -> Outcome<Vec<String>> {
+                            let names = |arguments: &[&str]| -> Outcome<Vec<String>> {
+                                let output = command().args(&["diff", "--name-only", "-z"]).args(arguments).output()?;
+                                Ok(String::from_utf8_lossy(&output).split_terminator('\0').map(str::to_owned).collect())
+                            };
+                            let unmerged = names(&["--diff-filter=U"])?;
+                            let edited = names(&[])?;
+                            Ok(names(&["--cached"])?.into_iter()
+                                .filter(|path| edited.contains(path) && !unmerged.contains(path))
+                                .collect())
+                        };
+                        if step == SequenceStep::DiscardAndAbort {
+                            let paths = changed_since_start()?;
+                            if !paths.is_empty() {
+                                let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+                                command().args(&["checkout", "--"]).args(&paths).output()?;
+                            }
+                        }
+                        if let Err(error) = command().args(&[name, "--abort"]).output() {
+                            let paths = changed_since_start().unwrap_or_default();
+                            return Err(if paths.is_empty() || step == SequenceStep::DiscardAndAbort {
+                                error
+                            }
+                            else {
+                                super::abort_blocked_error(&error, &paths)
+                            });
+                        }
                     }
                 }
                 Ok(match step {
                     SequenceStep::Continue => "Continued.",
                     SequenceStep::Skip => "Skipped the commit.",
                     SequenceStep::Abort => "Aborted.",
+                    SequenceStep::DiscardAndAbort => "Discarded the later changes and aborted.",
                 }
                 .into())
             }

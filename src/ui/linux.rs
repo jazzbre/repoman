@@ -1261,6 +1261,16 @@ impl Pane {
                                     pane.confirm("Switching branches would overwrite local changes. Stash them, switch, and reapply them?", "Stash and switch", retry);
                                 }
                             }
+                            Err(error) if action == Some(Action::Sequence(crate::vcs::SequenceStep::Abort)) && pane.root.is_mapped()
+                                && crate::vcs::abort_blocked_by(&error).is_some() =>
+                            {
+                                let paths = crate::vcs::abort_blocked_by(&error).unwrap_or_default();
+                                let target = pane.clone();
+                                pane.error(error);
+                                pane.confirm(&commands::discard_and_abort_question(&paths), "Discard and Abort", move || {
+                                    target.refresh(Some(Action::Sequence(crate::vcs::SequenceStep::DiscardAndAbort)))
+                                });
+                            }
                             Err(error) => {
                                 if action != Some(Action::CleanUp) && crate::vcs::cleanup::left_locked(pane.repository.kind, &error) {
                                     pane.offer_cleanup(action, push);

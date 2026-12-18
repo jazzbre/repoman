@@ -297,7 +297,7 @@ impl RepositoryView {
                 .is_some_and(|state| match step {
                     SequenceStep::Continue => files.conflicts == 0,
                     SequenceStep::Skip => state.kind != SequenceKind::Merge,
-                    SequenceStep::Abort => true,
+                    SequenceStep::Abort | SequenceStep::DiscardAndAbort => true,
                 }),
             (_, Action::Bisect(_)) => self.browser.log.as_ref().is_some_and(|log| log.bisect.is_some()),
             (_, Action::Stash(_)) => {
@@ -2014,7 +2014,15 @@ impl Desktop {
                 return;
             }
             DialogTarget::Sequence(repository, id) => {
-                if self.active().as_ref() == Some(&repository) {
+                if self.active().as_ref() != Some(&repository) {
+                    return;
+                }
+                let view = self.views.get_mut(&repository.root).unwrap();
+                if view.busy_reading() {
+                    view.queued_write = Some(QueuedWrite::Toolbar(id));
+                    self.controls();
+                }
+                else {
                     self.apply(id);
                 }
                 return;
@@ -2116,6 +2124,7 @@ impl Desktop {
             CONTINUE_SEQUENCE => Action::Sequence(SequenceStep::Continue),
             SKIP_SEQUENCE => Action::Sequence(SequenceStep::Skip),
             ABORT_SEQUENCE => Action::Sequence(SequenceStep::Abort),
+            DISCARD_AND_ABORT => Action::Sequence(SequenceStep::DiscardAndAbort),
             _ => match BISECT_BUTTONS.iter().find(|(button, _)| *button == id) {
                 Some((_, mark)) => Action::Bisect(*mark),
                 None => return,
@@ -2654,6 +2663,7 @@ impl Desktop {
                     view.operation = Operation::Ready;
                 }
                 let mut clean_up_offer = None;
+                let mut discard_offer = None;
                 let restore_undone_message = action == Action::Revision(crate::vcs::revisions::RevisionAction::Undo)
                     && result.is_ok()
                     && view.draft.is_empty()
@@ -2687,6 +2697,9 @@ impl Desktop {
                         if active.as_ref() != Some(&repository.root) {
                             self.notice = view.notice.clone();
                         }
+                        else if action == Action::Sequence(SequenceStep::Abort) && self.dialog.is_none() {
+                            discard_offer = crate::vcs::abort_blocked_by(&error).map(|paths| commands::discard_and_abort_question(&paths));
+                        }
                         else if locked && self.dialog.is_none() {
                             let retry = TOOLBAR_RETRIES.iter().find(|(retried, _)| *retried == action).map(|(_, id)| *id);
                             clean_up_offer = Some((retry, commands::clean_up_question(&repository, Some(action), retry.is_some())));
@@ -2695,6 +2708,9 @@ impl Desktop {
                 }
                 view.browser.after_action(action);
                 let refresh_browser = active.as_ref() == Some(&repository.root);
+                if let Some(question) = discard_offer {
+                    self.prompt(DialogTarget::Sequence(repository.clone(), DISCARD_AND_ABORT), Prompt::Confirm(question));
+                }
                 if let Some((retry, question)) = clean_up_offer {
                     self.prompt(DialogTarget::CleanUp(repository.clone(), retry), Prompt::Confirm(question));
                 }

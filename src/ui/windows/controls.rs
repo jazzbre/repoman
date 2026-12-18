@@ -117,6 +117,7 @@ pub const JUMP_TO_HEAD: i32 = 175;
 pub const CONFLICT_POSITION: i32 = 176;
 pub const CONFLICT_PREVIOUS: i32 = 177;
 pub const CONFLICT_NEXT: i32 = 178;
+pub const DISCARD_AND_ABORT: i32 = 179;
 pub const REFERENCE_REGEX: i32 = 400;
 pub const RECENT_REFERENCES: i32 = 401;
 pub const RECENT_FILES: i32 = 402;

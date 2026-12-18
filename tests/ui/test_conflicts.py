@@ -106,13 +106,21 @@ def abort_restores_the_branch():
     g("push", "-q", "-f", "origin", "master", cwd=local)
     g("fetch", "-q", "origin", cwd=other)
     g("reset", "-q", "--hard", "origin/master", cwd=other)
+    write(other / "merged.txt", "merged cleanly\n")
     diverge("one\nabort mine\nthree\n", "one\nabort theirs\nthree\n")
     before = g("rev-parse", "HEAD", cwd=local)
     pull(rebase=False)
     wait(lambda: (banner() or "").startswith("1 conflict"), "second merge banner")
+    select_first()
+    wait(lambda: label(ID.CONFLICT_POSITION) == "Conflict 1 of 1" and visible(MENU.TakeOurs), "conflict shown before aborting")
+    write(local / "merged.txt", "edited after the merge started\n")
     press(ID.ABORT_SEQUENCE)
     confirm("RepoMan", IDYES)
-    wait(lambda: banner() is None, "aborted")
+    box = dialog("RepoMan")
+    assert "merged.txt" in "\n".join(title(item) for item in descendants(box)), "blocked file listed"
+    answer(box, IDYES)
+    wait(lambda: banner() is None, "aborted after discarding")
+    assert not (local / "merged.txt").exists()
     assert g("rev-parse", "HEAD", cwd=local) == before and g("status", "--porcelain", cwd=local) == ""
 
 

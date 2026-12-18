@@ -563,6 +563,9 @@ def check_conflict(repository):
     run_git("commit", "-qam", "Conflict base")
     run_git("switch", "-qc", "alternate")
     filename.write_text(lines("alternate one", "alternate two"))
+    merged = repository / "merged.txt"
+    merged.write_text("merged cleanly\n")
+    run_git("add", "merged.txt")
     run_git("commit", "-qam", "Other version")
     run_git("switch", "-q", branch)
     filename.write_text(lines("local one", "local two"))
@@ -592,9 +595,12 @@ def check_conflict(repository):
     click(find("Mark as Resolved"))
     wait_for(lambda: run_git("ls-files", "-u") == "")
     wait_for(lambda: any("Ready" in node.name for node in descendants(app)))
+    merged.write_text("edited after the merge started\n")
     click(find("Abort…"))
     click(find("Abort"))
+    click(find("Discard and Abort"))
     wait_for(lambda: not (repository / ".git/MERGE_HEAD").exists())
+    assert not merged.exists()
     find("Unstaged  (0)")
 
 
