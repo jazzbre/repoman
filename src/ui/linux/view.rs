@@ -320,6 +320,12 @@ pub(super) struct Preview {
     pub title: gtk::Label,
     toggle: gtk::Button,
     actions: gtk::Box,
+    conflict_position: gtk::Label,
+    conflict_previous: gtk::Button,
+    conflict_next: gtk::Button,
+    conflict_marks: gtk::DrawingArea,
+    conflict_cursor: Cell<Option<usize>>,
+    owner: RefCell<std::rc::Weak<Pane>>,
     hovered: Cell<Option<(usize, usize)>>,
     stack: gtk::Stack,
     views: [gtk::TextView; 3],
@@ -341,6 +347,17 @@ impl Preview {
         heading.append(&title);
         let actions = gtk::Box::new(Horizontal, 3);
         heading.append(&actions);
+        let conflict_position = label("");
+        let conflict_previous = gtk::Button::from_icon_name("go-up-symbolic");
+        conflict_previous.set_tooltip_text(Some("Previous conflict (Shift+F7)"));
+        conflict_previous.update_property(&[gtk::accessible::Property::Label("Previous conflict")]);
+        let conflict_next = gtk::Button::from_icon_name("go-down-symbolic");
+        conflict_next.set_tooltip_text(Some("Next conflict (F7)"));
+        conflict_next.update_property(&[gtk::accessible::Property::Label("Next conflict")]);
+        for widget in [conflict_position.upcast_ref::<gtk::Widget>(), conflict_previous.upcast_ref(), conflict_next.upcast_ref()] {
+            widget.set_visible(false);
+            heading.append(widget);
+        }
         let content = gtk::Button::new();
         heading.append(&content);
         heading.append(&toggle);
@@ -356,12 +373,25 @@ impl Preview {
                 ("removed", "#482e36", "#ffb5b4"),
                 ("hunk", "#202634", "#bfb4ae"),
                 ("padding", "#171d2a", "#929099"),
+                ("conflict-bar", "#9c7f6f", "#0e1420"),
+                ("conflict-end", "#9c7f6f", "#9c7f6f"),
             ] {
                 buffer.create_tag(Some(name), &[("paragraph-background", &bg), ("foreground", &fg)]);
             }
+            if let Some(tag) = buffer.tag_table().lookup("conflict-bar") {
+                tag.set_weight(700);
+                tag.set_family(Some("Sans"));
+            }
+            if let Some(tag) = buffer.tag_table().lookup("conflict-end") {
+                tag.set_scale(0.25);
+            }
             buffer
         });
-        stack.add_named(&scroll(&views[0]), Some("unified"));
+        let conflict_marks = gtk::DrawingArea::builder().width_request(6).halign(gtk::Align::End).can_target(false).visible(false).build();
+        let unified = gtk::Overlay::new();
+        unified.set_child(Some(&scroll(&views[0])));
+        unified.add_overlay(&conflict_marks);
+        stack.add_named(&unified, Some("unified"));
         let left = scroll(&views[1]);
         let right = scroll(&views[2]);
         left.set_vadjustment(Some(&right.vadjustment()));
@@ -380,6 +410,12 @@ impl Preview {
             title,
             toggle,
             actions,
+            conflict_position,
+            conflict_previous,
+            conflict_next,
+            conflict_marks,
+            conflict_cursor: Cell::new(None),
+            owner: RefCell::default(),
             hovered: Cell::new(None),
             stack,
             buffers,
@@ -456,6 +492,32 @@ impl Preview {
             }
         });
         preview.images.add_controller(drag);
+        for (button, forward) in [(&preview.conflict_previous, false), (&preview.conflict_next, true)] {
+            let weak = Rc::downgrade(&preview);
+            button.connect_clicked(move |_| {
+                if let Some(preview) = weak.upgrade() {
+                    preview.step_conflict(forward);
+                }
+            });
+        }
+        let weak = Rc::downgrade(&preview);
+        preview.conflict_marks.set_draw_func(move |area, context, width, height| {
+            let Some(preview) = weak.upgrade() else {
+                return;
+            };
+            let data = preview.data.borrow();
+            let Some(document) = data.as_ref() else {
+                return;
+            };
+            let _ = area;
+            for (index, (start, end)) in conflicts::overview_marks(&document.conflicts, document.unified.len()).enumerate() {
+                let (red, green, blue) = if preview.conflict_cursor.get() == Some(index) { (0.80, 0.66, 0.57) } else { (0.55, 0.45, 0.40) };
+                context.set_source_rgb(red, green, blue);
+                let top = start * height as f64;
+                context.rectangle(0.0, top, width as f64, (end * height as f64 - top).max(3.0));
+                let _ = context.fill();
+            }
+        });
         let weak = Rc::downgrade(&preview);
         preview.toggle.connect_clicked(move |_| {
             if let Some(preview) = weak.upgrade() {
@@ -468,8 +530,52 @@ impl Preview {
     }
 
     pub fn show(self: &Rc<Self>, data: Option<Arc<FormattedDiff>>) {
+        let count = data.as_ref().map_or(0, |document| document.conflicts.len());
+        let same_file = self.data.borrow().as_ref().zip(data.as_ref()).is_some_and(|(old, new)| !old.conflicts.is_empty() && !new.conflicts.is_empty());
+        self.conflict_cursor.set(match self.conflict_cursor.get() {
+            Some(index) if same_file && count > 0 => Some(index.min(count - 1)),
+            _ => (count > 0).then_some(0),
+        });
         self.data.replace(data);
         self.paint();
+    }
+
+    pub(super) fn has_conflicts(&self) -> bool {
+        self.data.borrow().as_ref().is_some_and(|document| !document.conflicts.is_empty())
+    }
+
+    pub(super) fn step_conflict(self: &Rc<Self>, forward: bool) {
+        let count = self.data.borrow().as_ref().map_or(0, |document| document.conflicts.len());
+        self.conflict_cursor.set(conflicts::step(self.conflict_cursor.get(), count, forward));
+        self.show_conflict_position();
+        self.scroll_to_conflict();
+    }
+
+    fn show_conflict_position(&self) {
+        let count = self.data.borrow().as_ref().map_or(0, |document| document.conflicts.len());
+        let unified = !self.side_by_side.get() || count > 0;
+        let visible = count > 0 && unified;
+        self.conflict_position.set_text(&conflicts::position_text(self.conflict_cursor.get(), count));
+        for widget in [self.conflict_position.upcast_ref::<gtk::Widget>(), self.conflict_previous.upcast_ref(), self.conflict_next.upcast_ref(), self.conflict_marks.upcast_ref()] {
+            widget.set_visible(visible);
+        }
+        self.conflict_marks.queue_draw();
+    }
+
+    fn scroll_to_conflict(self: &Rc<Self>) {
+        let Some(data) = self.data.borrow().clone() else {
+            return;
+        };
+        let Some(block) = self.conflict_cursor.get().and_then(|index| data.conflicts.get(index)) else {
+            return;
+        };
+        if let Some(mut iter) = self.buffers[0].iter_at_line(block.start as i32) {
+            self.views[0].scroll_to_iter(&mut iter, 0.0, true, 0.0, 0.15);
+        }
+        self.clear_actions();
+        if let Some(pane) = self.owner.borrow().upgrade() {
+            self.show_actions(&pane, 0, block.start);
+        }
     }
 
     fn paint(self: &Rc<Self>) {
@@ -480,14 +586,16 @@ impl Preview {
             buffer.set_text("");
         }
         let tree = self.data.borrow().as_ref().is_some_and(|data| data.tree);
-        let split = self.side_by_side.get() && !tree;
+        let conflicted = self.has_conflicts();
+        let split = self.side_by_side.get() && !tree && !conflicted;
+        self.show_conflict_position();
         let preview = self.data.borrow().as_ref().and_then(|document| document.media.clone());
         let action = preview.as_ref().and_then(|item| item.button());
         self.content.set_visible(action.is_some());
         if let Some(label) = action {
             self.content.set_label(label);
         }
-        self.toggle.set_visible(!tree);
+        self.toggle.set_visible(!tree && !conflicted);
         if let Some(media) = preview.filter(|item| item.pictures.is_some()) {
             self.images.update_property(&[gtk::accessible::Property::Label(&media.captions.join("\n"))]);
             self.toggle.set_label(if split { "Wipe" } else { "Side by side" });
@@ -507,6 +615,14 @@ impl Preview {
                 return glib::ControlFlow::Break;
             }
             let end = if split { data.split.rows.len() } else { data.unified.len() };
+            let conflict_line = |line: usize| -> Option<(&str, &str)> {
+                let block = data.conflicts.iter().find(|block| block.lines().contains(&line))?;
+                match block.title_of_line(line) {
+                    Some(title) => Some(("conflict-bar", title)),
+                    None if line == block.end => Some(("conflict-end", "")),
+                    None => None,
+                }
+            };
             let append = |buffer: &gtk::TextBuffer, text: &str, kind: LineKind| {
                 let tag = match kind {
                     LineKind::Added => "added",
@@ -522,6 +638,9 @@ impl Preview {
             };
             for _ in 0..64 {
                 if index == end {
+                    if !data.conflicts.is_empty() {
+                        preview.scroll_to_conflict();
+                    }
                     return glib::ControlFlow::Break;
                 }
                 if split {
@@ -534,6 +653,10 @@ impl Preview {
                         };
                         append(&preview.buffers[side + 1], &format!("{number:>5}  {sign}{}\n", line.text), line.kind);
                     }
+                }
+                else if let Some((tag, title)) = conflict_line(index) {
+                    let buffer = &preview.buffers[0];
+                    buffer.insert_with_tags_by_name(&mut buffer.end_iter(), &format!(" {title}\n"), &[tag]);
                 }
                 else {
                     let (text, kind) = &data.unified[index];
@@ -552,9 +675,9 @@ impl FormattedDiff {
         data.hunks = diff::Hunks::parse(text);
         data
     }
-    pub fn conflict(text: &str) -> Self {
+    pub fn conflict(text: &str, blocks: Vec<conflicts::ConflictBlock>) -> Self {
         let mut data = Self::historical(text, true);
-        data.conflicts = conflicts::parse(text.lines());
+        data.conflicts = blocks;
         for ((_, kind), role) in
             data.unified.iter_mut().zip(conflicts::line_roles(text.lines().count(), &data.conflicts))
         {
@@ -584,6 +707,16 @@ impl Preview {
         clear(&self.actions);
     }
 
+    fn show_actions(&self, pane: &Rc<Pane>, side: usize, line: usize) {
+        let Some(data) = self.data.borrow().clone() else {
+            return;
+        };
+        let in_block = data.conflicts.iter().any(|block| block.lines().contains(&line));
+        let current = self.conflict_cursor.get().and_then(|index| data.conflicts.get(index)).map(|block| block.start);
+        let line = if in_block { line } else { current.unwrap_or(line) };
+        self.file_actions(pane, &self.actions, side, line, &data);
+    }
+
     fn current(&self, source: &Arc<FormattedDiff>) -> bool {
         self.data.borrow().as_ref().is_some_and(|current| Arc::ptr_eq(current, source))
     }
@@ -597,29 +730,18 @@ impl Preview {
         let Some(change) = pane.selected.borrow().clone() else {
             return;
         };
-        if let Some((index, block)) =
-            data.conflicts.iter().enumerate().find(|(_, block)| (block.start..=block.end).contains(&line))
-        {
-            let ours = &block.ours_label;
-            let theirs = &block.theirs_label;
+        if let Some(index) = data.conflicts.iter().position(|block| block.lines().contains(&line)) {
             use conflicts::Pick::*;
-            for (name, pick) in [
-                (format!("Take {ours}"), Ours),
-                (format!("Take {theirs}"), Theirs),
-                (format!("Take Both ({ours} First)"), OursThenTheirs),
-                (format!("Take Both ({theirs} First)"), TheirsThenOurs),
-            ] {
+            for (pick, name) in conflicts::PICKS {
                 let name = match (compact, pick) {
-                    (true, Ours) => "Take ours".into(),
-                    (true, Theirs) => "Take theirs".into(),
-                    (true, OursThenTheirs) => "Take both".into(),
+                    (true, OursThenTheirs) => "Take Both",
                     (true, TheirsThenOurs) => continue,
                     _ => name,
                 };
                 let shown = data.clone();
                 let file = change.path.clone();
                 let target = Rc::downgrade(pane);
-                item(menu, &name, move || {
+                item(menu, name, move || {
                     let Some(target) = target.upgrade().filter(|pane| pane.preview.current(&shown)) else {
                         return;
                     };
@@ -704,21 +826,23 @@ impl Preview {
                 return;
             }
             preview.clear_actions();
-            if let Some(data) = preview.data.borrow().as_ref() {
-                preview.hovered.set(Some((side, line)));
-                preview.file_actions(&pane, &preview.actions, side, line, data);
-            };
+            preview.hovered.set(Some((side, line)));
+            preview.show_actions(&pane, side, line);
         });
         self.views[side].add_controller(motion);
         let owner = Rc::downgrade(self);
         self.buffers[side].connect_cursor_position_notify(move |_| {
             if let Some(preview) = owner.upgrade() {
                 preview.clear_actions();
+                if let Some(pane) = preview.owner.borrow().upgrade() {
+                    preview.show_actions(&pane, side, usize::MAX);
+                }
             }
         });
     }
 
     pub(super) fn bind_context(self: &Rc<Self>, pane: &Rc<Pane>, blame: Option<&gtk::Dialog>) {
+        self.owner.replace(Rc::downgrade(pane));
         let owner = Rc::downgrade(self);
         pane.bind(&self.content, move |pane| {
             let Some(preview) = owner.upgrade().and_then(|view| view.data.borrow().as_ref()?.media.clone()) else {

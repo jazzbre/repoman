@@ -18,6 +18,7 @@ pub use process::activity_report;
 mod svn;
 
 pub use git::open_merge_tool;
+pub use git::conflict_side_name;
 pub use git::UntrustedFolder;
 
 pub fn compile_search(text: &str, regex: bool) -> Result<Option<regex::Regex>, String> {

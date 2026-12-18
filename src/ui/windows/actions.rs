@@ -51,13 +51,9 @@ impl Desktop {
                 (ContextCommand::CopyLinesAsDiff, "Copy as Diff\tCtrl+Shift+C".to_owned(), has_selection && !plain),
                 (ContextCommand::SelectAllLines, "Select All\tCtrl+A".to_owned(), true),
             ];
-            if let Some((ours, theirs)) = self.window.conflict_context(point) {
-                entries.extend([
-                    (ContextCommand::TakeOurs, format!("Take {ours}"), true),
-                    (ContextCommand::TakeTheirs, format!("Take {theirs}"), true),
-                    (ContextCommand::TakeBoth, format!("Take Both ({ours} First)"), true),
-                    (ContextCommand::TakeBothTheirsFirst, format!("Take Both ({theirs} First)"), true),
-                ]);
+            if self.window.conflict_context(point) {
+                let commands = [ContextCommand::TakeOurs, ContextCommand::TakeTheirs, ContextCommand::TakeBoth, ContextCommand::TakeBothTheirsFirst];
+                entries.extend(commands.into_iter().zip(crate::ui::conflicts::PICKS).map(|(command, (_, name))| (command, name.to_owned(), true)));
             }
             let [primary, discard] = view.patch_actions(repository.kind);
             let patch = ((primary, discard) != (None, None) && self.dialog.is_none())

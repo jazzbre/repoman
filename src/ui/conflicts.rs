@@ -12,6 +12,78 @@ pub struct ConflictBlock {
     pub end: usize,
     pub ours_label: String,
     pub theirs_label: String,
+    pub titles: [String; 2],
+}
+
+impl ConflictBlock {
+    pub fn lines(&self) -> std::ops::RangeInclusive<usize> {
+        self.start..=self.end
+    }
+
+    pub fn title_of_line(&self, line: usize) -> Option<&str> {
+        if line == self.start {
+            Some(&self.titles[0])
+        }
+        else if line == self.theirs.start.saturating_sub(1) && line != self.start {
+            Some(&self.titles[1])
+        }
+        else if self.base.as_ref().is_some_and(|base| line + 1 == base.start) {
+            Some("Base")
+        }
+        else {
+            None
+        }
+    }
+}
+
+fn side_title(side: &str, name: &str) -> String {
+    if name.is_empty() {
+        side.to_owned()
+    }
+    else {
+        format!("{side} · {name}")
+    }
+}
+
+pub fn name_sides(blocks: &mut [ConflictBlock], mut side_name: impl FnMut(&str) -> String) {
+    let mut names: Vec<(String, String)> = Vec::new();
+    for block in blocks {
+        let mut name_of = |label: &str| {
+            if let Some((_, name)) = names.iter().find(|(known, _)| known == label) {
+                return name.clone();
+            }
+            let name = side_name(label);
+            names.push((label.to_owned(), name.clone()));
+            name
+        };
+        block.titles = [side_title("Ours", &name_of(&block.ours_label)), side_title("Theirs", &name_of(&block.theirs_label))];
+    }
+}
+
+pub fn step(current: Option<usize>, count: usize, forward: bool) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    Some(match (current, forward) {
+        (None, true) => 0,
+        (None, false) => count - 1,
+        (Some(index), true) => (index + 1) % count,
+        (Some(index), false) => (index + count - 1) % count,
+    })
+}
+
+pub fn position_text(current: Option<usize>, count: usize) -> String {
+    match (current, count) {
+        (_, 0) => String::new(),
+        (Some(index), _) => format!("Conflict {} of {count}", index.min(count - 1) + 1),
+        (None, 1) => "1 conflict".to_owned(),
+        (None, _) => format!("{count} conflicts"),
+    }
+}
+
+pub fn overview_marks(blocks: &[ConflictBlock], line_count: usize) -> impl Iterator<Item = (f64, f64)> + '_ {
+    let total = line_count.max(1) as f64;
+    blocks.iter().map(move |block| (block.start as f64 / total, (block.end + 1) as f64 / total))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +93,13 @@ pub enum Pick {
     OursThenTheirs,
     TheirsThenOurs,
 }
+
+pub const PICKS: [(Pick, &str); 4] = [
+    (Pick::Ours, "Take Ours"),
+    (Pick::Theirs, "Take Theirs"),
+    (Pick::OursThenTheirs, "Take Both (Ours First)"),
+    (Pick::TheirsThenOurs, "Take Both (Theirs First)"),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LineRole {
@@ -61,6 +140,7 @@ pub fn parse<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<ConflictBlock> {
                 base: base.map(|base| base + 1..separator),
                 theirs: separator + 1..index,
                 end: index,
+                titles: [side_title("Ours", ours_label), side_title("Theirs", label)],
                 ours_label: std::mem::take(ours_label),
                 theirs_label: label.to_owned(),
             });
@@ -129,8 +209,12 @@ fn conflict_text(repository: &Repository, relative: &str) -> Outcome<String> {
 pub(super) fn working_diff(repository: &Repository, keys: &[PathBuf], change: &Change) -> Outcome<FormattedDiff> {
     if change.area == Area::Blocked && !change.directory {
         if let Ok(text) = conflict_text(repository, &change.path) {
-            if !parse(text.lines()).is_empty() {
-                return Ok(FormattedDiff::conflict(&text));
+            let mut blocks = parse(text.lines());
+            if !blocks.is_empty() {
+                if repository.kind == crate::vcs::ProviderKind::Git {
+                    name_sides(&mut blocks, |label| crate::vcs::conflict_side_name(repository, keys, label));
+                }
+                return Ok(FormattedDiff::conflict(&text, blocks));
             }
         }
     }
@@ -166,5 +250,36 @@ mod tests {
         let changed = shown.replace("ours", "edited");
         assert!(resolve(&changed, shown, 0, Pick::Theirs).is_err());
         assert_eq!(resolve(shown, shown, 0, Pick::OursThenTheirs).unwrap(), "ours\r\ntheirs\r\n");
+    }
+
+    #[test]
+    fn titles_name_each_side_once_and_mark_header_lines() {
+        let text = "a\n<<<<<<< HEAD\nmine\n||||||| base\nold\n=======\ntheirs\n>>>>>>> 9d8d8dac\nb\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> 9d8d8dac\n";
+        let mut blocks = parse(text.lines());
+        assert_eq!(blocks[0].titles, ["Ours · HEAD".to_owned(), "Theirs · 9d8d8dac".to_owned()]);
+        let mut asked = Vec::new();
+        name_sides(&mut blocks, |label| {
+            asked.push(label.to_owned());
+            if label == "HEAD" { "HEAD (main)".into() } else { "feature".into() }
+        });
+        assert_eq!(asked, ["HEAD", "9d8d8dac"]);
+        assert_eq!(blocks[1].titles, ["Ours · HEAD (main)".to_owned(), "Theirs · feature".to_owned()]);
+        assert_eq!(blocks[0].title_of_line(1), Some("Ours · HEAD (main)"));
+        assert_eq!(blocks[0].title_of_line(5), Some("Theirs · feature"));
+        assert_eq!(blocks[0].title_of_line(3), Some("Base"));
+        assert_eq!(blocks[0].title_of_line(2), None);
+        assert_eq!(blocks[0].title_of_line(7), None);
+    }
+
+    #[test]
+    fn navigation_wraps_and_describes_the_position() {
+        assert_eq!(step(None, 3, true), Some(0));
+        assert_eq!(step(None, 3, false), Some(2));
+        assert_eq!(step(Some(2), 3, true), Some(0));
+        assert_eq!(step(Some(0), 3, false), Some(2));
+        assert_eq!(step(None, 0, true), None);
+        assert_eq!(position_text(Some(1), 3), "Conflict 2 of 3");
+        assert_eq!(position_text(None, 1), "1 conflict");
+        assert_eq!(position_text(None, 0), "");
     }
 }

@@ -374,6 +374,32 @@ pub fn sequence_in_progress(root: &Path) -> Option<InProgress> {
     None
 }
 
+pub fn conflict_side_name(repository: &Repository, keys: &[PathBuf], label: &str) -> String {
+    let read = |arguments: &[&str]| {
+        client(&repository.root, keys).args(arguments).output().ok()
+            .map(|output| String::from_utf8_lossy(&output).trim().to_owned())
+            .filter(|text| !text.is_empty() && text != "undefined")
+    };
+    let branch_of = |revision: &str| {
+        read(&["name-rev", "--name-only", "--no-undefined", "--refs=refs/heads/*", "--refs=refs/remotes/*", "--exclude=refs/remotes/*/HEAD", revision])
+            .map(|name| name.strip_prefix("remotes/").map_or(name.clone(), str::to_owned))
+    };
+    let is_commit_id = label.len() >= 7 && label.len() <= 64 && label.chars().all(|character| character.is_ascii_hexdigit());
+    if label == "HEAD" {
+        let branch = read(&["symbolic-ref", "--short", "-q", "HEAD"]).or_else(|| branch_of("HEAD"));
+        return branch.map_or_else(|| "HEAD".to_owned(), |branch| format!("HEAD ({branch})"));
+    }
+    if is_commit_id {
+        if let Some(branch) = branch_of(label) {
+            return branch;
+        }
+        if let Some(subject) = read(&["log", "-1", "--format=%s", label]) {
+            return format!("{} {subject}", &label[..8]);
+        }
+    }
+    label.to_owned()
+}
+
 pub fn open_merge_tool(repository: &Repository, keys: &[PathBuf], path: &str) -> Outcome<()> {
     let configured = client(&repository.root, keys).args(&["config", "merge.tool"]).output().unwrap_or_default();
     if String::from_utf8_lossy(&configured).trim().is_empty() {

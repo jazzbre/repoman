@@ -1031,6 +1031,9 @@ impl Pane {
                 return self.context_key(ContextCommand::PastePatch)
             }
             Key::F5 => self.refresh(None),
+            Key::F7 if !self.in_history() && self.preview.has_conflicts() => {
+                self.preview.step_conflict(!state.contains(ModifierType::SHIFT_MASK))
+            }
             Key::r if control => self.refresh(None),
             Key::S if control && state.contains(ModifierType::SHIFT_MASK) && !self.in_history() => self.all(false),
             Key::U if control && state.contains(ModifierType::SHIFT_MASK) && !self.in_history() => self.all(true),

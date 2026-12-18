@@ -831,6 +831,7 @@ impl Window {
         for id in [DIFF, SPLIT_OLD, SPLIT_NEW] {
             SetWindowSubclass(self.control(id), Some(patch::diff_pointer), 2, 0);
         }
+        SetWindowSubclass(self.control(DIFF), Some(conflict_view::conflict_overlay), 3, 0);
         SetWindowSubclass(self.control(REPOSITORIES), Some(repository_tab_strip), 1, 0);
         SetWindowSubclass(self.control(WORKSPACE), Some(workspace_selector), 1, 0);
         for field in [MESSAGE, DESCRIPTION] {
@@ -994,6 +995,10 @@ impl Window {
             self.visible(CHIP, commit_summary);
             self.visible(FILES_HEADER, commit_summary);
             self.visible(DIFF_LABEL, local_changes);
+            let conflict = local_changes && surface.diff.as_ref().is_some_and(|document| document.is_conflict());
+            for id in [CONFLICT_POSITION, CONFLICT_PREVIOUS, CONFLICT_NEXT] {
+                self.visible(id, conflict);
+            }
             self.visible(DIFF_HEADER, !commit_summary && !local_changes);
             self.visible(
                 DIFF_MODE,
@@ -1065,13 +1070,17 @@ impl Window {
                     files_edge - side - 1,
                     height - staged_top - 30,
                 );
+                let conflict_width = if surface.diff.as_ref().is_some_and(|document| document.is_conflict()) { 190 } else { 0 };
                 place(
                     DIFF_LABEL,
                     files_edge + 4,
                     content_top + 2,
-                    width - files_edge - 84 - button_width,
+                    width - files_edge - 84 - button_width - conflict_width,
                     24,
                 );
+                place(CONFLICT_POSITION, width - 80 - conflict_width, content_top + 6, 126, 18);
+                place(CONFLICT_PREVIOUS, width - 80 - 56, content_top + 4, 26, 20);
+                place(CONFLICT_NEXT, width - 80 - 28, content_top + 4, 26, 20);
                 place(DIFF_MODE, width - 75, content_top + 4, 68, 20);
                 place(
                     MESSAGE,

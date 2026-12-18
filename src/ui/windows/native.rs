@@ -478,7 +478,7 @@ fn diff_header(appearance: &Appearance) -> String {
         r"{{\rtf1\ansi\deff1{}{}\f1\fs{} ",
         font_table(appearance),
         rtf_color_table(&[colors.ink, colors.added_ink, colors.removed_ink, colors.accent,
-            colors.added_line, colors.removed_line, colors.muted, colors.inactive_selection]),
+            colors.added_line, colors.removed_line, colors.muted, colors.inactive_selection, colors.inspect]),
         appearance.diff_font.points * 2
     )
 }
@@ -493,10 +493,10 @@ enum DocumentKind {
 
 impl FormattedDiff {
     pub fn new(text: &str) -> Self {
-        Self::format(text, DocumentKind::WorkingPatch)
+        Self::format(text, DocumentKind::WorkingPatch, Vec::new())
     }
-    pub fn conflict(text: &str) -> Self {
-        Self::format(text, DocumentKind::Conflict)
+    pub fn conflict(text: &str, conflicts: Vec<ConflictBlock>) -> Self {
+        Self::format(text, DocumentKind::Conflict, conflicts)
     }
     pub fn is_conflict(&self) -> bool {
         !self.conflicts.is_empty()
@@ -513,27 +513,22 @@ impl FormattedDiff {
             else {
                 DocumentKind::RevisionPatch
             },
+            Vec::new(),
         )
     }
-    fn format(text: &str, kind: DocumentKind) -> Self {
+    fn format(text: &str, kind: DocumentKind, conflicts: Vec<ConflictBlock>) -> Self {
         let mut chunks = Vec::new();
         let mut rtf = String::new();
         let mut numbers = None;
         let has_hunks =
             kind == DocumentKind::RevisionPatch && text.lines().any(|line| line.starts_with("@@ "));
-        let conflicts = if kind == DocumentKind::Conflict {
-            crate::ui::conflicts::parse(text.lines())
-        }
-        else {
-            Vec::new()
-        };
         let roles = crate::ui::conflicts::line_roles(text.lines().count(), &conflicts);
         for (line, role) in text.lines().zip(&roles) {
             let marker = line.as_bytes().first();
             let (color, mut background) = match (kind, marker, role) {
                 (DocumentKind::Conflict, _, LineRole::Marker) => (4, 0),
                 (DocumentKind::Conflict, _, LineRole::Ours) => (1, 5),
-                (DocumentKind::Conflict, _, LineRole::Base) => (7, 0),
+                (DocumentKind::Conflict, _, LineRole::Base) => (7, 9),
                 (DocumentKind::Conflict, _, LineRole::Theirs) => (1, 8),
                 (DocumentKind::File | DocumentKind::Conflict, ..) => (1, 0),
                 (_, Some(b'+'), _) => (2, 0),
@@ -673,6 +668,7 @@ pub struct Window {
     pending_moves: Cell<HDWP>,
     list_target_widths: Cell<[i32; workspace::FULL_WIDTH_LISTS.len()]>,
     conflict_block: Cell<Option<usize>>,
+    scroll_to_conflict_when_rendered: bool,
     next_diff_chunk: usize,
     restore_diff_position: Option<TextPosition>,
 }
@@ -752,6 +748,7 @@ impl Window {
                 pending_moves: Cell::new(null_mut()),
                 list_target_widths: Cell::new([0; workspace::FULL_WIDTH_LISTS.len()]),
                 conflict_block: Cell::new(None),
+                scroll_to_conflict_when_rendered: false,
                 next_diff_chunk: 0,
                 restore_diff_position: None,
             };
@@ -1273,11 +1270,24 @@ impl Window {
         {
             return;
         }
+        let conflict_changed = self.displayed_diff.as_ref().is_some_and(|shown| shown.is_conflict()) != document.is_conflict();
         {
             let mut surface = self.surface.borrow_mut();
             surface.diff = Some(document.clone());
             surface.menu_patch_target = None;
             surface.menu_conflict_block = None;
+            let count = document.conflicts.len();
+            surface.conflict_cursor = match surface.conflict_cursor {
+                Some(index) if keep_position && count > 0 => Some(index.min(count - 1)),
+                _ => (count > 0).then_some(0),
+            };
+        }
+        self.scroll_to_conflict_when_rendered = document.is_conflict() && !keep_position;
+        self.show_conflict_position();
+        if conflict_changed {
+            let margin = if document.is_conflict() { workspace::units(self.handle, 8) } else { 0 };
+            self.send(DIFF, EM_SETMARGINS, EC_LEFTMARGIN as usize, margin as isize);
+            self.layout();
         }
         let (split, diff_visible) = {
             let surface = self.surface.borrow();
@@ -1404,6 +1414,9 @@ impl Window {
                 KillTimer(self.handle, DIFF_RENDER_TIMER);
             }
         }
+        if self.next_diff_chunk == document.chunks.len() && std::mem::take(&mut self.scroll_to_conflict_when_rendered) {
+            self.scroll_to_conflict();
+        }
     }
 
     pub fn next_event(&self) -> Option<Event> {
@@ -1491,6 +1504,9 @@ impl Window {
                             return Some(Event::Command(FILE_OPEN))
                         }
                         VK_F5 => return Some(Event::Command(REFRESH)),
+                        VK_F7 if IsWindowVisible(self.control(CONFLICT_NEXT)) != 0 => {
+                            return Some(Event::Command(if GetKeyState(VK_SHIFT as i32) < 0 { CONFLICT_PREVIOUS } else { CONFLICT_NEXT }))
+                        }
                         0x48 if control && IsWindowVisible(self.control(JUMP_TO_HEAD)) != 0 && self.command_enabled(JUMP_TO_HEAD) => {
                             return Some(Event::Command(JUMP_TO_HEAD))
                         }

@@ -41,18 +41,40 @@ def conflict_text():
     return (local / "conflict.txt").read_bytes().replace(b"\r", b"")
 
 
+def line_pixel(needle):
+    bounds = w.RECT()
+    u.GetClientRect(control(ID.DIFF), c.byref(bounds))
+    image = capture(control(ID.DIFF))
+    point = line_point(line_of(needle))
+    origin = w.POINT(0, 0)
+    u.ClientToScreen(control(ID.DIFF), c.byref(origin))
+    return pixel(image, bounds.right - 40, point.y - origin.y)
+
+
 def merge_conflict_resolved_with_theirs():
-    diverge("one\nlocal two\nthree\n", "one\nremote two\nthree\n")
+    diverge("one\nlocal two\nthree\nfour\nfive\nsix\nlocal seven\n", "one\nremote two\nthree\nfour\nfive\nsix\nremote seven\n")
     pull(rebase=False)
     wait(lambda: (banner() or "").startswith("1 conflict"), "merge banner")
     assert not enable(ID.CONTINUE_SEQUENCE) and not visible(ID.SKIP_SEQUENCE)
     select_first()
     wait(lambda: "<<<<<<< HEAD" in diff_text() and visible(ID.DIFF), "conflict view")
     wait(lambda: not visible(ID.SPLIT_NEW), "unified diff forced")
+    wait(lambda: label(ID.CONFLICT_POSITION) == "Conflict 1 of 2" and visible(ID.CONFLICT_NEXT), "conflict navigation")
+    wait(lambda: visible(MENU.TakeOurs) and visible(MENU.TakeTheirs), "take buttons on the current conflict")
+    settled()
+    assert line_pixel("local two") != line_pixel("three"), "ours band fills the line"
+    assert line_pixel("remote two") != line_pixel("three"), "theirs band fills the line"
     shot(main, "conflict-merge.png", [ID.SEQUENCE_LABEL, ID.CHANGES, ID.DIFF])
+    key(control(ID.DIFF), 0x76)
+    wait(lambda: label(ID.CONFLICT_POSITION) == "Conflict 2 of 2", "F7 moves to the next conflict")
+    press(ID.CONFLICT_PREVIOUS)
+    wait(lambda: label(ID.CONFLICT_POSITION) == "Conflict 1 of 2", "previous conflict")
     click(diff_menu_at_line(line_of("local two")), MENU.TakeTheirs)
-    wait(lambda: conflict_text() == b"one\nremote two\nthree\n", "took theirs")
-    wait(lambda: "<<<<<<<" not in diff_text(), "diff refreshed")
+    wait(lambda: b"remote two" in conflict_text() and conflict_text().count(b"<<<<<<<") == 1, "took theirs in the first conflict")
+    wait(lambda: label(ID.CONFLICT_POSITION) == "Conflict 1 of 1", "diff refreshed")
+    press(MENU.TakeTheirs)
+    wait(lambda: conflict_text() == b"one\nremote two\nthree\nfour\nfive\nsix\nremote seven\n", "took theirs with the button")
+    wait(lambda: "<<<<<<<" not in diff_text() and not visible(ID.CONFLICT_NEXT), "diff refreshed")
     select_first()
     click(menu_at(ID.CHANGES), MENU.MarkResolved)
     wait(lambda: (banner() or "").startswith("Ready to continue") and enable(ID.CONTINUE_SEQUENCE), "ready to continue")

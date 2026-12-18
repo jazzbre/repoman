@@ -1768,6 +1768,7 @@ impl Desktop {
             }
             LOCAL_PAGE | HISTORY_PAGE_BUTTON | REFLOG_PAGE | REFS | REF_FILTER | TAB_COMMIT | TAB_CHANGES
             | TAB_TREE | FILE_OPEN | LOAD_MORE | DIFF_MODE | JUMP_TO_HEAD => self.navigate_browser(id),
+            CONFLICT_NEXT | CONFLICT_PREVIOUS => self.window.step_conflict(id == CONFLICT_NEXT),
             LFS_CONTENT => {
                 let (Some(repository), Some(preview)) = (self.active(), self.window.media_preview()) else {
                     return;

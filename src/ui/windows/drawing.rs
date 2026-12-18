@@ -19,6 +19,7 @@ pub(super) struct Surface {
     pub diff: Option<Arc<FormattedDiff>>,
     pub menu_patch_target: Option<(usize, usize)>,
     pub menu_conflict_block: Option<usize>,
+    pub conflict_cursor: Option<usize>,
     pub search_states: [SearchState; 3],
     pub amend: bool,
     pub push_after_commit: bool,
@@ -63,6 +64,7 @@ impl Surface {
             diff: None,
             menu_patch_target: None,
             menu_conflict_block: None,
+            conflict_cursor: None,
             search_states: Default::default(),
             amend: false,
             push_after_commit: false,
@@ -1027,7 +1029,12 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
                     colors.button
                 },
             );
-            label(dc, data.fonts.normal, fg, &text, r, DT_CENTER);
+            let caption = match id {
+                CONFLICT_PREVIOUS => "↑",
+                CONFLICT_NEXT => "↓",
+                _ => &text,
+            };
+            label(dc, data.fonts.normal, fg, caption, r, DT_CENTER);
         }
     }
     if item.itemState & ODS_FOCUS != 0 {
