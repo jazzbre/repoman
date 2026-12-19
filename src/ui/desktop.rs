@@ -4,7 +4,7 @@ use super::controls::*;
 use super::conflicts::{self, Pick};
 use super::working_files::{CollapsedFolders, Refresh, WorkingFiles};
 use super::platform::{self, FormattedDiff, Window};
-use crate::settings::{parse_keys, validate_keys, KeyScope, Appearance, ColorScheme, FileListOptions, FontChoice, LoadedSettings, PullOptions, SearchBox, SessionLayout, Settings, SettingsStore, RECENT_SEARCH_LIMIT};
+use crate::settings::{parse_keys, validate_keys, KeyScope, Appearance, ColorScheme, FileListOptions, FontChoice, LoadError, LoadedSettings, PullOptions, SearchBox, SessionLayout, Settings, SettingsStore, RECENT_SEARCH_LIMIT};
 use crate::vcs::branches::PullRequest;
 use crate::vcs::history::{HistoryScope, HISTORY_PAGE};
 use crate::vcs::bisect::BisectMark;
@@ -34,7 +34,8 @@ enum Reply {
     Unlock(crate::ssh::Unlock),
     RememberedKeys(Outcome<Vec<PathBuf>>),
     Forgotten(Outcome<()>),
-    Loaded(Outcome<LoadedSettings>),
+    Loaded(Result<LoadedSettings, LoadError>),
+    LibraryRestored(Outcome<()>),
     Saved(u64, bool, Outcome<()>),
     Answered(Outcome<Option<PromptAnswer>>),
     FontChosen(Outcome<Option<FontChoice>>),
@@ -117,6 +118,7 @@ enum DialogTarget {
     AddFromUrl { workspace: String, keys: Vec<PathBuf> },
     Keys(KeyScope),
     LfsLocks(Repository, Vec<LfsLock>),
+    RestoreLibrary,
     Close,
 }
 
@@ -1090,6 +1092,7 @@ impl Desktop {
                 | DialogTarget::Sequence(..)
                 | DialogTarget::CleanUp(..)
                 | DialogTarget::Amend(..)
+                | DialogTarget::RestoreLibrary
                 | DialogTarget::Close => "Waiting for confirmation",
             };
             lines.push(description.into());
@@ -2072,6 +2075,11 @@ impl Desktop {
                 });
                 return;
             }
+            DialogTarget::RestoreLibrary => {
+                let directory = self.library_directory.clone();
+                self.background(move || Reply::LibraryRestored(crate::settings::restore_library_backup(&directory)));
+                return;
+            }
             DialogTarget::Close => {
                 self.close_confirmed = true;
                 self.save_layout_if_changed();
@@ -2426,14 +2434,24 @@ impl Desktop {
                         }
                     }
                     Err(error) => {
-                        self.library_state = LibraryState::LoadFailed(error);
+                        self.library_state = LibraryState::LoadFailed(error.message);
                         self.window
                             .set_text(LOCATION, "Choose Workspace > Retry workspace settings.");
+                        if let Some(question) = error.restore_question {
+                            self.prompt(DialogTarget::RestoreLibrary, Prompt::Confirm(question));
+                        }
                     }
                 }
                 self.controls();
                 self.window.reveal();
             }
+            Reply::LibraryRestored(result) => match result {
+                Ok(()) => self.load(),
+                Err(error) => {
+                    self.library_state = LibraryState::LoadFailed(error);
+                    self.controls();
+                }
+            },
             Reply::Saved(revision, saved_library, result) => {
                 if result.is_err() {
                     self.library_dirty |= saved_library;

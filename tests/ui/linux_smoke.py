@@ -213,7 +213,8 @@ def selected_history_subjects():
 
 def push_button(name):
     return wait_for(lambda: next((node for node in descendants(app) if node.name == name
-                                  and node.getRole() == pyatspi.ROLE_PUSH_BUTTON), None))
+                                  and node.getRole() == pyatspi.ROLE_PUSH_BUTTON
+                                  and node.getState().contains(pyatspi.STATE_SHOWING)), None))
 
 
 def clean_from_local_changes(repository, kind, junk):
@@ -824,6 +825,22 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         shortcut("ctrl+q")
         assert process.wait(timeout=10) == 0
 
+        library = config / "workspaces.json"
+        library.write_text("{")
+        process = subprocess.Popen([sys.argv[1]])
+        app = wait_for(lambda: next((item for item in desktop if item.get_process_id() == process.pid), None))
+        wait_for(lambda: next((node for node in descendants(app) if node.name.startswith("Could not read")
+                               and "Restore the backup saved" in node.name and "git-demo" not in node.name), None))
+        click(push_button("Cancel"))
+        wait_for(lambda: not any("Restore the backup saved" in node.name for node in descendants(app)))
+        assert library.read_text() == "{" and not (config / "workspaces.unreadable.json").exists()
+        click(push_button("Retry workspace settings"))
+        click(push_button("Restore backup"))
+        find("Ready  ·  git-demo")
+        assert (config / "workspaces.unreadable.json").read_text() == "{"
+        shortcut("ctrl+q")
+        assert process.wait(timeout=10) == 0
+
         tools = root / "tools"
         tools.mkdir()
         (tools / "svn").symlink_to(shutil.which("svn"))
@@ -947,7 +964,7 @@ esac
         find("Ready  ·  common")
         wait_for(lambda: any(node.name.endswith("linked  topic") for node in descendants(app)))
         assert not any(node.name.endswith(f"common  {branch}") for node in descendants(app))
-        print("Menus, context actions, branch cleanup, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration and tool detection passed")
+        print("Menus, context actions, branch cleanup, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():

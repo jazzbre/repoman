@@ -504,21 +504,83 @@ pub struct SettingsStore {
     _session_lock: File,
 }
 
+const LIBRARY: &str = "workspaces.json";
+const LIBRARY_BACKUP: &str = "workspaces.backup.json";
+const UNREADABLE_LIBRARY: &str = "workspaces.unreadable.json";
+
+pub struct LoadError {
+    pub message: String,
+    pub restore_question: Option<String>,
+}
+
+impl From<String> for LoadError {
+    fn from(message: String) -> Self {
+        Self { message, restore_question: None }
+    }
+}
+
+fn lock_library(directory: &Path) -> Result<File, String> {
+    fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let session_lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(directory.join("session.lock"))
+        .map_err(|error| error.to_string())?;
+    fs2::FileExt::try_lock_exclusive(&session_lock).map_err(|error| {
+        format!("Could not open this workspace library. Another RepoMan window may have it open.\n{error}")
+    })?;
+    Ok(session_lock)
+}
+
+fn read_backup(directory: &Path) -> Option<Settings> {
+    let backup: Settings = serde_json::from_slice(&fs::read(directory.join(LIBRARY_BACKUP)).ok()?).ok()?;
+    (!backup.workspaces.is_empty()).then_some(backup)
+}
+
+fn age_text(seconds: u64) -> String {
+    let (count, unit) = match seconds {
+        0..=59 => return "less than a minute ago".into(),
+        60..=3599 => (seconds / 60, "minute"),
+        3600..=172_799 => (seconds / 3600, "hour"),
+        _ => (seconds / 86_400, "day"),
+    };
+    format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
+}
+
+fn restore_question(directory: &Path, error: &str) -> Option<String> {
+    let backup = read_backup(directory)?;
+    let seconds = fs::metadata(directory.join(LIBRARY_BACKUP)).ok()?.modified().ok()?.elapsed().map_or(0, |age| age.as_secs());
+    let names = backup.workspaces.iter().map(|workspace| workspace.name.as_str()).collect::<Vec<_>>().join(", ");
+    Some(format!(
+        "{error}\n\nRestore the backup saved {}? It has these workspaces: {names}.\n\nThe unreadable file is kept as {UNREADABLE_LIBRARY}.",
+        age_text(seconds)
+    ))
+}
+
+pub fn restore_library_backup(directory: &Path) -> Result<(), String> {
+    let _session_lock = lock_library(directory)?;
+    if read_backup(directory).is_none() {
+        return Err("The workspace backup is missing or unreadable.".into());
+    }
+    let library = directory.join(LIBRARY);
+    let failed = |error: std::io::Error| format!("Could not restore the workspace backup.\n{error}");
+    if library.exists() {
+        fs::rename(&library, directory.join(UNREADABLE_LIBRARY)).map_err(failed)?;
+    }
+    fs::copy(directory.join(LIBRARY_BACKUP), &library).map_err(failed)?;
+    Ok(())
+}
+
 impl SettingsStore {
-    pub fn open(directory: PathBuf) -> Result<LoadedSettings, String> {
-        fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-        let session_lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(directory.join("session.lock"))
-            .map_err(|error| error.to_string())?;
-        fs2::FileExt::try_lock_exclusive(&session_lock).map_err(|error| {
-            format!("Could not open this workspace library. Another RepoMan window may have it open.\n{error}")
-        })?;
+    pub fn open(directory: PathBuf) -> Result<LoadedSettings, LoadError> {
+        let session_lock = lock_library(&directory)?;
         let store = Self { directory, _session_lock: session_lock };
-        let library = store.read::<Settings>("workspaces.json")?;
+        let library = store.read::<Settings>(LIBRARY).map_err(|message| LoadError {
+            restore_question: restore_question(&store.directory, &message),
+            message,
+        })?;
         let (session, session_warning) = match store.read::<Session>("session.json") {
             Ok(session) => (session, None),
             Err(error) => (None, Some(error)),
@@ -527,7 +589,7 @@ impl SettingsStore {
         let mut settings = library.unwrap_or_default();
         settings.appearance.normalize();
         if settings.workspaces.is_empty() {
-            return Err("The workspace library contains no workspaces.".into());
+            return Err(String::from("The workspace library contains no workspaces.").into());
         }
         settings.active_workspace = settings.active_workspace.min(settings.workspaces.len() - 1);
         if let Some(session) = &session {
@@ -581,16 +643,32 @@ impl SettingsStore {
         };
         self.write("session.json", &session)?;
         if save_library {
-            self.write("workspaces.json", settings)?;
+            self.back_up_library()?;
+            self.write(LIBRARY, settings)?;
         }
         Ok(())
     }
 
+    fn back_up_library(&self) -> Result<(), String> {
+        let Ok(current) = fs::read(self.directory.join(LIBRARY)) else {
+            return Ok(());
+        };
+        if serde_json::from_slice::<Settings>(&current).is_err() {
+            return Ok(());
+        }
+        self.write_bytes(LIBRARY_BACKUP, &current)
+    }
+
     fn write(&self, filename: &str, value: &impl Serialize) -> Result<(), String> {
+        let contents = serde_json::to_vec_pretty(value).map_err(|error| format!("Could not save {filename}.\n{error}"))?;
+        self.write_bytes(filename, &contents)
+    }
+
+    fn write_bytes(&self, filename: &str, contents: &[u8]) -> Result<(), String> {
         let path = self.directory.join(filename);
         let write_error = |error: std::io::Error| format!("Could not save {}.\n{error}", path.display());
         let mut pending = tempfile::NamedTempFile::new_in(&self.directory).map_err(write_error)?;
-        serde_json::to_writer_pretty(&mut pending, value).map_err(|error| write_error(error.into()))?;
+        pending.write_all(contents).map_err(write_error)?;
         pending.flush().and_then(|_| pending.as_file().sync_all()).map_err(write_error)?;
         pending.persist(&path).map_err(|error| write_error(error.error))?;
         Ok(())
@@ -601,6 +679,40 @@ impl SettingsStore {
 mod tests {
     use super::*;
     use crate::vcs::ProviderKind;
+
+    #[test]
+    fn saving_keeps_the_previous_library_and_offers_it_when_the_library_breaks() {
+        let directory = std::env::current_dir().unwrap().join(".temp").join("library-backup");
+        let _ = fs::remove_dir_all(&directory);
+        let first = SettingsStore::open(directory.clone()).ok().unwrap();
+        let mut settings = first.settings.clone();
+        first.store.save(&settings, SessionLayout::default(), true).unwrap();
+        assert!(!directory.join(LIBRARY_BACKUP).exists(), "nothing to back up before the first save");
+        settings.edit_workspace(None, "Second").unwrap();
+        first.store.save(&settings, SessionLayout::default(), true).unwrap();
+        drop(first);
+        fs::write(directory.join(LIBRARY), "{ broken").unwrap();
+        let Err(error) = SettingsStore::open(directory.clone()) else {
+            panic!("a broken library must not load");
+        };
+        let question = error.restore_question.unwrap();
+        assert!(question.starts_with(&error.message) && question.contains("less than a minute ago"), "{question}");
+        assert!(!question.contains("Second"), "the backup is the library before the last save: {question}");
+        restore_library_backup(&directory).unwrap();
+        assert_eq!(fs::read_to_string(directory.join(UNREADABLE_LIBRARY)).unwrap(), "{ broken");
+        let restored = SettingsStore::open(directory.clone()).ok().unwrap();
+        assert!(restored.settings.workspaces.iter().all(|workspace| workspace.name != "Second"));
+        drop(restored);
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn backup_age_reads_naturally() {
+        assert_eq!(age_text(5), "less than a minute ago");
+        assert_eq!(age_text(60), "1 minute ago");
+        assert_eq!(age_text(7200), "2 hours ago");
+        assert_eq!(age_text(3 * 86_400), "3 days ago");
+    }
 
     #[test]
     fn opening_an_existing_tab_selects_it_without_duplicating_it() {

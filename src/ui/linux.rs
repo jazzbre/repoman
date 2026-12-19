@@ -19,7 +19,7 @@ use menubar::Command;
 mod menus;
 mod preferences;
 mod view;
-use crate::settings::{LoadedSettings, PullOptions, Settings, SettingsStore};
+use crate::settings::{LoadError, LoadedSettings, PullOptions, Settings, SettingsStore};
 use crate::settings::{SavedView, SessionLayout};
 use crate::vcs::lfs;
 use crate::vcs::{
@@ -2065,14 +2065,14 @@ fn load_settings(window: gtk::ApplicationWindow) {
     window.set_child(Some(&label("Opening workspaces…")));
     window.present();
     background(
-        || SettingsStore::open(glib::user_config_dir().join("repoman")),
-        move |result| match result {
+        || Ok(SettingsStore::open(library_directory())),
+        move |result| match result.unwrap_or_else(|message| Err(LoadError::from(message))) {
             Ok(loaded) => Desktop::start(window, loaded),
-            Err(message) => {
+            Err(error) => {
                 let content = gtk::Box::new(Vertical, 12);
                 content.set_valign(gtk::Align::Center);
                 content.set_halign(gtk::Align::Center);
-                content.append(&label(&message));
+                content.append(&label(&error.message));
                 let owner = window.downgrade();
                 content.append(&button("Retry workspace settings", move || {
                     if let Some(window) = owner.upgrade() {
@@ -2080,9 +2080,37 @@ fn load_settings(window: gtk::ApplicationWindow) {
                     }
                 }));
                 window.set_child(Some(&content));
+                if let Some(question) = error.restore_question {
+                    let owner = window.clone();
+                    forms::confirm(&window, &question, "Restore backup", move |approved| {
+                        if approved {
+                            restore_library(owner);
+                        }
+                    });
+                }
             }
         },
     );
+}
+
+fn restore_library(window: gtk::ApplicationWindow) {
+    window.set_child(Some(&label("Restoring the workspace backup…")));
+    background(
+        || crate::settings::restore_library_backup(&library_directory()),
+        move |result| match result {
+            Ok(()) => load_settings(window),
+            Err(message) => {
+                let content = gtk::Box::new(Vertical, 12);
+                content.set_valign(gtk::Align::Center);
+                content.append(&label(&message));
+                window.set_child(Some(&content));
+            }
+        },
+    );
+}
+
+fn library_directory() -> PathBuf {
+    glib::user_config_dir().join("repoman")
 }
 
 pub(super) fn move_to_recycle_bin(paths: &[PathBuf]) -> Outcome<()> {
