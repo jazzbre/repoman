@@ -6,7 +6,7 @@ use crate::vcs::history::{HistoryScope, RevisionFile};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use crate::vcs::branches::{self, BranchAction, BranchBatch, BranchOptions, MergeKind, MERGE_KINDS};
+use crate::vcs::branches::{self, BranchAction, BranchBatch, BranchOptions, MergeKind, Publish, MERGE_KINDS};
 use crate::vcs::history::{History, Reference};
 use crate::vcs::revisions::{self, FileVersion, Replay, ResetMode, RevisionAction, RevisionRequest, MAINLINE_PARENTS, RESET_MODES};
 use crate::vcs::stashes::{self, StashAction, StashRequest};
@@ -36,6 +36,9 @@ const TAG_REMOTE_FIELD: usize = 4;
 const TAG_DELETE_REMOTE_FIELD: usize = 0;
 const TAG_DELETE_REMOTE_CHOICE: usize = 1;
 const PUSH_TAGS_FIELD: usize = 0;
+const PUBLISH_REMOTE_FIELD: usize = 0;
+const PUBLISH_BRANCH_FIELD: usize = 1;
+const PUBLISH_TAGS_FIELD: usize = 2;
 const REMOTE_NAME_FIELD: usize = 0;
 const REMOTE_URL_FIELD: usize = 1;
 const REMOTE_FETCH_FIELD: usize = 2;
@@ -111,6 +114,7 @@ pub(super) struct ContextRequest {
     remote: Option<RemoteRequest>,
     worktree: Option<WorktreeRequest>,
     branch_batch: Option<BranchBatch>,
+    publish: Option<Publish>,
     submodule_discard: SubmoduleDiscard,
 }
 
@@ -282,7 +286,7 @@ impl ContextSelection {
                         format!("Merge {name} into {}…", destination.unwrap_or("")),
                     ),
                     (Pull, format!("Pull into {name}…")),
-                    (Push, format!("Push {name} to {upstream}…")),
+                    (Push, if upstream.is_empty() { format!("Push {name}…") } else { format!("Push {name} to {upstream}…") }),
                     (Rename, format!("Rename {name}…")),
                     (Delete, format!("Delete {name}…")),
                 ] {
@@ -673,10 +677,18 @@ fn checklist_form(title: &str, intro: String, confirm: FormButton, label: &'stat
 }
 
 fn push_branches_form(log: &History, repository: &str) -> Form {
+    let default_remote = branches::publish_remote(log.remotes.iter().map(|remote| remote.name.as_str()));
     let items = log.references.iter()
         .filter(|branch| branch.group == "Branches" && !branch.symbolic)
         .filter_map(|branch| {
-            let upstream = branch.upstream.as_ref().filter(|upstream| upstream.ahead > 0)?;
+            let Some(upstream) = &branch.upstream else {
+                return default_remote.map(|remote| ChecklistItem {
+                    value: branch.name.clone(),
+                    label: format!("{}  →  {remote}/{}  (not pushed yet)", branch.name, branch.name),
+                    checked: false,
+                });
+            };
+            let upstream = Some(upstream).filter(|upstream| upstream.ahead > 0)?;
             let behind = if upstream.behind > 0 { format!(", {} behind", upstream.behind) } else { String::new() };
             Some(ChecklistItem {
                 value: branch.name.clone(),
@@ -686,7 +698,7 @@ fn push_branches_form(log: &History, repository: &str) -> Form {
         })
         .collect::<Vec<_>>();
     let intro = if items.is_empty() {
-        format!("Every branch in {repository} with an upstream is already pushed.")
+        format!("Every branch in {repository} is already pushed.")
     }
     else {
         format!("Push the selected branches of {repository} to their upstreams")
@@ -1077,12 +1089,24 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
                 Delete => Some(Prompt::Confirm(format!(
                     "Delete local branch {name} in {repo}?"
                 ))),
-                Push => Some(Prompt::Form(Form {
-                    title: "Push".into(),
-                    intro: format!("Push {name} to {upstream} in {repo}"),
-                    confirm: FormButton::Accept("Push"),
-                    fields: vec![Field::Check { label: "Include &tags", checked: branch_options.push_tags, enabled_by: None }],
-                })),
+                Push => {
+                    let include_tags = Field::Check { label: "Include &tags", checked: branch_options.push_tags, enabled_by: None };
+                    let (intro, fields) = if upstream.is_empty() && !remotes.is_empty() {
+                        let remote_branch = Field::Text {
+                            label: "&Branch:",
+                            value: name.clone(),
+                            lines: 1,
+                            required: Some("Enter the remote branch name."),
+                            suggested_from: None,
+                        };
+                        let note = Field::Note(format!("The remote branch becomes the upstream of {name}."));
+                        (format!("Push {name} from {repo} for the first time"), vec![remote_choice(remotes), remote_branch, include_tags, note])
+                    }
+                    else {
+                        (format!("Push {name} to {upstream} in {repo}"), vec![include_tags])
+                    };
+                    Some(Prompt::Form(Form { title: "Push".into(), intro, confirm: FormButton::Accept("Push"), fields }))
+                }
                 _ => None,
             }
         }
@@ -1269,7 +1293,7 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
         _ => None,
     };
     let worktree = (command == WorktreePrune).then_some(WorktreeRequest::Prune);
-    let request = ContextRequest { selection, command, options, addition: None, revision, stash, tag, remote, worktree, branch_batch: None, submodule_discard: SubmoduleDiscard::Unchecked };
+    let request = ContextRequest { selection, command, options, addition: None, revision, stash, tag, remote, worktree, branch_batch: None, publish: None, submodule_discard: SubmoduleDiscard::Unchecked };
     (request, prompt)
 }
 
@@ -1361,8 +1385,15 @@ pub(super) fn apply_answers(request: &mut ContextRequest, form: &Form, options: 
             String::new()
         }
         ContextCommand::Push => {
-            options.push_tags = form.checked(PUSH_TAGS_FIELD);
+            let publishing = form.fields.len() > 1;
+            options.push_tags = form.checked(if publishing { PUBLISH_TAGS_FIELD } else { PUSH_TAGS_FIELD });
             request.options.push_tags = options.push_tags;
+            if publishing {
+                request.publish = Some(Publish {
+                    remote: form.text(PUBLISH_REMOTE_FIELD).to_owned(),
+                    branch: form.text(PUBLISH_BRANCH_FIELD).trim().to_owned(),
+                });
+            }
             String::new()
         }
         ContextCommand::TagHere => {
@@ -1497,7 +1528,7 @@ pub(super) fn apply_answers(request: &mut ContextRequest, form: &Form, options: 
 }
 
 pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str, temporary_directory: &Path) -> Outcome<String> {
-    let ContextRequest { selection, command, options, addition, revision, stash, tag, remote, worktree, branch_batch, submodule_discard } = request;
+    let ContextRequest { selection, command, options, addition, revision, stash, tag, remote, worktree, branch_batch, publish, submodule_discard } = request;
     let ContextSelection {
         repository,
         keys,
@@ -1517,6 +1548,7 @@ pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str
             &branch,
             current.as_deref(),
             value.trim(),
+            publish.as_ref(),
             options,
         ),
         Target::Submodule(submodule) => {
@@ -1647,11 +1679,7 @@ pub(super) fn file_tool(selection: ContextSelection, command: ContextCommand, pa
 
 impl Target {
     pub(super) fn push(log: &History) -> Option<(Self, ContextCommand)> {
-        if log.remotes.is_empty() {
-            return Some((Self::NewRemote { push_branch: unpushed_branch(log), push_after: true }, ContextCommand::RemoteAdd));
-        }
-        let branch = log.current_branch()?;
-        Some((Self::reference(log, branch.clone()), ContextCommand::Push))
+        Some((Self::reference(log, log.current_branch()?.clone()), ContextCommand::Push))
     }
 
 
@@ -1736,6 +1764,14 @@ impl ContextSelection {
 
     fn prepare_allowed(self, command: ContextCommand, browser: &mut Browser, options: BranchOptions) -> Option<ContextStep> {
         use ContextCommand::*;
+        let no_remotes = browser.log.as_ref().is_some_and(|log| log.remotes.is_empty());
+        if let (Target::Branch { branch, current }, Push) = (&self.target, command) {
+            if branch.upstream.is_none() && no_remotes {
+                let checked_out = current.as_deref() == Some(branch.target.as_str());
+                let target = Target::NewRemote { push_branch: checked_out.then(|| branch.name.clone()), push_after: checked_out };
+                return ContextSelection { target, ..self }.prepare_allowed(RemoteAdd, browser, options);
+            }
+        }
         match (&self.target, command) {
             (Target::Branch { branch, .. }, Pull) => {
                 return Some(ContextStep::Pull(branch.upstream.as_ref().map(|upstream| upstream.name.clone())));
@@ -1778,7 +1814,7 @@ impl ContextSelection {
             _ => {}
         }
         let remotes: Vec<String> = match command {
-            RemoteAdd | TagHere | TagPush | TagDelete | PushTags => browser.log.iter()
+            RemoteAdd | TagHere | TagPush | TagDelete | PushTags | Push => browser.log.iter()
                 .flat_map(|log| log.remotes.iter().map(|remote| remote.name.clone())).collect(),
             SetUpstream => browser.log.iter()
                 .flat_map(|log| log.references.iter().filter(|reference| reference.group == "Remotes" && !reference.symbolic).map(|reference| reference.name.clone()))

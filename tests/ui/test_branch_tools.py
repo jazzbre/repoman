@@ -128,7 +128,11 @@ def body():
     click(menu, MENU.PushBranches)
     box = dialog("Push branches")
     items = checklist(box, FIELD)
-    assert items == [("live-feature  →  origin/live-feature  (1 ahead)", True), ("main  →  origin/main  (1 ahead)", True)], items
+    assert items == [
+        ("live-feature  →  origin/live-feature  (1 ahead)", True),
+        ("main  →  origin/main  (1 ahead)", True),
+        ("unmerged-local  →  origin/unmerged-local  (not pushed yet)", False),
+    ], items
     shot(box, "branch-tools-push-branches.png")
     answer(box)
     wait(lambda: all(run("git", "--git-dir", str(origin), "rev-parse", name) == g("rev-parse", name) for name in ("live-feature", "main")), "branches pushed")

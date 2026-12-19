@@ -232,6 +232,24 @@ def clean_from_local_changes(repository, kind, junk):
     find("Ready  ·  " + repository.name)
 
 
+def check_publish_branch(clone):
+    command("git", "switch", "-q", "-c", "feature/publish", cwd=clone)
+    shortcut("F5")
+    find("Ready  ·  clone")
+    click(find("Push"))
+    dialog = wait_for(lambda: next((window for window in app if window is not None and window.name == "Push"), None))
+    branch = wait_for(lambda: next((node for node in editors(dialog) if node.queryText().getText(0, node.queryText().characterCount) == "feature/publish"), None))
+    branch.queryEditableText().setTextContents("feature/linux-published")
+    click(next(node for node in descendants(dialog) if node.name == "Push" and node.getRole() == pyatspi.ROLE_PUSH_BUTTON))
+    destination = Path(command("git", "remote", "get-url", "--push", "origin", cwd=clone))
+    wait_for(lambda: (destination / "refs/heads/feature/linux-published").exists())
+    wait_for(lambda: subprocess.run(["git", "config", "branch.feature/publish.merge"], cwd=clone, capture_output=True, text=True)
+             .stdout.strip() == "refs/heads/feature/linux-published")
+    command("git", "switch", "-q", "-", cwd=clone)
+    shortcut("F5")
+    find("Ready  ·  clone")
+
+
 def check_local_changes_menu():
     (svn / "sample.txt").write_text("edited\n")
     clean_from_local_changes(svn, "Unversioned", svn / "loose" / "junk.txt")
@@ -489,6 +507,7 @@ def check_menus():
     wait_for(lambda: (destination / "refs/heads" / branch).exists())
     assert command("git", "log", "-1", "--format=%s", branch, cwd=destination) == "Subject"
     find("Ready  ·  clone")
+    check_publish_branch(clone)
     command("git", "bisect", "start", "HEAD", "HEAD~3", cwd=clone)
     shortcut("F5")
     click(find("Reset"))
@@ -964,7 +983,7 @@ esac
         find("Ready  ·  common")
         wait_for(lambda: any(node.name.endswith("linked  topic") for node in descendants(app)))
         assert not any(node.name.endswith(f"common  {branch}") for node in descendants(app))
-        print("Menus, context actions, branch cleanup, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
+        print("Menus, context actions, branch cleanup, publishing a new branch, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():

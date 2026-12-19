@@ -92,7 +92,10 @@ def git_upstream_states():
     assert version(git_remote, "published") == remote_tip
     g("branch", "--unset-upstream", cwd=client)
     command(ID.REFRESH)
-    wait(lambda: enable(ID.FETCH) and enable(ID.PULL) and not enable(ID.PUSH) and "Ready" in status(), "no upstream")
+    wait(lambda: enable(ID.FETCH) and enable(ID.PULL) and enable(ID.PUSH) and "Ready" in status(), "no upstream")
+    box = open_dialog(ID.PUSH, "Push")
+    assert text(child(box, ID.FIRST_FIELD_ID + 1)) == "development"
+    answer(box, IDCANCEL)
     g("branch", "--set-upstream-to=origin/published", "development", cwd=client)
     command(ID.REFRESH)
     wait(lambda: enable(ID.PULL) and enable(ID.PUSH), "upstream restored")

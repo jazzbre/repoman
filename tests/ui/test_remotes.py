@@ -84,5 +84,20 @@ def body():
     wait(lambda: g("remote").splitlines() == ["primary"], "remote removed")
     assert not any(branch.startswith("upstream/") for branch in remote_branches())
 
+    g("switch", "-q", "-c", "feature/new")
+    command(ID.REFRESH)
+    settled()
+    wait(lambda: enable(ID.PUSH), "push offered for a branch without an upstream")
+    command(ID.PUSH)
+    box = dialog("Push")
+    options, selected = combo_items(box, FIELD)
+    assert options == ["primary"] and selected == 0, options
+    assert text(child(box, FIELD + 1)) == "feature/new"
+    set_text(child(box, FIELD + 1), "feature/published")
+    shot(box, "remotes-publish-branch.png")
+    answer(box)
+    wait(lambda: run("git", "rev-parse", "--abbrev-ref", "feature/new@{u}", cwd=git, check=False) == "primary/feature/published", f"new branch published with an upstream, {status()!r}")
+    assert run("git", "--git-dir", str(moved), "rev-parse", "feature/published") == g("rev-parse", "feature/new")
+
 
 test(body)
