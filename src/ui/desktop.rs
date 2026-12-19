@@ -132,6 +132,7 @@ fn repository_name(root: &Path) -> String {
 const MERGE_TOOL_TASK: &str = "Waiting for the merge tool";
 const RESOLVE_BLOCK_TASK: &str = "Resolving a conflict";
 
+const LOCAL_CHANGES_MENU: [(i32, ContextCommand); 2] = [(RESET_ALL_CHANGES, ContextCommand::ResetAllChanges), (CLEAN_UNTRACKED, ContextCommand::CleanUntracked)];
 const LFS_MENU: [(i32, Option<LfsAction>); 4] = [(LFS_FETCH, Some(LfsAction::Fetch)), (LFS_PULL, Some(LfsAction::Pull)), (LFS_PRUNE, Some(LfsAction::Prune)), (LFS_LOCKS, None)];
 
 const BISECT_BUTTONS: [(i32, BisectMark); 4] = [(BISECT_GOOD, BisectMark::Good), (BISECT_BAD, BisectMark::Bad), (BISECT_SKIP, BisectMark::Skip), (BISECT_RESET, BisectMark::Reset)];
@@ -845,6 +846,8 @@ impl Desktop {
             for id in [
                 MENU_REFRESH,
                 CLEAN_UP,
+                RESET_ALL_CHANGES,
+                CLEAN_UNTRACKED,
                 LFS_FETCH,
                 LFS_PULL,
                 LFS_PRUNE,
@@ -868,6 +871,10 @@ impl Desktop {
         self.window.enable(PUSH_AFTER_COMMIT, repository.kind == ProviderKind::Git);
         self.window.menu_enabled(MENU_REFRESH, ready);
         self.window.menu_enabled(CLEAN_UP, self.dialog.is_none() && !view.fetching && !matches!(view.operation, Operation::Writing(_)));
+        for (id, command) in LOCAL_CHANGES_MENU {
+            let available = self.local_changes_selection(&repository).is_some_and(|selection| selection.available(command));
+            self.window.menu_enabled(id, ready && self.dialog.is_none() && available);
+        }
         let lfs_ready = ready && self.dialog.is_none() && view.snapshot.as_ref().is_some_and(|files| files.status.lfs == lfs::Availability::Available);
         for (id, _) in LFS_MENU {
             self.window.menu_enabled(id, lfs_ready);
@@ -1829,6 +1836,14 @@ impl Desktop {
                             let result = crate::vcs::lfs::locks(&repository, &keys);
                             Reply::LfsLocks(repository, result)
                         });
+                    }
+                }
+            }
+            RESET_ALL_CHANGES | CLEAN_UNTRACKED => {
+                let command = LOCAL_CHANGES_MENU.into_iter().find(|(menu, _)| *menu == id).map(|(_, command)| command);
+                if let (Some(repository), Some(command)) = (self.active(), command) {
+                    if let Some(selection) = self.local_changes_selection(&repository) {
+                        self.context_command(selection, command);
                     }
                 }
             }

@@ -78,6 +78,23 @@ impl Pane {
             self.populate(menu, target);
         }
     }
+    fn local_changes_selection(&self) -> Option<ContextSelection> {
+        let files = self.working.borrow().clone()?;
+        Some(self.selection(Target::LocalChanges(files)))
+    }
+    pub(super) fn local_changes_menu(self: &Rc<Self>, menu: &gtk::Box) {
+        if let Some(selection) = self.local_changes_selection() {
+            self.populate(menu, selection.target);
+        }
+    }
+    pub(super) fn local_changes_available(&self, command: ContextCommand) -> bool {
+        self.local_changes_selection().is_some_and(|selection| selection.available(command))
+    }
+    pub(super) fn run_local_changes(self: &Rc<Self>, command: ContextCommand) {
+        if let Some(selection) = self.local_changes_selection() {
+            self.execute(selection, command);
+        }
+    }
     pub(super) fn empty_menu(self: &Rc<Self>, menu: &gtk::Box) {
         self.populate(menu, Target::FileList);
     }
@@ -207,7 +224,7 @@ impl Pane {
         if !self.root.is_mapped() {
             return;
         }
-        if let Target::Files { files, .. } = &selection.target {
+        if let Some(files) = selection.working_files() {
             if !self.working.borrow().as_ref().is_some_and(|current| Arc::ptr_eq(current, files)) {
                 return self.error("The file list changed. Reopen the menu.".into());
             }

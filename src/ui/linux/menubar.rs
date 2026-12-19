@@ -15,6 +15,7 @@ pub(super) enum Command {
     Refresh,
     SelectAll,
     Cleanup,
+    LocalChanges(ContextCommand),
     Lfs(LfsAction),
     Locks,
     Log,
@@ -101,6 +102,13 @@ impl Desktop {
         self.section(
             &repository,
             &[("Re_fresh", Refresh), ("Select all c_hanges", SelectAll), ("_Clean up…", Cleanup)],
+        );
+        self.section(
+            &repository,
+            &[
+                ("R_eset all changes…", LocalChanges(ContextCommand::ResetAllChanges)),
+                ("Clean _untracked files…", LocalChanges(ContextCommand::CleanUntracked)),
+            ],
         );
         let lfs = gio::Menu::new();
         self.section(
@@ -195,6 +203,7 @@ impl Desktop {
             View(option) => ready && pane.is_some_and(|pane| option.available(pane.repository.kind)),
             SelectAll => ready && pane.is_some_and(|pane| !pane.in_history() && pane.working.borrow().is_some()),
             Lfs(_) | Locks => ready && pane.is_some_and(Pane::has_lfs),
+            LocalChanges(command) => ready && pane.is_some_and(|pane| pane.local_changes_available(command)),
             Log | Scheme(_) | InterfaceFont | DiffFont | Single => self.activity.dialog.upgrade().is_none(),
             _ => true,
         }
@@ -251,6 +260,7 @@ impl Desktop {
                     Refresh => pane.refresh(None),
                     SelectAll => pane.select_all(),
                     Cleanup => pane.cleanup(),
+                    LocalChanges(command) => pane.run_local_changes(command),
                     Lfs(action) => pane.refresh(Some(Action::Lfs(action))),
                     Locks => self.locks(&pane),
                     View(option) => self.view_option(option, &pane),

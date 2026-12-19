@@ -89,6 +89,7 @@ pub(super) enum Target {
     NewWorktree,
     Worktree(Reference),
     FileList,
+    LocalChanges(Arc<WorkingFiles>),
 }
 
 #[derive(Clone)]
@@ -193,6 +194,9 @@ impl ContextSelection {
             CleanUpBranches => return Some(Action::Branch(BranchAction::DeleteSeveral)),
             PushBranches => return Some(Action::Branch(BranchAction::PushSeveral)),
             PushTags => return Some(Action::Tag(TagAction::PushSeveral)),
+            ResetAllChanges if self.repository.kind == ProviderKind::Git => return Some(Action::ResetAll),
+            ResetAllChanges => return Some(Action::Revert),
+            CleanUntracked => return Some(Action::DeleteFromDisk),
             _ => {}
         }
         let Target::Files { areas, .. } = &self.target else {
@@ -248,7 +252,7 @@ impl ContextSelection {
         use ContextCommand::*;
         let mut entries = Vec::new();
         let mut add = |command, label: String| {
-            entries.push((command, label, ready || self.action(command).is_none()));
+            entries.push((command, label, self.available(command) && (ready || self.action(command).is_none())));
         };
         match &self.target {
             Target::Branch { branch, current } => {
@@ -428,6 +432,14 @@ impl ContextSelection {
                 add(ApplyPatch, "Apply Patch…".into());
                 add(PastePatch, "Apply Patch from Clipboard\tCtrl+V".into());
             }
+            Target::LocalChanges(files) => {
+                let reset = match &files.status.in_progress {
+                    Some(state) => format!("Reset All Changes… (abort the {} first)", state.kind.command_name()),
+                    None => "Reset All Changes…".into(),
+                };
+                add(ResetAllChanges, reset);
+                add(CleanUntracked, format!("Clean {} Files…", untracked_name(self.repository.kind)));
+            }
             Target::Files {
                 files,
                 indices,
@@ -548,6 +560,37 @@ impl ContextSelection {
             _ => "changes".to_owned(),
         };
         format!("{repository}-{subject}.patch")
+    }
+}
+
+fn untracked_name(kind: ProviderKind) -> &'static str {
+    if kind == ProviderKind::Git { "Untracked" } else { "Unversioned" }
+}
+
+fn local_change_indices(files: &WorkingFiles, untracked: bool) -> Vec<usize> {
+    let mut seen = HashSet::new();
+    files.status.changes.iter().enumerate()
+        .filter(|(_, change)| change.area != Area::Ignored && (change.area == Area::Untracked) == untracked)
+        .filter(|(_, change)| seen.insert(change.path.as_str()))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn local_changes_target(files: &Arc<WorkingFiles>, untracked: bool) -> Target {
+    let indices = local_change_indices(files, untracked);
+    let areas = indices.iter().map(|&index| files.status.changes[index].area).collect();
+    Target::Files { files: files.clone(), indices: Arc::new(indices), areas }
+}
+
+fn remove_emptied_folders(root: &Path, paths: &[PathBuf]) {
+    for path in paths {
+        let mut folder = path.parent();
+        while let Some(current) = folder.filter(|current| current.starts_with(root) && *current != root) {
+            if std::fs::remove_dir(current).is_err() {
+                break;
+            }
+            folder = current.parent();
+        }
     }
 }
 
@@ -1158,6 +1201,25 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
                 indices: indices.clone(),
             })
         }
+        Target::Files { files, indices, .. } if command == ResetAllChanges => {
+            let name = selection.repository.name();
+            let description = if selection.repository.kind == ProviderKind::Git {
+                format!("Discard every staged and unstaged change in {name}? Newly added files are deleted, untracked files are kept. This cannot be undone.")
+            }
+            else {
+                format!("Revert every change in {name}? Added files stay on disk as unversioned files. This cannot be undone.")
+            };
+            Some(Prompt::ReviewFiles { title: "Reset all changes".into(), description, files: files.clone(), indices: indices.clone() })
+        }
+        Target::Files { files, indices, .. } if command == CleanUntracked => {
+            let kind = untracked_name(selection.repository.kind);
+            Some(Prompt::ReviewFiles {
+                title: format!("Clean {} files", kind.to_lowercase()),
+                description: format!("Move the {} files in {} to the {}?", kind.to_lowercase(), selection.repository.name(), platform::TRASH_NAME),
+                files: files.clone(),
+                indices: indices.clone(),
+            })
+        }
         Target::Files { files, indices, .. } if command == DeleteFromDisk => Some(Prompt::ReviewFiles {
             title: "Delete files".into(),
             description: format!("Move the listed files in {} to the {}?", selection.repository.name(), platform::TRASH_NAME),
@@ -1471,7 +1533,7 @@ pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str
         },
         Target::Tag(_) => Err("There is no remote to push the tag to. Add a remote first.".into()),
         Target::RevisionFile(..) if revision.is_some() => revisions::apply(&repository, &keys, &[], revision.as_ref().unwrap()),
-        Target::FileList | Target::Stash(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::RevisionFile(..) | Target::NewWorktree | Target::Worktree(_) | Target::BranchGroup | Target::TagGroup => Err("Unsupported repository operation.".into()),
+        Target::FileList | Target::LocalChanges(_) | Target::Stash(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::RevisionFile(..) | Target::NewWorktree | Target::Worktree(_) | Target::BranchGroup | Target::TagGroup => Err("Unsupported repository operation.".into()),
         Target::Files { files, indices, .. } => {
             let (submodule_paths, wipe_inside) = match submodule_discard {
                 SubmoduleDiscard::Reset { paths, wipe_inside } => (paths, wipe_inside),
@@ -1496,6 +1558,11 @@ pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str
                     let paths: Vec<_> = changes.iter().map(|change| repository.root.join(&change.path)).collect();
                     let destination = platform::TRASH_NAME;
                     return platform::move_to_recycle_bin(&paths)
+                        .inspect(|()| {
+                            if repository.kind == ProviderKind::Git {
+                                remove_emptied_folders(&repository.root, &paths);
+                            }
+                        })
                         .map(|()| match paths.len() {
                             1 => format!("Moved the file to the {destination}."),
                             count => format!("Moved {count} files to the {destination}."),
@@ -1549,7 +1616,7 @@ pub(super) fn file_tool(selection: ContextSelection, command: ContextCommand, pa
         Target::Remote(remote) => copy(&remote.url),
         Target::RevisionFile(request, _) => copy(&request.path),
         Target::Worktree(worktree) => copy(&worktree.target),
-        Target::FileList | Target::NewRemote { .. } | Target::NewWorktree | Target::BranchGroup | Target::TagGroup => Ok(()),
+        Target::FileList | Target::LocalChanges(_) | Target::NewRemote { .. } | Target::NewWorktree | Target::BranchGroup | Target::TagGroup => Ok(()),
         Target::Files { files, indices, .. } => {
             if command == MergeTool {
                 crate::vcs::open_merge_tool(&repository, &keys, &files.status.changes[indices[0]].path)
@@ -1636,11 +1703,39 @@ pub(super) enum ContextStep {
 }
 
 impl ContextSelection {
+    pub(super) fn available(&self, command: ContextCommand) -> bool {
+        match (&self.target, command) {
+            (Target::LocalChanges(files), ContextCommand::ResetAllChanges) => {
+                files.status.in_progress.is_none() && !local_change_indices(files, false).is_empty()
+            }
+            (Target::LocalChanges(files), ContextCommand::CleanUntracked) => !local_change_indices(files, true).is_empty(),
+            _ => true,
+        }
+    }
+
+    pub(super) fn working_files(&self) -> Option<&Arc<WorkingFiles>> {
+        match &self.target {
+            Target::Files { files, .. } | Target::LocalChanges(files) => Some(files),
+            _ => None,
+        }
+    }
+
     pub(super) fn prepare(self, command: ContextCommand, ready: bool, browser: &mut Browser, options: BranchOptions) -> Option<ContextStep> {
-        use ContextCommand::*;
         if !self.entries(ready).iter().any(|&(item, _, enabled)| item == command && enabled) {
             return None;
         }
+        let selection = match &self.target {
+            Target::LocalChanges(files) => {
+                let target = local_changes_target(files, command == ContextCommand::CleanUntracked);
+                ContextSelection { target, ..self }
+            }
+            _ => self,
+        };
+        selection.prepare_allowed(command, browser, options)
+    }
+
+    fn prepare_allowed(self, command: ContextCommand, browser: &mut Browser, options: BranchOptions) -> Option<ContextStep> {
+        use ContextCommand::*;
         match (&self.target, command) {
             (Target::Branch { branch, .. }, Pull) => {
                 return Some(ContextStep::Pull(branch.upstream.as_ref().map(|upstream| upstream.name.clone())));
@@ -1791,6 +1886,54 @@ impl ContextRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vcs::{InProgress, SequenceKind, Snapshot};
+
+    fn local_changes(changes: &[(&str, Area)], in_progress: bool) -> ContextSelection {
+        let changes = changes.iter().map(|&(path, area)| Change { path: path.into(), area, status: String::new(), directory: false, previous_path: None }).collect();
+        let mut snapshot = Snapshot::new(String::new(), changes, true);
+        if in_progress {
+            snapshot.in_progress = Some(InProgress { kind: SequenceKind::Merge, description: String::new() });
+        }
+        let refresh = super::super::working_files::Refresh::prepare(Arc::new(snapshot), None, Default::default(), Arc::default(), "".into());
+        ContextSelection { repository: Repository { root: PathBuf::from("repo"), kind: ProviderKind::Git }, keys: Vec::new(), target: Target::LocalChanges(refresh.snapshot) }
+    }
+
+    fn enabled_commands(selection: &ContextSelection) -> Vec<(ContextCommand, bool)> {
+        selection.entries(true).into_iter().map(|(command, _, enabled)| (command, enabled)).collect()
+    }
+
+    #[test]
+    fn local_changes_menu_enables_only_entries_with_files_to_act_on() {
+        use ContextCommand::{CleanUntracked, ResetAllChanges};
+        let mixed = local_changes(&[("a", Area::Staged), ("a", Area::Working), ("b", Area::Untracked), ("c", Area::Ignored)], false);
+        assert!(enabled_commands(&mixed) == [(ResetAllChanges, true), (CleanUntracked, true)]);
+        let Some(files) = mixed.working_files() else {
+            unreachable!()
+        };
+        assert_eq!(local_change_indices(files, false), [0]);
+        assert_eq!(local_change_indices(files, true), [2]);
+        assert!(!mixed.entries(false).iter().any(|&(_, _, enabled)| enabled));
+        let tracked_only = local_changes(&[("a", Area::Working), ("c", Area::Ignored)], false);
+        assert!(enabled_commands(&tracked_only) == [(ResetAllChanges, true), (CleanUntracked, false)]);
+        let merging = local_changes(&[("a", Area::Blocked), ("b", Area::Untracked)], true);
+        assert!(enabled_commands(&merging) == [(ResetAllChanges, false), (CleanUntracked, true)]);
+        assert_eq!(merging.entries(true)[0].1, "Reset All Changes… (abort the merge first)");
+    }
+
+    #[test]
+    fn deleting_untracked_files_removes_the_folders_it_empties() {
+        let root = std::env::current_dir().unwrap().join(".temp").join("emptied-folders");
+        let _ = std::fs::remove_dir_all(&root);
+        let kept = root.join("kept");
+        let nested = root.join("gone").join("deeper");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("other.txt"), "").unwrap();
+        remove_emptied_folders(&root, &[nested.join("file.txt"), kept.join("file.txt")]);
+        assert!(!root.join("gone").exists());
+        assert!(kept.exists() && root.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     fn svn_history() -> History {
         let mut log = History::default();

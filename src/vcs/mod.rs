@@ -246,6 +246,17 @@ pub enum SequenceKind {
     Revert,
 }
 
+impl SequenceKind {
+    pub fn command_name(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Rebase => "rebase",
+            Self::CherryPick => "cherry-pick",
+            Self::Revert => "revert",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InProgress {
     pub kind: SequenceKind,
@@ -356,6 +367,7 @@ pub enum Action {
     Ignore(IgnoreRule),
     Discard,
     Revert,
+    ResetAll,
     Resolve(Resolution),
     Sequence(SequenceStep),
     Branch(branches::BranchAction),
@@ -389,6 +401,7 @@ impl Action {
             Self::Ignore(_) => "Ignoring",
             Self::Discard => "Discarding unstaged changes",
             Self::Revert => "Reverting changes",
+            Self::ResetAll => "Resetting all changes",
             Self::Resolve(_) => "Resolving conflicts",
             Self::Sequence(SequenceStep::Continue) => "Continuing",
             Self::Sequence(SequenceStep::Skip) => "Skipping commit",

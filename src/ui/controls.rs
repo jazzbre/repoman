@@ -25,7 +25,7 @@ pub enum ContextCommand {
     WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune, BisectGood, BisectBad, LfsLock, LfsUnlock,
     DeleteFromDisk, UndoCommit,
     RestoreFileVersion, RestoreFileParent, SetUpstream, CleanUpBranches, PushBranches, PushTags,
-    RebaseOnto, RebaseOntoRevision, InteractiveRebase,
+    RebaseOnto, RebaseOntoRevision, InteractiveRebase, ResetAllChanges, CleanUntracked,
 }
 
 impl ContextCommand {
@@ -36,7 +36,7 @@ impl ContextCommand {
             History | Pull | Push | PushBranches | PushTags | SetUpstream | FastForward | UpdateSubmodule | SyncSubmodule | TagPush | RemoteFetch | RemotePrune | CompareLocal | CompareCurrent | Blame | BlameCommit => 1,
             Prepare | Unstage | Restore | Create | Merge | RebaseOnto | PrimaryLines | AddSubmodule | BranchFromRevision | StashChanges | StashFiles | BranchHere | TagHere | RemoteAdd | WorktreeAdd | DeleteFromDisk | RestoreFileVersion | RestoreFileParent => 2,
             CherryPick | RevertRevision | RebaseOntoRevision | InteractiveRebase => 10,
-            Ignore | IgnoreExtension | IgnoreFolder | StopTracking | Rename | Delete | DiscardLines | ResetToHere | StashRename | StashDrop | TagDelete | RemoteEditUrl | RemoteRename | RemoteRemove | WorktreeRemove | WorktreePrune | UndoCommit | CleanUpBranches => 3,
+            Ignore | IgnoreExtension | IgnoreFolder | StopTracking | Rename | Delete | DiscardLines | ResetToHere | StashRename | StashDrop | TagDelete | RemoteEditUrl | RemoteRename | RemoteRemove | WorktreeRemove | WorktreePrune | UndoCommit | CleanUpBranches | ResetAllChanges | CleanUntracked => 3,
             CopyPath | CopyFullPath | CopyBranch | CopyRevision | CopySubmodulePath | CopyInfo => 4,
             CopyLines | CopyLinesAsDiff | SelectAllLines => 5,
             UseMine | UseTheirs | MergeTool => 6,
@@ -63,7 +63,7 @@ impl ContextCommand {
             IgnoreExtension, IgnoreFolder, StopTracking, PastePatch, CompareLocal, CompareCurrent, Blame, BlameCommit,
             WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune, BisectGood, BisectBad, LfsLock, LfsUnlock, DeleteFromDisk, UndoCommit,
             RestoreFileVersion, RestoreFileParent, SetUpstream, CleanUpBranches, PushBranches, PushTags,
-            RebaseOnto, RebaseOntoRevision, InteractiveRebase]
+            RebaseOnto, RebaseOntoRevision, InteractiveRebase, ResetAllChanges, CleanUntracked]
             .into_iter().find(|command| *command as i32 == id)
     }
 }

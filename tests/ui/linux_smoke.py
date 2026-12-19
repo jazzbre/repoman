@@ -211,6 +211,35 @@ def selected_history_subjects():
             and (item := list_item_of(node)) is not None and item.getState().contains(pyatspi.STATE_SELECTED)]
 
 
+def push_button(name):
+    return wait_for(lambda: next((node for node in descendants(app) if node.name == name
+                                  and node.getRole() == pyatspi.ROLE_PUSH_BUTTON), None))
+
+
+def clean_from_local_changes(repository, kind, junk):
+    junk.parent.mkdir(parents=True, exist_ok=True)
+    junk.write_text("junk\n")
+    click(find("Refresh"))
+    find("Ready  ·  " + repository.name)
+    right_click(showing(lambda name: name.startswith("Local changes")))
+    showing(lambda name: name == "Reset All Changes…")
+    click(showing(lambda name: name == f"Clean {kind} Files…"))
+    message = wait_for(lambda: next((node for node in descendants(app) if node.name.startswith(f"Move the {kind.lower()} files")), None))
+    assert junk.relative_to(repository).parts[0] in message.name, message.name
+    click(push_button(f"Clean {kind.lower()} files"))
+    wait_for(lambda: not junk.parent.exists())
+    find("Ready  ·  " + repository.name)
+
+
+def check_local_changes_menu():
+    (svn / "sample.txt").write_text("edited\n")
+    clean_from_local_changes(svn, "Unversioned", svn / "loose" / "junk.txt")
+    menu("r", "e")
+    click(push_button("Reset all changes"))
+    wait_for(lambda: (svn / "sample.txt").read_text() == "sample\n")
+    find("Ready  ·  svn-demo")
+
+
 def check_current_commit():
     head = command("git", "log", "-1", "--format=%s", cwd=git)
     branch = command("git", "branch", "--show-current", cwd=git)
@@ -746,8 +775,10 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         wait_for(lambda: command("svn", "status", cwd=svn) == "")
         find("Ready  ·  svn-demo")
         check_image_diff()
+        check_local_changes_menu()
         shortcut("ctrl+Tab")
         find("Ready  ·  git-demo")
+        clean_from_local_changes(git, "Untracked", git / "scratch" / "deep" / "junk.txt")
         click(find("Second checkpoint"))
         shortcut("ctrl+5")
         find("example.txt")
@@ -916,7 +947,7 @@ esac
         find("Ready  ·  common")
         wait_for(lambda: any(node.name.endswith("linked  topic") for node in descendants(app)))
         assert not any(node.name.endswith(f"common  {branch}") for node in descendants(app))
-        print("Menus, context actions, branch cleanup, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, history, checkout, shortcuts, hidden SSH keys, settings, session restoration and tool detection passed")
+        print("Menus, context actions, branch cleanup, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():

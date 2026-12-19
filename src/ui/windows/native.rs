@@ -136,7 +136,7 @@ unsafe extern "system" fn main_proc(
     match message {
         WM_CONTEXTMENU => {
             let control = GetDlgCtrlID(parameter as HWND);
-            if matches!(control, CHANGES | STAGED | REFS | HISTORY_LIST | REVISION_FILES | DIFF | SPLIT_OLD | SPLIT_NEW) {
+            if matches!(control, CHANGES | STAGED | LOCAL_PAGE | REFS | HISTORY_LIST | REVISION_FILES | DIFF | SPLIT_OLD | SPLIT_NEW) {
                 let point = (data != -1).then_some((data as i16 as i32, (data >> 16) as i16 as i32));
                 queue(window, Event::Context { control, point, shortcut: None });
                 return 1;

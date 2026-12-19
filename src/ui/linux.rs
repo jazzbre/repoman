@@ -847,6 +847,12 @@ impl Pane {
         sidebar.add_css_class("sidebar");
         sidebar.append(&styled(&pane.repository.name(), "title"));
         pane.bind(&pane.local_button, |pane| pane.local());
+        let weak = Rc::downgrade(&pane);
+        context(&pane.local_button, move |menu| {
+            if let Some(pane) = weak.upgrade() {
+                pane.local_changes_menu(menu);
+            }
+        });
         pane.bind(&pane.history_button, |pane| pane.browse(HistoryScope::All));
         for nav in [&pane.local_button, &pane.history_button] {
             nav.add_css_class("nav");

@@ -8,29 +8,23 @@ use crate::vcs::{
 
 impl ContextSelection {
     pub(super) fn update_menu(&self, window: &Window, view: &RepositoryView, dialog_open: bool) {
-        let current = match &self.target {
-            Target::Files { files, .. } => window.shows_files(files),
-            Target::Branch { .. }
-            | Target::Revisions { .. }
-            | Target::Submodule(_)
-            | Target::Stash(_)
-            | Target::Tag(_)
-            | Target::NewRemote { .. }
-            | Target::Remote(_)
-            | Target::RevisionFile(..)
-            | Target::BranchGroup
-            | Target::TagGroup
-            | Target::NewWorktree
-            | Target::Worktree(_)
-            | Target::FileList => true,
+        let current = match self.working_files() {
+            Some(files) => window.shows_files(files),
+            None => true,
         };
         let browsing = current && !dialog_open && view.operation.allows_browsing();
         let ready = browsing && view.ready_for_command() && view.error.is_none();
-        window.update_context_menu(|command| browsing && (self.action(command).is_none() || ready));
+        window.update_context_menu(|command| browsing && self.available(command) && (self.action(command).is_none() || ready));
     }
 }
 
 impl Desktop {
+    pub(super) fn local_changes_selection(&self, repository: &Repository) -> Option<ContextSelection> {
+        let files = self.views.get(&repository.root)?.snapshot.clone()?;
+        let keys = self.settings.effective_keys(&repository.root).to_owned();
+        Some(ContextSelection { keys, repository: repository.clone(), target: Target::LocalChanges(files) })
+    }
+
     pub(super) fn open_context(&mut self, control: i32, point: Option<(i32, i32)>, shortcut: Option<ContextCommand>) {
         self.context = None;
         let Some(repository) = self.active() else {
@@ -131,6 +125,12 @@ impl Desktop {
                 return;
             };
             (target, point)
+        }
+        else if control == LOCAL_PAGE {
+            let Some(files) = view.snapshot.clone() else {
+                return;
+            };
+            (Target::LocalChanges(files), point.unwrap_or_else(|| self.window.control_origin(control)))
         }
         else if control == HISTORY_LIST {
             if view.browser.page != Page::History {
@@ -276,7 +276,7 @@ impl Desktop {
         if !view.operation.allows_browsing() || self.dialog.is_some() {
             return;
         }
-        if let Target::Files { files, .. } = &selection.target {
+        if let Some(files) = selection.working_files() {
             if !self.window.shows_files(files) {
                 self.notice = "The file list changed. Reopen the file menu.".into();
                 return;

@@ -113,6 +113,13 @@ impl Provider for Git {
                 command().args(&["fetch"]).output()?;
                 Ok("Fetch complete.".into())
             }
+            Action::ResetAll => {
+                if let Some(state) = sequence_in_progress(root) {
+                    return Err(format!("Abort the {} before resetting all changes.", state.kind.command_name()));
+                }
+                command().args(&["reset", "--hard", "-q", "HEAD"]).output()?;
+                Ok("Reset all changes.".into())
+            }
             Action::Ignore(rule) => {
                 let [change] = changes else {
                     return Err("Select one path.".into());
@@ -210,12 +217,7 @@ impl Provider for Git {
             Action::Sequence(step) => {
                 let state = sequence_in_progress(root)
                     .ok_or("No merge, rebase, cherry-pick or revert is in progress.")?;
-                let name = match state.kind {
-                    SequenceKind::Merge => "merge",
-                    SequenceKind::Rebase => "rebase",
-                    SequenceKind::CherryPick => "cherry-pick",
-                    SequenceKind::Revert => "revert",
-                };
+                let name = state.kind.command_name();
                 match (step, state.kind) {
                     (SequenceStep::Continue, SequenceKind::Merge) => {
                         command().without_editor().args(&["commit", "--no-edit"]).output()?;

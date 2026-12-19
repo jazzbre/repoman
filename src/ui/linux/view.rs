@@ -39,7 +39,7 @@ pub(super) fn mark(button: &gtk::Button, active: bool) {
     }
 }
 
-pub(super) fn context(widget: &gtk::Box, build: impl Fn(&gtk::Box) + 'static) {
+pub(super) fn context(widget: &impl IsA<gtk::Widget>, build: impl Fn(&gtk::Box) + 'static) {
     let gesture = gtk::GestureClick::new();
     gesture.set_button(3);
     gesture.connect_pressed(move |gesture, _, x, y| {
