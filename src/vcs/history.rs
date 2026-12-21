@@ -358,7 +358,7 @@ fn revision_matches(pattern: &regex::Regex, revision: &Revision) -> bool {
         .any(|field| pattern.is_match(field))
 }
 
-fn log_targets(scope: &HistoryScope, options: HistoryOptions, references: &[Reference], detached_head: bool) -> Vec<String> {
+fn log_targets(scope: &HistoryScope, options: HistoryOptions, references: &[Reference], detached_head: bool, has_commits: bool) -> Vec<String> {
     let mut targets: Vec<String> = Vec::new();
     if options.first_parent && *scope != HistoryScope::Reflog {
         targets.push("--first-parent".into());
@@ -366,7 +366,7 @@ fn log_targets(scope: &HistoryScope, options: HistoryOptions, references: &[Refe
     match scope {
         HistoryScope::File(path) => targets.extend(["--follow".into(), "HEAD".into(), "--".into(), path.clone()]),
         HistoryScope::Reference(reference) => targets.extend([reference.clone(), "--".into()]),
-        HistoryScope::Reflog => targets.extend(["HEAD".into(), "--".into()]),
+        HistoryScope::Reflog => targets.extend([if has_commits { "HEAD" } else { "--branches" }.into(), "--".into()]),
         HistoryScope::All => {
             if detached_head {
                 targets.push("HEAD".into());
@@ -531,7 +531,8 @@ impl RevisionReader for super::git::Git {
         };
         let detached_head = current_branch_index.is_none()
             && git().args(&["rev-parse", "-q", "--verify", "HEAD"]).output().is_ok();
-        let targets = log_targets(scope, filter.options, &references, detached_head);
+        let has_commits = current_branch_index.is_some() || detached_head;
+        let targets = log_targets(scope, filter.options, &references, detached_head, has_commits);
         let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
         let log = git().args(&["log", "--decorate=short", "--no-show-signature", "--no-notes"]);
         let mut revisions = Vec::new();

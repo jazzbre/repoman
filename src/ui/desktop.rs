@@ -879,7 +879,8 @@ impl Desktop {
         }
         self.window.set_text(REFRESH, if view.error.is_some() { "Retry" } else { "Refresh" });
         self.window.enable(REFRESH, ready);
-        self.window.enable(AMEND, repository.kind == ProviderKind::Git && ready && view.error.is_none());
+        let has_commits = view.snapshot.as_ref().is_some_and(|files| files.status.has_commits());
+        self.window.enable(AMEND, repository.kind == ProviderKind::Git && ready && view.error.is_none() && has_commits);
         self.window.enable(PUSH_AFTER_COMMIT, repository.kind == ProviderKind::Git);
         self.window.menu_enabled(MENU_REFRESH, ready);
         self.window.menu_enabled(CLEAN_UP, self.dialog.is_none() && !view.fetching && !matches!(view.operation, Operation::Writing(_)));

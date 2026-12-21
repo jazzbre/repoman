@@ -436,6 +436,10 @@ impl Snapshot {
             groups,
         }
     }
+
+    pub fn has_commits(&self) -> bool {
+        !self.reference.starts_with("No commits yet on ")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

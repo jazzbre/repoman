@@ -214,7 +214,7 @@ impl WorkingFiles {
         });
         Self {
             conflicts: status.changes.iter().filter(|change| change.area == Area::Blocked).count(),
-            can_stash: status.in_progress.is_none() && status.changes.iter().any(|change| matches!(change.area, Area::Working | Area::Staged | Area::Untracked)),
+            can_stash: status.in_progress.is_none() && status.has_commits() && status.changes.iter().any(|change| matches!(change.area, Area::Working | Area::Staged | Area::Untracked)),
             visible_areas,
             status,
             options,

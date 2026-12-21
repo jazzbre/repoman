@@ -504,7 +504,7 @@ impl ContextSelection {
                     Some(Action::MarkDeleted) => add(Prepare, "Mark Deleted".into()),
                     _ => {}
                 }
-                if git && areas.iter().all(|area| matches!(area, Area::Working | Area::Staged | Area::Untracked)) {
+                if git && files.status.has_commits() && areas.iter().all(|area| matches!(area, Area::Working | Area::Staged | Area::Untracked)) {
                     add(StashFiles, "Stash Selected Files…".into());
                 }
                 if single && all(Area::Untracked) {
@@ -1786,7 +1786,7 @@ impl ContextSelection {
     pub(super) fn available(&self, command: ContextCommand) -> bool {
         match (&self.target, command) {
             (Target::LocalChanges(files), _) => {
-                (command != ContextCommand::ResetAllChanges || files.status.in_progress.is_none())
+                (command != ContextCommand::ResetAllChanges || (files.status.in_progress.is_none() && files.status.has_commits()))
                     && (self.repository.kind == ProviderKind::Git || !matches!(command, ContextCommand::StageAll | ContextCommand::UnstageAll))
                     && !local_change_indices(files, command).is_empty()
             }
@@ -2019,6 +2019,11 @@ mod tests {
         let merging = local_changes(&[("a", Area::Blocked), ("b", Area::Untracked)], true);
         assert!(enabled_commands(&merging) == [(StageAll, true), (UnstageAll, false), (ResetAllChanges, false), (CleanUntracked, true)]);
         assert_eq!(merging.entries(true)[2].1, "Reset All Changes… (abort the merge first)");
+        let snapshot = Snapshot::new("No commits yet on main".into(), vec![Change { path: "a".into(), area: Area::Staged, status: String::new(), directory: false, previous_path: None }], true);
+        let refresh = super::super::working_files::Refresh::prepare(Arc::new(snapshot), None, Default::default(), Arc::default(), "".into());
+        assert!(!refresh.snapshot.can_stash);
+        let fresh = ContextSelection { target: Target::LocalChanges(refresh.snapshot), ..merging };
+        assert!(enabled_commands(&fresh) == [(StageAll, false), (UnstageAll, true), (ResetAllChanges, false), (CleanUntracked, false)]);
     }
 
     #[test]

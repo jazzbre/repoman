@@ -39,13 +39,21 @@ def body():
     assert tabs() == 2 and (plain / ".git").is_dir()
     run("git", "config", "user.name", "Test", cwd=plain)
     run("git", "config", "user.email", "test@example.invalid", cwd=plain)
+    command(ID.REFLOG_PAGE)
+    wait(lambda: visible(ID.HISTORY_LIST), "reflog shown")
+    settled()
+    assert count(ID.HISTORY_LIST) == 0 and "fatal" not in status(), status()
+    command(ID.LOCAL_PAGE)
+    wait(lambda: visible(ID.CHANGES), "local changes shown")
     command(ID.STAGE_ALL)
     wait(lambda: run("git", "diff", "--cached", "--name-only", cwd=plain) == "notes.txt", "file staged")
     settled()
+    assert not enable(ID.STASH) and not enable(ID.AMEND) and not menu_enabled(ID.RESET_ALL_CHANGES), "nothing to go back to without a commit"
     set_text(control(ID.MESSAGE), "First commit")
     press(ID.COMMIT)
     ready(plain.name, 0)
     assert run("git", "log", "--format=%s", cwd=plain) == "First commit"
+    wait(lambda: enable(ID.AMEND), "Amend available after the first commit")
 
 
 test(body)

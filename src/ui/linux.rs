@@ -1320,7 +1320,7 @@ impl Pane {
         if let Some(error) = &files.filter_error {
             self.notice.append(&label(error));
         }
-        self.amend.set_sensitive(true);
+        self.amend.set_sensitive(files.status.has_commits());
         self.stash.set_sensitive(files.can_stash);
         self.show_sequence(files);
         self.reference.set_text(&format!("{}   {}", self.repository.kind.name(), files.status.reference));
@@ -1460,7 +1460,7 @@ impl Pane {
 
     fn update_actions(&self) {
         self.update_commit();
-        self.amend.set_sensitive(!self.busy.get() && self.working.borrow().is_some());
+        self.amend.set_sensitive(!self.busy.get() && self.working.borrow().as_ref().is_some_and(|files| files.status.has_commits()));
         self.push_after.set_sensitive(!self.busy.get());
         let action = self.transfer_action().filter(|_| !self.busy.get());
         self.transfers[0].set_sensitive(matches!(action, Some(Action::Add | Action::MarkDeleted | Action::Stage)));
