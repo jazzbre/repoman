@@ -36,7 +36,11 @@ def git_body():
     copy_all_and_close(box)
 
     menu = menu_at(ID.SIDEBAR_TITLE, mouse=True)
-    assert labels(menu)[MENU.RepositoryInfo] == "Repository Info…", labels(menu)
+    assert labels(menu)[MENU.RepositoryInfo] == "Repository Info…" and labels(menu)[MENU.Reveal] == "Show in File Explorer", labels(menu)
+    click(menu, MENU.CopyFullPath)
+    wait(lambda: clipboard() == str(repository), f"repository path copied, {clipboard()!r}")
+    settled()
+    menu = menu_at(ID.SIDEBAR_TITLE, mouse=True)
     click(menu, MENU.RepositoryInfo)
     box = dialog("Repository info · " + repository.name)
     wait(lambda: "Branch: main" in info_lines(box), "info shown from the sidebar title")

@@ -435,7 +435,11 @@ impl ContextSelection {
                 add(RemoteRemove, format!("Remove {name}…"));
                 add(CopyBranch, "Copy Remote URL\tCtrl+C".into());
             }
-            Target::Repository => add(RepositoryInfo, "Repository Info…".into()),
+            Target::Repository => {
+                add(RepositoryInfo, "Repository Info…".into());
+                add(Reveal, platform::REVEAL_LABEL.into());
+                add(CopyFullPath, "Copy Full Path".into());
+            }
             Target::FileList => {
                 add(ApplyPatch, "Apply Patch…".into());
                 add(PastePatch, "Apply Patch from Clipboard\tCtrl+V".into());
@@ -1652,7 +1656,9 @@ pub(super) fn file_tool(selection: ContextSelection, command: ContextCommand, pa
         Target::Remote(remote) => copy(&remote.url),
         Target::RevisionFile(request, _) => copy(&request.path),
         Target::Worktree(worktree) => copy(&worktree.target),
-        Target::FileList | Target::LocalChanges(_) | Target::Repository | Target::NewRemote { .. } | Target::NewWorktree | Target::BranchGroup | Target::TagGroup => Ok(()),
+        Target::Repository if command == Reveal => platform::open_path(&repository.root, false),
+        Target::Repository => copy(&repository.root.to_string_lossy()),
+        Target::FileList | Target::LocalChanges(_) | Target::NewRemote { .. } | Target::NewWorktree | Target::BranchGroup | Target::TagGroup => Ok(()),
         Target::Files { files, indices, .. } => {
             if command == MergeTool {
                 crate::vcs::open_merge_tool(&repository, &keys, &files.status.changes[indices[0]].path)

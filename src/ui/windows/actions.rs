@@ -373,7 +373,7 @@ impl Desktop {
             }
             view.file_task = Some(match command {
                 Open => "Opening file",
-                Reveal => "Locating file in Explorer",
+                Reveal => "Opening File Explorer",
                 MergeTool => MERGE_TOOL_TASK,
                 SavePatch => "Saving patch",
                 _ => "Copying to clipboard",
@@ -390,7 +390,7 @@ impl Desktop {
                         SavePatch => format!("Saved the patch to {}.", patch_file.display()),
                         CopyPatch => "Copied the patch to the clipboard.".into(),
                         Open => "Opened file.".into(),
-                        Reveal => "Located file in Explorer.".into(),
+                        Reveal => "Opened File Explorer.".into(),
                         _ => "Copied to clipboard.".into(),
                     }),
                 )

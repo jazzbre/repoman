@@ -228,7 +228,7 @@ pub fn copy_text(owner: usize, text: &str) -> Result<(), String> {
         if !pointer.is_null() {
             std::ptr::copy_nonoverlapping(text.as_ptr(), pointer, text.len());
             GlobalUnlock(memory);
-            if OpenClipboard(owner as HWND) != 0 {
+            if open_clipboard(owner) {
                 let copied = EmptyClipboard() != 0
                     && !SetClipboardData(CF_UNICODETEXT as u32, memory).is_null();
                 CloseClipboard();
@@ -242,15 +242,22 @@ pub fn copy_text(owner: usize, text: &str) -> Result<(), String> {
     }
 }
 
+unsafe fn open_clipboard(owner: usize) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+    while OpenClipboard(owner as HWND) == 0 {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    true
+}
+
 pub fn paste_text(owner: usize) -> Result<String, String> {
     unsafe {
         let sequence = GetClipboardSequenceNumber();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
-        while OpenClipboard(owner as HWND) == 0 {
-            if std::time::Instant::now() >= deadline {
-                return Err("Could not open the clipboard. Try again.".into());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        if !open_clipboard(owner) {
+            return Err("Could not open the clipboard. Try again.".into());
         }
         if GetClipboardSequenceNumber() != sequence {
             CloseClipboard();
