@@ -22,6 +22,8 @@ mod placement;
 mod splash;
 #[path = "patch.rs"]
 mod patch;
+#[path = "file_dialog.rs"]
+mod file_dialog;
 mod filter_box;
 mod diff_copy;
 mod conflict_view;
@@ -939,26 +941,8 @@ impl Window {
     }
 
     fn browse_folder(owner: HWND, title: &str) -> Option<PathBuf> {
-        unsafe {
-            let title = wide(title);
-            let mut options: BROWSEINFOW = zeroed();
-            options.hwndOwner = owner;
-            options.lpszTitle = title.as_ptr();
-            options.ulFlags = BIF_RETURNONLYFSDIRS | (BIF_NEWDIALOGSTYLE | BIF_EDITBOX);
-            let item = SHBrowseForFolderW(&options);
-            if item.is_null() {
-                return None;
-            }
-            let mut path = vec![0u16; 32768];
-            let success = SHGetPathFromIDListEx(item, path.as_mut_ptr(), path.len() as u32, 0);
-            CoTaskMemFree(item.cast());
-            if success == 0 {
-                return None;
-            }
-            Some(PathBuf::from(OsString::from_wide(
-                &path[..path.iter().position(|&value| value == 0)?],
-            )))
-        }
+        let dialog = file_dialog::FileDialog { pick: file_dialog::Pick::Folder, title, options: 0, filters: &[], file_name: None, default_extension: None };
+        dialog.show(owner)
     }
 
     pub fn show_activity(&self, repositories: Vec<Option<Instant>>, workspaces: Vec<Option<Instant>>) {
@@ -1751,24 +1735,20 @@ unsafe extern "system" fn editor_proc(
                     }
                 }
                 302 => {
-                    let mut path = vec![0u16; 32768];
-                    let mut options: OPENFILENAMEW = zeroed();
-                    options.lStructSize = size_of::<OPENFILENAMEW>() as u32;
-                    options.hwndOwner = window;
-                    options.lpstrFile = path.as_mut_ptr();
-                    options.nMaxFile = path.len() as u32;
-                    options.lpstrTitle = w!("Choose a private key");
-                    options.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_FORCESHOWHIDDEN;
-                    if GetOpenFileNameW(&mut options) != 0 {
-                        let end = path
-                            .iter()
-                            .position(|&unit| unit == 0)
-                            .unwrap_or(path.len());
+                    let dialog = file_dialog::FileDialog {
+                        pick: file_dialog::Pick::OpenFile,
+                        title: "Choose a private key",
+                        options: file_dialog::FILE_MUST_EXIST | file_dialog::NO_CHANGE_DIRECTORY | file_dialog::FORCE_SHOW_HIDDEN,
+                        filters: &[],
+                        file_name: None,
+                        default_extension: None,
+                    };
+                    if let Some(path) = dialog.show(window) {
                         let mut text = handle_text(GetDlgItem(window, 301));
                         if !text.is_empty() && !text.ends_with('\n') {
                             text.push_str("\r\n");
                         }
-                        text.push_str(&String::from_utf16_lossy(&path[..end]));
+                        text.push_str(&path.to_string_lossy());
                         SetDlgItemTextW(window, 301, wide(&text).as_ptr());
                     }
                 }
@@ -1780,35 +1760,20 @@ unsafe extern "system" fn editor_proc(
     }
 }
 
-unsafe fn choose_patch_file(save_name: Option<&str>) -> Option<String> {
-    let mut path = vec![0u16; 32768];
-    if let Some(name) = save_name {
-        let name: String = name.chars().map(|character| if r#"\/:*?"<>|"#.contains(character) { '_' } else { character }).collect();
-        let name = wide(&name);
-        path[..name.len()].copy_from_slice(&name);
-    }
-    let mut options: OPENFILENAMEW = zeroed();
-    options.lStructSize = size_of::<OPENFILENAMEW>() as u32;
-    options.lpstrFile = path.as_mut_ptr();
-    options.nMaxFile = path.len() as u32;
-    options.lpstrFilter = w!("Patch files (*.patch, *.diff)\0*.patch;*.diff\0All files (*.*)\0*.*\0");
-    options.lpstrDefExt = w!("patch");
-    options.Flags = OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_PATHMUSTEXIST;
-    let chosen = if save_name.is_some() {
-        options.lpstrTitle = w!("Save as patch");
-        options.Flags |= OFN_OVERWRITEPROMPT;
-        GetSaveFileNameW(&mut options)
-    }
-    else {
-        options.lpstrTitle = w!("Apply patch");
-        options.Flags |= OFN_FILEMUSTEXIST;
-        GetOpenFileNameW(&mut options)
+fn choose_patch_file(save_name: Option<&str>) -> Option<String> {
+    let file_name: Option<String> = save_name.map(|name| name.chars().map(|character| if r#"\/:*?"<>|"#.contains(character) { '_' } else { character }).collect());
+    let saving = save_name.is_some();
+    let dialog = file_dialog::FileDialog {
+        pick: if saving { file_dialog::Pick::SaveFile } else { file_dialog::Pick::OpenFile },
+        title: if saving { "Save as patch" } else { "Apply patch" },
+        options: file_dialog::NO_CHANGE_DIRECTORY
+            | file_dialog::PATH_MUST_EXIST
+            | if saving { file_dialog::OVERWRITE_PROMPT } else { file_dialog::FILE_MUST_EXIST },
+        filters: &[("Patch files (*.patch, *.diff)", "*.patch;*.diff"), ("All files (*.*)", "*.*")],
+        file_name: file_name.as_deref(),
+        default_extension: Some("patch"),
     };
-    if chosen == 0 {
-        return None;
-    }
-    let end = path.iter().position(|&unit| unit == 0).unwrap_or(path.len());
-    Some(String::from_utf16_lossy(&path[..end]))
+    dialog.show(null_mut()).map(|path| path.to_string_lossy().into_owned())
 }
 
 pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Option<PromptAnswer>, String> {
@@ -1833,8 +1798,8 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
             };
             Ok(yes.then(|| PromptAnswer::Text(String::new())))
         }
-        Prompt::SavePatch { name } => Ok(unsafe { choose_patch_file(Some(&name)) }.map(PromptAnswer::Text)),
-        Prompt::OpenPatch => Ok(unsafe { choose_patch_file(None) }.map(PromptAnswer::Text)),
+        Prompt::SavePatch { name } => Ok(choose_patch_file(Some(&name)).map(PromptAnswer::Text)),
+        Prompt::OpenPatch => Ok(choose_patch_file(None).map(PromptAnswer::Text)),
         Prompt::Form(form) => form::ask(form, owner),
         prompt => {
             let mut remembered_keys = Vec::new();
