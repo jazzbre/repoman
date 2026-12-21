@@ -181,8 +181,8 @@ def check_file_restore():
         right_click(showing(lambda name: name.endswith("example.txt")))
         click(showing(lambda name: name.startswith(label)))
         click(find("Continue"))
-        wait_for(lambda: (git / "example.txt").read_text() == content)
         find("Ready  ·  git-demo")
+        assert (git / "example.txt").read_text() == content
     click(history_row("Initial commit"))
     wait_for(lambda: "Initial commit" in selected_history_subjects())
     right_click(showing(lambda name: name.endswith("example.txt")))
@@ -402,6 +402,7 @@ def check_menus():
     find("Ready  ·  Renamed")
     menu("w", "a")
     url, parent, folder, depth = editors(find("Add from URL"))
+    first_parent_text = parent.queryText().getText(0, parent.queryText().characterCount)
     url.queryEditableText().setTextContents(git.as_uri())
     wait_for(lambda: folder.queryText().getText(0, folder.queryText().characterCount) == git.name)
     folder.queryEditableText().setTextContents("shallow")
@@ -415,6 +416,9 @@ def check_menus():
     find("Ready  ·  Renamed")
     menu("w", "a")
     url, parent, folder, depth = editors(find("Add from URL"))
+    assert [editor.queryText().getText(0, editor.queryText().characterCount)
+            for editor in (url, parent, folder, depth)] == ["", first_parent_text, "", "1"]
+    depth.queryEditableText().setTextContents("")
     url.queryEditableText().setTextContents(git.as_uri())
     wait_for(lambda: folder.queryText().getText(0, folder.queryText().characterCount) == git.name)
     folder.queryEditableText().setTextContents("clone")

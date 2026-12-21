@@ -345,11 +345,13 @@ impl Desktop {
             .build();
         let body = dialog.content_area();
         body.set_spacing(8);
+        let defaults = self.checkout_defaults.borrow().clone();
         let provider = gtk::DropDown::from_strings(&RemoteCheckout::PROVIDERS.map(ProviderKind::name));
+        provider.set_selected(defaults.provider_index() as u32);
         body.append(&provider);
         let url = gtk::Entry::builder().placeholder_text("Repository URL").build();
         let parent = gtk::Entry::builder().placeholder_text("Parent folder").hexpand(true).build();
-        parent.set_text(&glib::home_dir().to_string_lossy());
+        parent.set_text(&defaults.parent.to_string_lossy());
         let folder = gtk::Entry::builder().placeholder_text("Folder name").build();
         body.append(&url);
         let row = gtk::Box::new(Horizontal, 6);
@@ -376,8 +378,11 @@ impl Desktop {
         body.append(&row);
         body.append(&folder);
         let git_depth = gtk::Entry::builder().placeholder_text("History depth (commits, empty for full history)").input_purpose(gtk::InputPurpose::Digits).build();
+        git_depth.set_text(&defaults.git_depth_text());
+        git_depth.set_visible(defaults.kind == ProviderKind::Git);
         let svn_depth = gtk::DropDown::from_strings(&SVN_DEPTHS.map(|(label, _)| label));
-        svn_depth.set_visible(false);
+        svn_depth.set_selected(defaults.svn_depth as u32);
+        svn_depth.set_visible(defaults.kind == ProviderKind::Svn);
         svn_depth.update_property(&[gtk::accessible::Property::Label("Depth")]);
         body.append(&git_depth);
         body.append(&svn_depth);
@@ -422,6 +427,7 @@ impl Desktop {
                         return;
                     }
                 };
+                app.checkout_defaults.borrow_mut().remember(&source);
                 let keys = app.settings.borrow().workspace_keys().to_owned();
                 app.add_repositories(format!("{} {name}", kind.checkout_progress()), move || match source.run(&keys) {
                     Ok(repository) => (vec![repository], Vec::new()),

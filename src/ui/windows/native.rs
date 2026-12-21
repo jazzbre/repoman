@@ -38,7 +38,7 @@ use crate::settings::{Appearance, ColorScheme, FontChoice, PaneDividers, SavedWi
 use crate::ui::browser::{Browser, Inspector, Page};
 use crate::ui::conflicts::{ConflictBlock, LineRole};
 use crate::ui::diff::{Hunks, SplitDiff};
-use crate::vcs::{Action, Area, ProviderKind, RemoteCheckout, SVN_DEPTHS};
+use crate::vcs::{Action, Area, CheckoutDefaults, ProviderKind, RemoteCheckout, SVN_DEPTHS};
 use drawing::*;
 use palette::*;
 use std::cell::{Cell, RefCell};
@@ -1564,6 +1564,7 @@ struct Editor<'a> {
     description: Option<&'a str>,
     initial: &'a str,
     suggested_folder: String,
+    checkout_defaults: Option<CheckoutDefaults>,
     result: Option<PromptAnswer>,
 }
 
@@ -1649,11 +1650,16 @@ unsafe extern "system" fn editor_proc(
                 for provider in RemoteCheckout::PROVIDERS {
                     SendDlgItemMessageW(window, CHECKOUT_PROVIDER, CB_ADDSTRING, 0, wide(provider.name()).as_ptr() as isize);
                 }
-                SendDlgItemMessageW(window, CHECKOUT_PROVIDER, CB_SETCURSEL, 0, 0);
                 for (label, _) in SVN_DEPTHS {
                     SendDlgItemMessageW(window, CHECKOUT_SVN_DEPTH, CB_ADDSTRING, 0, wide(label).as_ptr() as isize);
                 }
-                SendDlgItemMessageW(window, CHECKOUT_SVN_DEPTH, CB_SETCURSEL, 0, 0);
+                if let Some(defaults) = &fields.checkout_defaults {
+                    SendDlgItemMessageW(window, CHECKOUT_PROVIDER, CB_SETCURSEL, defaults.provider_index(), 0);
+                    SendDlgItemMessageW(window, CHECKOUT_SVN_DEPTH, CB_SETCURSEL, defaults.svn_depth, 0);
+                    SetDlgItemTextW(window, CHECKOUT_DEPTH, wide(&defaults.git_depth_text()).as_ptr());
+                    SetDlgItemTextW(window, CHECKOUT_PARENT, wide(&defaults.parent.to_string_lossy()).as_ptr());
+                    SetDlgItemTextW(window, IDOK, wide(defaults.kind.checkout_label()).as_ptr());
+                }
                 show_checkout_depth(window);
             }
             for key in fields.remembered_keys {
@@ -1825,9 +1831,12 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
         Prompt::Form(form) => form::ask(form, owner),
         prompt => {
             let mut remembered_keys = Vec::new();
+            let mut checkout_defaults = None;
             let (template, title, description, initial) = match prompt {
-                Prompt::RemoteCheckout { workspace } =>
-                    (127, format!("Add from URL — {workspace}"), None, String::new()),
+                Prompt::RemoteCheckout { workspace, defaults } => {
+                    checkout_defaults = Some(defaults);
+                    (127, format!("Add from URL — {workspace}"), None, String::new())
+                }
                 Prompt::ForgetPassphrase(keys) => {
                     remembered_keys = keys;
                     (126, "Forget SSH passphrase".into(), None, String::new())
@@ -1868,6 +1877,7 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
                 description: description.as_deref(),
                 initial: &initial,
                 suggested_folder: String::new(),
+                checkout_defaults,
                 result: None,
             };
             let result = unsafe {

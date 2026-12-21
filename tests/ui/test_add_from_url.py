@@ -30,6 +30,13 @@ def form(kind, url, name=None):
     return box
 
 
+def remembered_form():
+    command(ID.ADD_FROM_URL)
+    box = dialog("Add from URL")
+    provider = combo_items(box, PROVIDER)
+    return box, provider[0][provider[1]], text(child(box, GIT_DEPTH)), combo_items(box, SVN_DEPTH)[1], text(child(box, PARENT)), text(child(box, IDOK))
+
+
 def body():
     destination_parent.mkdir()
     git_repository(existing_repo, {"readme.txt": "git contents\n"}, "initial")
@@ -50,6 +57,10 @@ def body():
                                                    "ssh_keys": [str(workspace_key)]}, {"name": "Second"}]}), encoding="utf8")
     start_at(existing_repo)
     settled()
+    box, *fields = remembered_form()
+    assert fields == ["Git", "", 0, os.environ["USERPROFILE"], "Clone"], fields
+    assert text(child(box, URL)) == "" and text(child(box, FOLDER)) == ""
+    answer(box, IDCANCEL)
 
     box = form(0, "ssh://offline.invalid/repository.git")
     assert text(child(box, FOLDER)) == "repository"
@@ -130,6 +141,10 @@ def body():
     shallow = destination_parent / "shallow"
     assert g("rev-parse", "--is-shallow-repository", cwd=shallow) == "true"
     assert g("rev-list", "--count", "HEAD", cwd=shallow) == "1"
+    box, *fields = remembered_form()
+    assert fields == ["Git", "1", 0, str(destination_parent), "Clone"], fields
+    assert text(child(box, URL)) == "" and text(child(box, FOLDER)) == ""
+    answer(box, IDCANCEL)
 
     box = form(1, store.as_uri(), "svn files")
     assert u.IsWindowVisible(child(box, SVN_DEPTH)) and not u.IsWindowVisible(child(box, GIT_DEPTH))
@@ -141,6 +156,11 @@ def body():
     svn_files = destination_parent / "svn files"
     assert (svn_files / "example.txt").exists() and not (svn_files / "nested").exists()
     assert "<depth>files</depth>" in s("info", "--xml", cwd=svn_files)
+    box, *fields = remembered_form()
+    assert fields == ["SVN", "1", 2, str(destination_parent), "Check out"], fields
+    assert u.IsWindowVisible(child(box, SVN_DEPTH)) and not u.IsWindowVisible(child(box, GIT_DEPTH))
+    shot(box, "add-from-url-remembered.png")
+    answer(box, IDCANCEL)
 
 
 test(body)

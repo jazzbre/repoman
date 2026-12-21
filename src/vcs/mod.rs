@@ -130,6 +130,43 @@ impl CheckoutDepth {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckoutDefaults {
+    pub kind: ProviderKind,
+    pub commits: Option<u32>,
+    pub svn_depth: usize,
+    pub parent: PathBuf,
+}
+
+impl CheckoutDefaults {
+    pub fn new(parent: PathBuf) -> Self {
+        Self { kind: ProviderKind::Git, commits: None, svn_depth: 0, parent }
+    }
+
+    pub fn remember(&mut self, checkout: &RemoteCheckout) {
+        self.kind = checkout.kind;
+        if let Some(parent) = checkout.destination.parent() {
+            self.parent = parent.to_path_buf();
+        }
+        match (checkout.kind, checkout.depth) {
+            (ProviderKind::Git, CheckoutDepth::Commits(commits)) => self.commits = Some(commits),
+            (ProviderKind::Git, _) => self.commits = None,
+            (ProviderKind::Svn, CheckoutDepth::Tree(depth)) => {
+                self.svn_depth = SVN_DEPTHS.iter().position(|(_, argument)| *argument == depth).unwrap_or(0);
+            }
+            (ProviderKind::Svn, _) => self.svn_depth = 0,
+        }
+    }
+
+    pub fn provider_index(&self) -> usize {
+        RemoteCheckout::PROVIDERS.iter().position(|kind| *kind == self.kind).unwrap_or(0)
+    }
+
+    pub fn git_depth_text(&self) -> String {
+        self.commits.map(|commits| commits.to_string()).unwrap_or_default()
+    }
+}
+
 pub struct RemoteCheckout {
     pub kind: ProviderKind,
     pub url: String,
@@ -620,6 +657,19 @@ mod checkout_tests {
     }
 
     #[test]
+    fn checkout_defaults_keep_the_last_choices_for_each_provider() {
+        let parent = std::env::current_dir().unwrap();
+        let mut defaults = CheckoutDefaults::new(PathBuf::from("home"));
+        let checkout = |kind, depth| RemoteCheckout::from_fields(kind, "https://example.org/a", parent.to_str().unwrap(), "a", depth).unwrap();
+        defaults.remember(&checkout(ProviderKind::Git, "5"));
+        defaults.remember(&checkout(ProviderKind::Svn, "Files only"));
+        assert_eq!(defaults, CheckoutDefaults { kind: ProviderKind::Svn, commits: Some(5), svn_depth: 2, parent: parent.clone() });
+        assert_eq!((defaults.provider_index(), defaults.git_depth_text()), (1, "5".to_owned()));
+        defaults.remember(&checkout(ProviderKind::Git, ""));
+        assert_eq!((defaults.kind, defaults.commits, defaults.svn_depth), (ProviderKind::Git, None, 2));
+    }
+
+    #[test]
     fn depth_is_a_commit_count_for_git_and_a_tree_depth_for_svn() {
         let parse = CheckoutDepth::parse;
         assert_eq!(parse(ProviderKind::Git, " "), Ok(CheckoutDepth::Full));
@@ -643,7 +693,7 @@ mod checkout_tests {
         std::fs::create_dir_all(&source).unwrap();
         let git = |directory: &Path, arguments: &[&str]| {
             let output = std::process::Command::new("git").arg("-C").arg(directory).args(arguments).output().unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert!(output.status.success(), "git {arguments:?} {:?}: {}{}", output.status, String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
             String::from_utf8_lossy(&output.stdout).trim().to_owned()
         };
         git(&source, &["init", "-q", "-b", "main"]);

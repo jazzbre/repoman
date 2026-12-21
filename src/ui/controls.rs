@@ -69,7 +69,7 @@ impl ContextCommand {
 }
 pub enum Prompt {
     #[cfg(windows)]
-    RemoteCheckout { workspace: String },
+    RemoteCheckout { workspace: String, defaults: crate::vcs::CheckoutDefaults },
     #[cfg(windows)]
     ForgetPassphrase(Vec<std::path::PathBuf>),
     ReviewFiles {

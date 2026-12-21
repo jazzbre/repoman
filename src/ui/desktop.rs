@@ -15,7 +15,7 @@ use crate::vcs::submodules::SubmoduleAction;
 use crate::vcs::ProviderKind;
 use crate::vcs::{SequenceKind, SequenceStep};
 use crate::vcs::{
-    Action, Area, Change, CommitSource, Outcome, ProviderFeatures, RemoteCheckout, Repository, Snapshot,
+    Action, Area, Change, CheckoutDefaults, CommitSource, Outcome, ProviderFeatures, RemoteCheckout, Repository, Snapshot,
     UntrustedFolder,
 };
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -374,6 +374,7 @@ struct WorkspaceCheckout {
 
 struct Desktop {
     window: Window,
+    checkout_defaults: CheckoutDefaults,
     store: Option<Arc<SettingsStore>>,
     library_directory: PathBuf,
     library_state: LibraryState,
@@ -411,6 +412,7 @@ pub(super) fn run(window: Window, library_directory: PathBuf) {
     });
     let mut desktop = Desktop {
         window,
+        checkout_defaults: CheckoutDefaults::new(std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default()),
         store: None,
         library_directory,
         library_state: LibraryState::Loading,
@@ -1753,7 +1755,7 @@ impl Desktop {
                 let keys = self.settings.workspace_keys().to_owned();
                 self.prompt(
                     DialogTarget::AddFromUrl { workspace: workspace.clone(), keys },
-                    Prompt::RemoteCheckout { workspace },
+                    Prompt::RemoteCheckout { workspace, defaults: self.checkout_defaults.clone() },
                 );
             }
             NEW_WORKSPACE | RENAME_WORKSPACE | REMOVE_WORKSPACE | REMOVE_REPOSITORY => {
@@ -2511,6 +2513,7 @@ impl Desktop {
                 };
                 match (target, result) {
                     (DialogTarget::AddFromUrl { workspace, keys }, Ok(Some(PromptAnswer::RemoteCheckout(source)))) => {
+                        self.checkout_defaults.remember(&source);
                         self.start_checkout(workspace, keys, source);
                     }
                     (DialogTarget::Pull { repository, keys, current }, Ok(Some(PromptAnswer::Form(form)))) => {
