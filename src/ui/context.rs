@@ -17,6 +17,7 @@ use crate::vcs::worktrees::{self, WorktreeAction, WorktreeRequest};
 use crate::vcs::bisect::{self, BisectMark};
 use crate::vcs::rebase::{self, RebaseKind, RebaseRequest};
 use crate::vcs::lfs::{self, LfsAction};
+use crate::vcs::info;
 use crate::vcs::submodules::{self, Addition, Submodule, SubmoduleAction, SubmoduleState};
 use crate::vcs::{can_save_as_patch, Change, IgnoreRule, PatchSource, Resolution};
 
@@ -93,6 +94,7 @@ pub(super) enum Target {
     Worktree(Reference),
     FileList,
     LocalChanges(Arc<WorkingFiles>),
+    Repository,
 }
 
 #[derive(Clone)]
@@ -432,6 +434,7 @@ impl ContextSelection {
                 add(RemoteRemove, format!("Remove {name}…"));
                 add(CopyBranch, "Copy Remote URL\tCtrl+C".into());
             }
+            Target::Repository => add(RepositoryInfo, "Repository Info…".into()),
             Target::FileList => {
                 add(ApplyPatch, "Apply Patch…".into());
                 add(PastePatch, "Apply Patch from Clipboard\tCtrl+V".into());
@@ -1565,7 +1568,7 @@ pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str
         },
         Target::Tag(_) => Err("There is no remote to push the tag to. Add a remote first.".into()),
         Target::RevisionFile(..) if revision.is_some() => revisions::apply(&repository, &keys, &[], revision.as_ref().unwrap()),
-        Target::FileList | Target::LocalChanges(_) | Target::Stash(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::RevisionFile(..) | Target::NewWorktree | Target::Worktree(_) | Target::BranchGroup | Target::TagGroup => Err("Unsupported repository operation.".into()),
+        Target::FileList | Target::LocalChanges(_) | Target::Repository | Target::Stash(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::RevisionFile(..) | Target::NewWorktree | Target::Worktree(_) | Target::BranchGroup | Target::TagGroup => Err("Unsupported repository operation.".into()),
         Target::Files { files, indices, .. } => {
             let (submodule_paths, wipe_inside) = match submodule_discard {
                 SubmoduleDiscard::Reset { paths, wipe_inside } => (paths, wipe_inside),
@@ -1648,7 +1651,7 @@ pub(super) fn file_tool(selection: ContextSelection, command: ContextCommand, pa
         Target::Remote(remote) => copy(&remote.url),
         Target::RevisionFile(request, _) => copy(&request.path),
         Target::Worktree(worktree) => copy(&worktree.target),
-        Target::FileList | Target::LocalChanges(_) | Target::NewRemote { .. } | Target::NewWorktree | Target::BranchGroup | Target::TagGroup => Ok(()),
+        Target::FileList | Target::LocalChanges(_) | Target::Repository | Target::NewRemote { .. } | Target::NewWorktree | Target::BranchGroup | Target::TagGroup => Ok(()),
         Target::Files { files, indices, .. } => {
             if command == MergeTool {
                 crate::vcs::open_merge_tool(&repository, &keys, &files.status.changes[indices[0]].path)
@@ -1727,6 +1730,7 @@ pub(super) enum ContextStep {
     OpenPatch,
     PastePatch,
     Preview(ContextRequest, &'static str, Box<dyn FnOnce() -> Form + Send>),
+    Report { title: String, task: &'static str, report: Box<dyn FnOnce() -> String + Send> },
     Request(ContextRequest, Option<Prompt>),
 }
 
@@ -1775,6 +1779,12 @@ impl ContextSelection {
         match (&self.target, command) {
             (Target::Branch { branch, .. }, Pull) => {
                 return Some(ContextStep::Pull(branch.upstream.as_ref().map(|upstream| upstream.name.clone())));
+            }
+            (Target::Repository, RepositoryInfo) => {
+                let (repository, keys) = (self.repository, self.keys);
+                let title = format!("Repository info · {}", repository.name());
+                let report = Box::new(move || info::repository_info(&repository, &keys));
+                return Some(ContextStep::Report { title, task: "Reading repository info", report });
             }
             (_, ApplyPatch) => return Some(ContextStep::OpenPatch),
             (_, PastePatch) => return Some(ContextStep::PastePatch),

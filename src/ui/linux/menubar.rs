@@ -16,6 +16,7 @@ pub(super) enum Command {
     SelectAll,
     Cleanup,
     LocalChanges(ContextCommand),
+    Info,
     Lfs(LfsAction),
     Locks,
     Log,
@@ -121,7 +122,7 @@ impl Desktop {
         );
         self.section(&lfs, &[("_Locks…", Locks)]);
         repository.append_submenu(Some("_LFS"), &lfs);
-        self.section(&repository, &[("Activity lo_g…", Log)]);
+        self.section(&repository, &[("Repository _info…", Info), ("Activity lo_g…", Log)]);
         let keys = submenu("_SSH keys");
         self.section(
             &keys,
@@ -200,6 +201,7 @@ impl Desktop {
             Rename | Open => self.opening.get() == 0,
             Retry => self.save_failed.get() && !self.saving.get(),
             RemoveRepository | RepositoryKeys | Refresh | Cleanup => ready,
+            Info => pane.is_some(),
             View(option) => ready && pane.is_some_and(|pane| option.available(pane.repository.kind)),
             SelectAll => ready && pane.is_some_and(|pane| !pane.in_history() && pane.working.borrow().is_some()),
             Lfs(_) | Locks => ready && pane.is_some_and(Pane::has_lfs),
@@ -261,6 +263,7 @@ impl Desktop {
                     SelectAll => pane.select_all(),
                     Cleanup => pane.cleanup(),
                     LocalChanges(command) => pane.run_local_changes(command),
+                    Info => pane.show_repository_info(),
                     Lfs(action) => pane.refresh(Some(Action::Lfs(action))),
                     Locks => self.locks(&pane),
                     View(option) => self.view_option(option, &pane),

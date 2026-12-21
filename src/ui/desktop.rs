@@ -27,7 +27,7 @@ use std::time::Instant;
 mod actions;
 #[path = "commit_area.rs"]
 mod commit_area;
-use super::context::{ContextSelection, ContextRequest};
+use super::context::{ContextSelection, ContextRequest, Target};
 
 enum Reply {
     CommitPaste(commit_area::PasteTarget, Outcome<String>),
@@ -758,6 +758,7 @@ impl Desktop {
             self.window.menu_enabled(id, loaded && self.dialog.is_none() && !self.details_open);
         }
         self.window.menu_enabled(ACTIVITY_LOG, !self.details_open);
+        self.window.menu_enabled(REPOSITORY_INFO, !self.details_open && self.dialog.is_none() && self.active().is_some());
         self.window.show_single_message_box(self.settings.commit.single_message_box);
         self.window.accept_repository_drops(self.can_accept_repository_drops());
         self.window.enable(WORKSPACE, loaded);
@@ -1814,7 +1815,7 @@ impl Desktop {
                 let details = self.status_details.replace('\n', "\r\n");
                 self.background(move || {
                     let report = format!("{details}\r\n\r\nCommands, newest first\r\n\r\n{}", crate::vcs::activity_report());
-                    Reply::DetailsClosed(platform::ask(Prompt::Details(report), appearance, 0).map(|_| ()))
+                    Reply::DetailsClosed(platform::ask(Prompt::Details { title: "Activity".into(), text: report }, appearance, 0).map(|_| ()))
                 });
             }
             REFRESH | MENU_REFRESH => {
@@ -1840,6 +1841,12 @@ impl Desktop {
                             Reply::LfsLocks(repository, result)
                         });
                     }
+                }
+            }
+            REPOSITORY_INFO => {
+                if let Some(repository) = self.active() {
+                    let keys = self.settings.effective_keys(&repository.root).to_owned();
+                    self.context_command(ContextSelection { keys, repository, target: Target::Repository }, ContextCommand::RepositoryInfo);
                 }
             }
             RESET_ALL_CHANGES | CLEAN_UNTRACKED => {

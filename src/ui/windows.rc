@@ -43,6 +43,7 @@ BEGIN
             MENUITEM "&Locks...", 423
         END
         MENUITEM SEPARATOR
+        MENUITEM "Repository &info...", 433
         MENUITEM "Activity &log...", 236
     END
     POPUP "&SSH keys"
@@ -184,7 +185,7 @@ BEGIN
     LTEXT "References", 139, 0,0,1,1
     LTEXT "Original", 140, 0,0,1,1
     LTEXT "Modified", 141, 0,0,1,1
-    LTEXT "Repository", 142, 0,0,1,1, SS_ENDELLIPSIS | SS_NOPREFIX
+    LTEXT "Repository", 142, 0,0,1,1, SS_ENDELLIPSIS | SS_NOPREFIX | SS_NOTIFY
     CONTROL "", 145, "Static", SS_OWNERDRAW, 0,0,1,1
     LTEXT "", 146, 0,0,1,1, SS_PATHELLIPSIS | SS_NOPREFIX
     LTEXT "Changed files", 147, 0,0,1,1
@@ -240,6 +241,7 @@ CAPTION "Activity"
 FONT 9, "Segoe UI"
 BEGIN
     EDITTEXT 301, 9,9,542,290, ES_MULTILINE | ES_READONLY | ES_AUTOHSCROLL | ES_AUTOVSCROLL | WS_HSCROLL | WS_VSCROLL | NOT WS_BORDER
+    PUSHBUTTON "&Copy all", 311, 445,307,50,16
     DEFPUSHBUTTON "Close", IDCANCEL, 501,307,50,16
 END
 

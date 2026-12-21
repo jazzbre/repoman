@@ -126,6 +126,9 @@ impl Desktop {
             };
             (target, point)
         }
+        else if control == SIDEBAR_TITLE {
+            (Target::Repository, point.unwrap_or_else(|| self.window.control_origin(control)))
+        }
         else if control == LOCAL_PAGE {
             let Some(files) = view.snapshot.clone() else {
                 return;
@@ -313,6 +316,19 @@ impl Desktop {
             }
             ContextStep::Request(request, Some(prompt)) => self.prompt(DialogTarget::Context(request), prompt),
             ContextStep::Request(request, None) => self.run_context(request, String::new()),
+            ContextStep::Report { title, task, report } => {
+                if self.details_open {
+                    return;
+                }
+                self.details_open = true;
+                self.notice = format!("{task} · {}…", repository.name());
+                self.controls();
+                let appearance = self.settings.appearance.clone();
+                self.background(move || {
+                    let text = report().replace('\n', "\r\n");
+                    Reply::DetailsClosed(platform::ask(Prompt::Details { title, text }, appearance, 0).map(|_| ()))
+                });
+            }
         }
     }
 

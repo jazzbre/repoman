@@ -25,14 +25,14 @@ pub enum ContextCommand {
     WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune, BisectGood, BisectBad, LfsLock, LfsUnlock,
     DeleteFromDisk, UndoCommit,
     RestoreFileVersion, RestoreFileParent, SetUpstream, CleanUpBranches, PushBranches, PushTags,
-    RebaseOnto, RebaseOntoRevision, InteractiveRebase, ResetAllChanges, CleanUntracked,
+    RebaseOnto, RebaseOntoRevision, InteractiveRebase, ResetAllChanges, CleanUntracked, RepositoryInfo,
 }
 
 impl ContextCommand {
     pub fn menu_group(self) -> u8 {
         use ContextCommand::*;
         match self {
-            Open | Reveal | Switch | Track | OpenSubmodule | WorktreeOpen | CheckoutRevision | StashApply | StashPop | TagCheckout => 0,
+            Open | Reveal | Switch | Track | OpenSubmodule | WorktreeOpen | CheckoutRevision | StashApply | StashPop | TagCheckout | RepositoryInfo => 0,
             History | Pull | Push | PushBranches | PushTags | SetUpstream | FastForward | UpdateSubmodule | SyncSubmodule | TagPush | RemoteFetch | RemotePrune | CompareLocal | CompareCurrent | Blame | BlameCommit => 1,
             Prepare | Unstage | Restore | Create | Merge | RebaseOnto | PrimaryLines | AddSubmodule | BranchFromRevision | StashChanges | StashFiles | BranchHere | TagHere | RemoteAdd | WorktreeAdd | DeleteFromDisk | RestoreFileVersion | RestoreFileParent => 2,
             CherryPick | RevertRevision | RebaseOntoRevision | InteractiveRebase => 10,
@@ -63,7 +63,7 @@ impl ContextCommand {
             IgnoreExtension, IgnoreFolder, StopTracking, PastePatch, CompareLocal, CompareCurrent, Blame, BlameCommit,
             WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune, BisectGood, BisectBad, LfsLock, LfsUnlock, DeleteFromDisk, UndoCommit,
             RestoreFileVersion, RestoreFileParent, SetUpstream, CleanUpBranches, PushBranches, PushTags,
-            RebaseOnto, RebaseOntoRevision, InteractiveRebase, ResetAllChanges, CleanUntracked]
+            RebaseOnto, RebaseOntoRevision, InteractiveRebase, ResetAllChanges, CleanUntracked, RepositoryInfo]
             .into_iter().find(|command| *command as i32 == id)
     }
 }
@@ -91,7 +91,7 @@ pub enum Prompt {
     OpenPatch,
     Confirm(String),
     #[cfg(windows)]
-    Details(String),
+    Details { title: String, text: String },
     Form(Form),
 }
 

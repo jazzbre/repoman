@@ -95,6 +95,38 @@ impl Pane {
             self.execute(selection, command);
         }
     }
+    pub(super) fn repository_menu(self: &Rc<Self>, menu: &gtk::Box) {
+        self.populate(menu, Target::Repository);
+    }
+    pub(super) fn show_repository_info(self: &Rc<Self>) {
+        self.execute(self.selection(Target::Repository), ContextCommand::RepositoryInfo);
+    }
+    fn show_report(&self, title: &str, text: String) {
+        let Some(owner) = self.root.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let dialog = gtk::Dialog::builder()
+            .title(title)
+            .transient_for(&owner)
+            .destroy_with_parent(true)
+            .default_width(720)
+            .default_height(420)
+            .build();
+        let view = gtk::TextView::builder().editable(false).monospace(true).left_margin(12).top_margin(10).build();
+        view.buffer().set_text(&text);
+        dialog.content_area().append(&scroll(&view));
+        dialog.add_button("Copy all", gtk::ResponseType::Apply);
+        dialog.add_button("Close", gtk::ResponseType::Close);
+        dialog.set_default_response(gtk::ResponseType::Close);
+        dialog.connect_response(move |dialog, response| {
+            if response == gtk::ResponseType::Apply {
+                dialog.clipboard().set_text(&text);
+                return;
+            }
+            dialog.destroy();
+        });
+        dialog.present();
+    }
     pub(super) fn empty_menu(self: &Rc<Self>, menu: &gtk::Box) {
         self.populate(menu, Target::FileList);
     }
@@ -243,6 +275,13 @@ impl Pane {
             Some(ContextStep::PastePatch) => self.paste_patch(),
             Some(ContextStep::Pull(preferred)) => self.pull_dialog(preferred),
             Some(ContextStep::Request(request, prompt)) => self.ask(request, prompt),
+            Some(ContextStep::Report { title, task, report }) => {
+                let pane = self.clone();
+                self.task(format!("{task} · {}", self.repository.name()), move || Ok(report()), move |result| match result {
+                    Ok(text) => pane.show_report(&title, text),
+                    Err(error) => pane.error(error),
+                });
+            }
             Some(ContextStep::Preview(request, task, preview)) => {
                 let pane = self.clone();
                 self.task(

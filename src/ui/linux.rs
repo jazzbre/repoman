@@ -845,7 +845,14 @@ impl Pane {
         }
         let sidebar = column();
         sidebar.add_css_class("sidebar");
-        sidebar.append(&styled(&pane.repository.name(), "title"));
+        let sidebar_title = styled(&pane.repository.name(), "title");
+        sidebar.append(&sidebar_title);
+        let weak = Rc::downgrade(&pane);
+        context(&sidebar_title, move |menu| {
+            if let Some(pane) = weak.upgrade() {
+                pane.repository_menu(menu);
+            }
+        });
         pane.bind(&pane.local_button, |pane| pane.local());
         let weak = Rc::downgrade(&pane);
         context(&pane.local_button, move |menu| {

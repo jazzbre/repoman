@@ -136,7 +136,7 @@ unsafe extern "system" fn main_proc(
     match message {
         WM_CONTEXTMENU => {
             let control = GetDlgCtrlID(parameter as HWND);
-            if matches!(control, CHANGES | STAGED | LOCAL_PAGE | REFS | HISTORY_LIST | REVISION_FILES | DIFF | SPLIT_OLD | SPLIT_NEW) {
+            if matches!(control, CHANGES | STAGED | LOCAL_PAGE | SIDEBAR_TITLE | REFS | HISTORY_LIST | REVISION_FILES | DIFF | SPLIT_OLD | SPLIT_NEW) {
                 let point = (data != -1).then_some((data as i16 as i32, (data >> 16) as i16 as i32));
                 queue(window, Event::Context { control, point, shortcut: None });
                 return 1;
@@ -1620,6 +1620,7 @@ unsafe fn combo_text(window: HWND, id: i32) -> String {
 const CHECKOUT_PROVIDER: i32 = 308;
 const CHECKOUT_PARENT: i32 = 309;
 const CHECKOUT_FOLDER: i32 = 310;
+const COPY_ALL_DETAILS: i32 = 311;
 unsafe fn checkout_provider(window: HWND) -> ProviderKind {
     let selected = SendDlgItemMessageW(window, CHECKOUT_PROVIDER, CB_GETCURSEL, 0, 0);
     RemoteCheckout::PROVIDERS.get(selected as usize).copied().unwrap_or(ProviderKind::Git)
@@ -1744,6 +1745,11 @@ unsafe extern "system" fn editor_proc(
                         SetDlgItemTextW(window, field, wide(&path.to_string_lossy()).as_ptr());
                     }
                 }
+                COPY_ALL_DETAILS => {
+                    if let Err(message) = copy_text(window as usize, &handle_text(GetDlgItem(window, 301))) {
+                        alert(window, &message);
+                    }
+                }
                 302 => {
                     let mut path = vec![0u16; 32768];
                     let mut options: OPENFILENAMEW = zeroed();
@@ -1844,7 +1850,7 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
                         .collect::<Vec<_>>().join("\r\n");
                     (124, title, Some(description), paths)
                 }
-                Prompt::Details(text) => (131, String::from("Activity"), None, text),
+                Prompt::Details { title, text } => (131, title, None, text),
                 Prompt::Folder => (
                     122,
                     String::from("Add local repository"),

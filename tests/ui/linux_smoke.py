@@ -160,6 +160,22 @@ def check_branch_cleanup():
     find("Ready  ·  git-demo")
 
 
+def check_repository_info():
+    titles = wait_for(lambda: [node for node in descendants(app) if node.name == "git-demo" and node.getRole() == pyatspi.ROLE_LABEL
+                               and node.getState().contains(pyatspi.STATE_SHOWING)])
+    right_click(max(titles, key=lambda node: node.queryComponent().getExtents(pyatspi.WINDOW_COORDS).y))
+    click(find("Repository Info…"))
+    dialog = wait_for(lambda: next((window for window in app if window is not None and window.name == "Repository info · git-demo"), None))
+    view = wait_for(lambda: next((node for node in descendants(dialog) if node.getRole() == pyatspi.ROLE_TEXT), None))
+    report = wait_for(lambda: view.queryText().getText(0, view.queryText().characterCount))
+    assert not view.getState().contains(pyatspi.STATE_EDITABLE)
+    assert "Type: Git" in report.splitlines() and f"Path: {git}" in report.splitlines(), report
+    click(next(node for node in descendants(dialog) if node.name == "Copy all" and node.getRole() == pyatspi.ROLE_PUSH_BUTTON))
+    click(next(node for node in descendants(dialog) if node.name == "Close" and node.getRole() == pyatspi.ROLE_PUSH_BUTTON))
+    wait_for(lambda: not any(window is not None and window.name == "Repository info · git-demo" for window in app))
+    find("Ready  ·  git-demo")
+
+
 def check_file_restore():
     for label, content in [("Restore Version from ", "initial\n"), ("Restore This Version", "changed\n")]:
         right_click(showing(lambda name: name.endswith("example.txt")))
@@ -764,6 +780,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         find("Delete smoke-tag…")
         command("xdotool", "key", "Escape")
         check_branch_cleanup()
+        check_repository_info()
         click(find("Changes"))
         wait_for(lambda: any("+changed" in node.queryText().getText(0, -1)
                              for node in descendants(app) if node.getRoleName() == "text"))
@@ -983,7 +1000,7 @@ esac
         find("Ready  ·  common")
         wait_for(lambda: any(node.name.endswith("linked  topic") for node in descendants(app)))
         assert not any(node.name.endswith(f"common  {branch}") for node in descendants(app))
-        print("Menus, context actions, branch cleanup, publishing a new branch, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
+        print("Menus, context actions, branch cleanup, repository info, publishing a new branch, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():

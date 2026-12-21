@@ -13,6 +13,7 @@ pub mod lfs;
 pub mod media;
 pub mod rebase;
 pub mod submodules;
+pub mod info;
 mod process;
 pub use process::activity_report;
 mod svn;
