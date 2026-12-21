@@ -30,6 +30,7 @@ button:disabled { background: @rm_field; color: @rm_disabled; }
 .heading { padding: 3px 8px; font-weight: bold; border-bottom: 1px solid @rm_edge; }
 .editor { padding: 10px 13px; border-top: 1px solid @rm_edge; }
 .current { font-weight: bold; }
+.branch-note { color: @rm_muted; padding: 0 6px; }
 .summary { background: @rm_inspect; padding: 10px 20px; }
 .avatar { padding: 10px; font-size: 13pt; border-radius: 3px; }
 .refs { background: @rm_inactive; color: @rm_ink; border-radius: 2px; padding: 0 5px; margin: 3px 0; font-size: 0.9em; }

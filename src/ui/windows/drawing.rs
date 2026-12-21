@@ -667,30 +667,12 @@ pub(super) unsafe fn draw_row(window: HWND, control: i32, draw: &NMLVCUSTOMDRAW,
                     else {
                         ("·", data.fonts.normal, secondary_ink)
                     };
-                    let mut counts = String::new();
-                    let in_worktree = reference.is_some_and(|reference| {
-                        reference.group == "Branches"
-                            && data.reference_log.as_ref().is_some_and(|log| {
-                                log.worktrees.iter().any(|worktree| !worktree.current && worktree.branch.as_deref() == Some(reference.name.as_str()))
-                            })
-                    });
-                    if in_worktree {
-                        counts.push_str("worktree ");
-                    }
-                    if let Some(upstream) = reference.and_then(|reference| reference.upstream.as_ref()) {
-                        if upstream.behind > 0 {
-                            let _ = write!(counts, "↓{} ", upstream.behind);
-                        }
-                        if upstream.ahead > 0 {
-                            let _ = write!(counts, "↑{} ", upstream.ahead);
-                        }
-                    }
-                    let counts = counts.trim_end();
-                    let counts_left = bounds.right - scale(6) - measure(dc, data.fonts.normal, counts);
-                    label(dc, data.fonts.normal, secondary_ink, counts, rect(counts_left, top, bounds.right - scale(6), bottom), 0);
+                    let note = data.reference_log.as_ref().zip(reference).map(|(log, reference)| log.branch_note(reference)).unwrap_or_default();
+                    let note_left = bounds.right - scale(6) - measure(dc, data.fonts.normal, &note);
+                    label(dc, data.fonts.normal, secondary_ink, &note, rect(note_left, top, bounds.right - scale(6), bottom), 0);
                     let indent = x + scale(14) * (*depth as i32 + 1);
                     label(dc, font, ink, marker, rect(indent, top, indent + scale(10), bottom), 0);
-                    label(dc, font, ink, text, rect(indent + scale(10), top, counts_left - scale(4), bottom), 0);
+                    label(dc, font, ink, text, rect(indent + scale(10), top, note_left - scale(4), bottom), 0);
                 }
                 Some(ReferenceRow::Submodule { index, depth }) => {
                     let state = data

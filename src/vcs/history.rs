@@ -192,6 +192,17 @@ impl History {
         self.references.get(self.current_branch_index?)
     }
 
+    pub fn branch_note(&self, reference: &Reference) -> String {
+        let in_worktree = reference.group == "Branches"
+            && self.worktrees.iter().any(|worktree| !worktree.current && worktree.branch.as_deref() == Some(reference.name.as_str()));
+        let counts = reference.upstream.as_ref().map(tracking_counts).unwrap_or_default();
+        match (in_worktree, counts.is_empty()) {
+            (true, true) => "worktree".into(),
+            (true, false) => format!("worktree {counts}"),
+            (false, _) => counts,
+        }
+    }
+
     pub fn tree_name(&self, group: &str, index: usize) -> &str {
         if group == "Submodules" {
             &self.submodules[index].path

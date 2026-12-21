@@ -1802,6 +1802,12 @@ impl Pane {
             entry.set_hexpand(true);
             entry.set_tooltip_text(Some(&reference.name));
             row.append(&entry);
+            let note = log.branch_note(reference);
+            if !note.is_empty() {
+                let note = label(&note);
+                note.add_css_class("branch-note");
+                row.append(&note);
+            }
             let branch = reference.clone();
             let weak = Rc::downgrade(self);
             context(&row, move |menu| {
