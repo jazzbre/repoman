@@ -38,7 +38,7 @@ use crate::settings::{Appearance, ColorScheme, FontChoice, PaneDividers, SavedWi
 use crate::ui::browser::{Browser, Inspector, Page};
 use crate::ui::conflicts::{ConflictBlock, LineRole};
 use crate::ui::diff::{Hunks, SplitDiff};
-use crate::vcs::{Action, Area, ProviderKind, RemoteCheckout};
+use crate::vcs::{Action, Area, ProviderKind, RemoteCheckout, SVN_DEPTHS};
 use drawing::*;
 use palette::*;
 use std::cell::{Cell, RefCell};
@@ -1605,16 +1605,32 @@ const CHECKOUT_PROVIDER: i32 = 308;
 const CHECKOUT_PARENT: i32 = 309;
 const CHECKOUT_FOLDER: i32 = 310;
 const COPY_ALL_DETAILS: i32 = 311;
+const CHECKOUT_DEPTH: i32 = 312;
+const CHECKOUT_SVN_DEPTH: i32 = 313;
+const CHECKOUT_DEPTH_LABEL: i32 = 314;
 unsafe fn checkout_provider(window: HWND) -> ProviderKind {
     let selected = SendDlgItemMessageW(window, CHECKOUT_PROVIDER, CB_GETCURSEL, 0, 0);
     RemoteCheckout::PROVIDERS.get(selected as usize).copied().unwrap_or(ProviderKind::Git)
+}
+
+unsafe fn show_checkout_depth(window: HWND) {
+    let git = checkout_provider(window) == ProviderKind::Git;
+    ShowWindow(GetDlgItem(window, CHECKOUT_DEPTH), if git { SW_SHOW } else { SW_HIDE });
+    ShowWindow(GetDlgItem(window, CHECKOUT_SVN_DEPTH), if git { SW_HIDE } else { SW_SHOW });
+    let label = if git { "History &depth (commits, empty for full history)" } else { "&Depth" };
+    SetDlgItemTextW(window, CHECKOUT_DEPTH_LABEL, wide(label).as_ptr());
 }
 
 unsafe fn read_checkout(window: HWND) -> Result<RemoteCheckout, &'static str> {
     let url = handle_text(GetDlgItem(window, 301));
     let parent = handle_text(GetDlgItem(window, CHECKOUT_PARENT));
     let name = handle_text(GetDlgItem(window, CHECKOUT_FOLDER));
-    RemoteCheckout::from_fields(checkout_provider(window), &url, &parent, &name)
+    let kind = checkout_provider(window);
+    let depth = match kind {
+        ProviderKind::Git => handle_text(GetDlgItem(window, CHECKOUT_DEPTH)),
+        ProviderKind::Svn => combo_text(window, CHECKOUT_SVN_DEPTH),
+    };
+    RemoteCheckout::from_fields(kind, &url, &parent, &name, &depth)
 }
 
 unsafe extern "system" fn editor_proc(
@@ -1634,6 +1650,11 @@ unsafe extern "system" fn editor_proc(
                     SendDlgItemMessageW(window, CHECKOUT_PROVIDER, CB_ADDSTRING, 0, wide(provider.name()).as_ptr() as isize);
                 }
                 SendDlgItemMessageW(window, CHECKOUT_PROVIDER, CB_SETCURSEL, 0, 0);
+                for (label, _) in SVN_DEPTHS {
+                    SendDlgItemMessageW(window, CHECKOUT_SVN_DEPTH, CB_ADDSTRING, 0, wide(label).as_ptr() as isize);
+                }
+                SendDlgItemMessageW(window, CHECKOUT_SVN_DEPTH, CB_SETCURSEL, 0, 0);
+                show_checkout_depth(window);
             }
             for key in fields.remembered_keys {
                 SendDlgItemMessageW(window, 306, CB_ADDSTRING, 0, wide(&key.to_string_lossy()).as_ptr() as isize);
@@ -1704,6 +1725,7 @@ unsafe extern "system" fn editor_proc(
                 }
                 CHECKOUT_PROVIDER if parameter >> 16 == CBN_SELCHANGE as usize => {
                     SetDlgItemTextW(window, IDOK, wide(checkout_provider(window).checkout_label()).as_ptr());
+                    show_checkout_depth(window);
                 }
                 301 if parameter >> 16 == EN_CHANGE as usize && !GetDlgItem(window, CHECKOUT_FOLDER).is_null() => {
                     let editor = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut Editor;

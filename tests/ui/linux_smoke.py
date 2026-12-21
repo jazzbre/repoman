@@ -401,7 +401,20 @@ def check_menus():
     click(find("Rename"))
     find("Ready  ·  Renamed")
     menu("w", "a")
-    url, parent, folder = editors(find("Add from URL"))
+    url, parent, folder, depth = editors(find("Add from URL"))
+    url.queryEditableText().setTextContents(git.as_uri())
+    wait_for(lambda: folder.queryText().getText(0, folder.queryText().characterCount) == git.name)
+    folder.queryEditableText().setTextContents("shallow")
+    depth.queryEditableText().setTextContents("1")
+    click(find("Clone"))
+    find("Ready  ·  shallow")
+    assert command("git", "rev-parse", "--is-shallow-repository", cwd=root / "shallow") == "true"
+    assert command("git", "rev-list", "--count", "HEAD", cwd=root / "shallow") == "1"
+    menu("r", "r")
+    click(find("Remove"))
+    find("Ready  ·  Renamed")
+    menu("w", "a")
+    url, parent, folder, depth = editors(find("Add from URL"))
     url.queryEditableText().setTextContents(git.as_uri())
     wait_for(lambda: folder.queryText().getText(0, folder.queryText().characterCount) == git.name)
     folder.queryEditableText().setTextContents("clone")
@@ -1000,7 +1013,7 @@ esac
         find("Ready  ·  common")
         wait_for(lambda: any(node.name.endswith("linked  topic") for node in descendants(app)))
         assert not any(node.name.endswith(f"common  {branch}") for node in descendants(app))
-        print("Menus, context actions, branch cleanup, repository info, publishing a new branch, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
+        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():

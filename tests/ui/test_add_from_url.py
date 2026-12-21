@@ -1,6 +1,7 @@
 from harness import *
 
 PROVIDER, PARENT, FOLDER, URL = ID.CHECKOUT_PROVIDER, ID.CHECKOUT_PARENT, ID.CHECKOUT_FOLDER, 301
+GIT_DEPTH, SVN_DEPTH, DEPTH_LABEL = ID.CHECKOUT_DEPTH, ID.CHECKOUT_SVN_DEPTH, ID.CHECKOUT_DEPTH_LABEL
 destination_parent = fixture / "copies with spaces"
 target_git = destination_parent / "custom git"
 target_svn = destination_parent / "store"
@@ -32,10 +33,13 @@ def form(kind, url, name=None):
 def body():
     destination_parent.mkdir()
     git_repository(existing_repo, {"readme.txt": "git contents\n"}, "initial")
+    git_commit(existing_repo, "second", {"second.txt": "second\n"})
+    git_commit(existing_repo, "third", {"third.txt": "third\n"})
     run("git", "clone", "-q", "--bare", str(existing_repo), str(git_server))
     run("svnadmin", "create", str(store))
     seed = fixture / "svn-seed"
     write(seed / "example.txt", "svn contents\n")
+    write(seed / "nested" / "inner.txt", "nested\n")
     run("svn", "import", "-qm", "first revision", str(seed), store.as_uri())
     for path in (global_key, workspace_key, repository_key):
         write(path, "fake identity for the local test transport")
@@ -115,6 +119,28 @@ def body():
     ready("custom git", 0)
     choose(ID.WORKSPACE, 1)
     ready("can retry", 0)
+
+    box = form(0, git_server.as_uri(), "shallow")
+    assert u.IsWindowVisible(child(box, GIT_DEPTH)) and not u.IsWindowVisible(child(box, SVN_DEPTH))
+    assert text(child(box, GIT_DEPTH)) == "" and text(child(box, DEPTH_LABEL)).startswith("History &depth")
+    set_text(child(box, GIT_DEPTH), "1")
+    shot(box, "add-from-url-depth.png")
+    answer(box)
+    ready("shallow", 0)
+    shallow = destination_parent / "shallow"
+    assert g("rev-parse", "--is-shallow-repository", cwd=shallow) == "true"
+    assert g("rev-list", "--count", "HEAD", cwd=shallow) == "1"
+
+    box = form(1, store.as_uri(), "svn files")
+    assert u.IsWindowVisible(child(box, SVN_DEPTH)) and not u.IsWindowVisible(child(box, GIT_DEPTH))
+    options, selected = combo_items(box, SVN_DEPTH)
+    assert options == ["Full", "Immediate children", "Files only", "Empty"] and selected == 0, options
+    choose_combo(box, SVN_DEPTH, options.index("Files only"))
+    answer(box)
+    ready("svn files", 0)
+    svn_files = destination_parent / "svn files"
+    assert (svn_files / "example.txt").exists() and not (svn_files / "nested").exists()
+    assert "<depth>files</depth>" in s("info", "--xml", cwd=svn_files)
 
 
 test(body)

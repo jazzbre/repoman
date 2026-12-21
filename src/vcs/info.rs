@@ -25,6 +25,9 @@ pub fn repository_info(repository: &Repository, keys: &[PathBuf]) -> String {
             let branch = read(&["symbolic-ref", "--short", "-q", "HEAD"]);
             line("Branch", branch.as_deref().unwrap_or("Detached HEAD"));
             line("HEAD", &read(&["log", "-1", "--format=%h  %s"]).unwrap_or_else(|| "No commits yet".into()));
+            if read(&["rev-parse", "--is-shallow-repository"]).as_deref() == Some("true") {
+                line("Shallow clone", "Yes, older history isn't downloaded");
+            }
             let upstream = read(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]);
             let counts = upstream.as_ref().and_then(|_| read(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]));
             let upstream = match (upstream, counts.as_deref().and_then(|counts| counts.split_once('\t'))) {

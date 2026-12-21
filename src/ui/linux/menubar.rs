@@ -1,6 +1,6 @@
 use super::*;
 use crate::settings::{ColorScheme, FileSort, KeyScope};
-use crate::vcs::{history::SearchRange, lfs::LfsAction, RemoteCheckout};
+use crate::vcs::{history::SearchRange, lfs::LfsAction, RemoteCheckout, SVN_DEPTHS};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Command {
@@ -375,6 +375,12 @@ impl Desktop {
         }));
         body.append(&row);
         body.append(&folder);
+        let git_depth = gtk::Entry::builder().placeholder_text("History depth (commits, empty for full history)").input_purpose(gtk::InputPurpose::Digits).build();
+        let svn_depth = gtk::DropDown::from_strings(&SVN_DEPTHS.map(|(label, _)| label));
+        svn_depth.set_visible(false);
+        svn_depth.update_property(&[gtk::accessible::Property::Label("Depth")]);
+        body.append(&git_depth);
+        body.append(&svn_depth);
         let suggested = RefCell::new(String::new());
         let name = folder.clone();
         url.connect_changed(move |url| {
@@ -393,14 +399,23 @@ impl Desktop {
         let accept = gtk::Button::with_label(selected_provider(&provider).checkout_label());
         dialog.add_action_widget(&accept, gtk::ResponseType::Accept);
         forms::action_keys(&dialog, false);
-        provider
-            .connect_selected_notify(move |provider| accept.set_label(selected_provider(provider).checkout_label()));
+        let (git_field, svn_field) = (git_depth.clone(), svn_depth.clone());
+        provider.connect_selected_notify(move |provider| {
+            let kind = selected_provider(provider);
+            accept.set_label(kind.checkout_label());
+            git_field.set_visible(kind == ProviderKind::Git);
+            svn_field.set_visible(kind == ProviderKind::Svn);
+        });
         let app = self.clone();
         dialog.connect_response(move |dialog, response| {
             if response == gtk::ResponseType::Accept {
                 let kind = selected_provider(&provider);
                 let name = folder.text();
-                let source = match RemoteCheckout::from_fields(kind, &url.text(), &parent.text(), &name) {
+                let depth = match kind {
+                    ProviderKind::Git => git_depth.text().to_string(),
+                    ProviderKind::Svn => SVN_DEPTHS.get(svn_depth.selected() as usize).map_or("", |(label, _)| label).to_owned(),
+                };
+                let source = match RemoteCheckout::from_fields(kind, &url.text(), &parent.text(), &name, &depth) {
                     Ok(source) => source,
                     Err(error) => {
                         warning.set_text(error);

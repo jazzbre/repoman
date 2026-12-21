@@ -95,10 +95,46 @@ impl ProviderKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckoutDepth {
+    Full,
+    Commits(u32),
+    Tree(&'static str),
+}
+
+pub const SVN_DEPTHS: [(&str, &str); 4] = [("Full", "infinity"), ("Immediate children", "immediates"), ("Files only", "files"), ("Empty", "empty")];
+
+impl CheckoutDepth {
+    fn parse(kind: ProviderKind, text: &str) -> Result<Self, &'static str> {
+        let text = text.trim();
+        match kind {
+            ProviderKind::Git if text.is_empty() => Ok(Self::Full),
+            ProviderKind::Git => match text.parse::<u32>() {
+                Ok(commits) if commits > 0 => Ok(Self::Commits(commits)),
+                _ => Err("Enter the history depth as a whole number of commits, or leave it empty for the full history."),
+            },
+            ProviderKind::Svn => match SVN_DEPTHS.iter().find(|(label, _)| *label == text) {
+                Some((_, "infinity")) => Ok(Self::Full),
+                Some((_, depth)) => Ok(Self::Tree(depth)),
+                None => Err("Choose a checkout depth."),
+            },
+        }
+    }
+
+    fn arguments(&self) -> Vec<String> {
+        match self {
+            Self::Full => Vec::new(),
+            Self::Commits(commits) => vec!["--depth".into(), commits.to_string(), "--no-single-branch".into()],
+            Self::Tree(depth) => vec!["--depth".into(), (*depth).into()],
+        }
+    }
+}
+
 pub struct RemoteCheckout {
     pub kind: ProviderKind,
     pub url: String,
     pub destination: PathBuf,
+    pub depth: CheckoutDepth,
 }
 
 impl RemoteCheckout {
@@ -108,7 +144,7 @@ impl RemoteCheckout {
         submodules::suggested_path(url.split(['?', '#']).next().unwrap_or_default())
     }
 
-    pub fn from_fields(kind: ProviderKind, url: &str, parent: &str, name: &str) -> Result<Self, &'static str> {
+    pub fn from_fields(kind: ProviderKind, url: &str, parent: &str, name: &str, depth: &str) -> Result<Self, &'static str> {
         let url = url.trim();
         let parent = Path::new(parent.trim().trim_matches('"'));
         let name = name.trim();
@@ -123,7 +159,7 @@ impl RemoteCheckout {
         }) {
             return Err("Enter a new folder name without a path or a trailing period.");
         }
-        Ok(Self { kind, url: url.into(), destination: parent.join(name) })
+        Ok(Self { kind, url: url.into(), destination: parent.join(name), depth: CheckoutDepth::parse(kind, depth)? })
     }
 
     pub fn run(&self, keys: &[PathBuf]) -> Outcome<Repository> {
@@ -139,7 +175,7 @@ impl RemoteCheckout {
             .map_err(|error| format!("Could not create a working copy in {}. {error}", parent.display()))?;
         let working_copy = staging.path().join("checkout");
         fs::create_dir(&working_copy).map_err(|error| error.to_string())?;
-        self.kind.provider().checkout(&self.url, &working_copy, &destination, keys)?;
+        self.kind.provider().checkout(&self.url, &working_copy, &destination, keys, &self.depth.arguments())?;
         fs::rename(&working_copy, &destination)
             .map_err(|error| format!("Could not move the working copy to {}. {error}", destination.display()))?;
         Ok(Repository { kind: self.kind, root: destination })
@@ -427,7 +463,7 @@ impl Action {
 }
 
 pub trait Provider: Sync + history::RevisionReader {
-    fn checkout(&self, url: &str, working_copy: &Path, destination: &Path, keys: &[PathBuf]) -> Outcome<()>;
+    fn checkout(&self, url: &str, working_copy: &Path, destination: &Path, keys: &[PathBuf], depth: &[String]) -> Outcome<()>;
     fn features(&self) -> ProviderFeatures;
     fn marker(&self) -> &'static str;
     fn working_root(&self, directory: &Path) -> Outcome<PathBuf>;
@@ -575,11 +611,54 @@ mod checkout_tests {
         let url = "ssh://example.org/group/project.git/?branch=main";
         assert_eq!(RemoteCheckout::suggested_folder(url), "project");
         let parent = std::env::current_dir().unwrap();
-        let checkout = |url, name| RemoteCheckout::from_fields(ProviderKind::Git, url, parent.to_str().unwrap(), name);
+        let checkout = |url, name| RemoteCheckout::from_fields(ProviderKind::Git, url, parent.to_str().unwrap(), name, "");
         assert_eq!(checkout(url, "project").unwrap().destination, parent.join("project"));
         assert!(checkout("--help", "project").is_err());
         for invalid in ["", ".", "..", "sub/path", r"sub\path", "project."] {
             assert!(checkout(url, invalid).is_err());
         }
+    }
+
+    #[test]
+    fn depth_is_a_commit_count_for_git_and_a_tree_depth_for_svn() {
+        let parse = CheckoutDepth::parse;
+        assert_eq!(parse(ProviderKind::Git, " "), Ok(CheckoutDepth::Full));
+        assert_eq!(parse(ProviderKind::Git, "25"), Ok(CheckoutDepth::Commits(25)));
+        for invalid in ["0", "-1", "1.5", "many"] {
+            assert!(parse(ProviderKind::Git, invalid).is_err(), "{invalid}");
+        }
+        assert_eq!(parse(ProviderKind::Svn, "Full"), Ok(CheckoutDepth::Full));
+        assert_eq!(parse(ProviderKind::Svn, "Files only"), Ok(CheckoutDepth::Tree("files")));
+        assert!(parse(ProviderKind::Svn, "25").is_err());
+        assert_eq!(CheckoutDepth::Commits(3).arguments(), ["--depth", "3", "--no-single-branch"]);
+        assert_eq!(CheckoutDepth::Tree("empty").arguments(), ["--depth", "empty"]);
+        assert!(CheckoutDepth::Full.arguments().is_empty());
+    }
+
+    #[test]
+    fn shallow_clone_keeps_the_requested_commits_and_every_branch() {
+        let root = std::env::current_dir().unwrap().join(".temp").join("shallow-clone");
+        let _ = std::fs::remove_dir_all(&root);
+        let source = root.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        let git = |directory: &Path, arguments: &[&str]| {
+            let output = std::process::Command::new("git").arg("-C").arg(directory).args(arguments).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        git(&source, &["init", "-q", "-b", "main"]);
+        for message in ["one", "two", "three"] {
+            git(&source, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", message]);
+        }
+        git(&source, &["switch", "-q", "--orphan", "side"]);
+        git(&source, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "side"]);
+        git(&source, &["switch", "-q", "main"]);
+        let url = format!("file:///{}", source.to_string_lossy().replace('\\', "/").trim_start_matches('/'));
+        let checkout = RemoteCheckout::from_fields(ProviderKind::Git, &url, root.to_str().unwrap(), "copy", "2").unwrap();
+        let repository = checkout.run(&[]).unwrap();
+        assert_eq!(git(&repository.root, &["rev-list", "--count", "HEAD"]), "2");
+        assert_eq!(git(&repository.root, &["rev-parse", "--is-shallow-repository"]), "true");
+        assert!(git(&repository.root, &["branch", "-r"]).contains("origin/side"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
