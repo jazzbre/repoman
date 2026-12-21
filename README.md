@@ -18,7 +18,7 @@ cargo build --locked --release
 
 To build the installer, install `fakeroot dpkg-dev ffmpeg desktop-file-utils` and run `bash packaging/ubuntu.sh`. The package goes in the Cargo target directory.
 
-Drop local directories on the repository tab strip or pass them on the command line. **Local changes** supports Git staging, SVN additions and commits. The preview switches between side-by-side and unified diffs. **All commits** shows the graph and the **Commit**, **Changes** and **File Tree** tabs. Click a branch to browse it. Right-click a branch, tag, stash, remote, worktree, submodule, file or commit for actions on that item. Right-click a sidebar heading to add an item. Use Ctrl or Shift to select multiple files or commits. Right-click changed lines in either diff layout to stage, unstage or discard a block or selection. In a conflicted file, right-click a conflict to choose one side or both, then mark the file resolved. Git Pull merges or rebases a remote branch into the current branch. Push publishes a new branch or updates its upstream.
+Drop local directories on the repository tab strip or pass them on the command line. RepoMan offers to create a Git repository in a folder that doesn't have one. **Local changes** supports Git staging, SVN additions and commits. The preview switches between side-by-side and unified diffs. **All commits** shows the graph and the **Commit**, **Changes** and **File Tree** tabs. Click a branch to browse it. Right-click a branch, tag, stash, remote, worktree, submodule, file or commit for actions on that item. Right-click a sidebar heading to add an item. Use Ctrl or Shift to select multiple files or commits. Right-click changed lines in either diff layout to stage, unstage or discard a block or selection. In a conflicted file, right-click a conflict to choose one side or both, then mark the file resolved. Git Pull merges or rebases a remote branch into the current branch. Push publishes a new branch or updates its upstream.
 
 Use **Workspace → Add from URL** to clone a Git repository or check out an SVN working copy. **Depth** limits how many Git commits or how much of the SVN tree to download. The dialog keeps your last provider, depth and parent folder until RepoMan closes. The **File list** menu controls grouping, sorting and visibility. The **History** menu controls references, first-parent traversal and the commit search range. **Appearance → Single commit message box** switches editor layouts and keeps your draft.
 
@@ -28,24 +28,7 @@ Click the status bar or choose **Repository → Activity log…** to see the cur
 
 **Appearance** offers Dark, Light and Repo colors with separate interface and diff fonts. RepoMan restores window size, maximized state, pane dividers, active workspace, repository and selections on a normal exit. The desktop compositor controls window placement.
 
-| Linux shortcut | Action |
-| --- | --- |
-| Alt+W / Alt+R / Alt+S / Alt+A | Workspace / Repository / SSH keys / Appearance |
-| Ctrl+O | Open repository |
-| Ctrl+A | Select all changes in the active file group |
-| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous repository |
-| F5 or Ctrl+R | Refresh the current repository |
-| Ctrl+1 / Ctrl+2 | Local changes / All commits |
-| Ctrl+3 / Ctrl+4 / Ctrl+5 | Commit / Changes / File Tree in history |
-| Ctrl+F | Focus file or commit search in the current view |
-| Ctrl+C / Ctrl+Shift+C in a working file list | Copy relative / full paths |
-| Ctrl+V in a working file list | Review and apply a patch from the clipboard |
-| Delete in a working file list | Review changes to discard or untracked files to move to Trash |
-| Enter in a working file list | Stage, unstage or schedule the selected path |
-| Ctrl+Shift+S / Ctrl+Shift+U | Stage all / unstage all Git changes |
-| Ctrl+Enter | Commit from Local changes |
-| Ctrl+Alt+Enter | Commit and push Git changes |
-| Ctrl+, / Ctrl+Q | Appearance / Quit |
+Linux uses the same [keyboard shortcuts](#keyboard-shortcuts) as Windows.
 
 **SSH keys** accepts absolute private key paths, one per line. A repository list overrides its workspace list, which overrides the global list. Clear a list to inherit. With no configured keys, Git and SVN use their normal authentication. For configured keys, OpenSSH can use an agent or ask RepoMan to unlock the key. Check **Remember in desktop keyring** to save the passphrase through Secret Service (for example GNOME Keyring). To clear it, place the cursor on the key path and select **Forget passphrase for current line**. Settings live in `$XDG_CONFIG_HOME/repoman`, usually `~/.config/repoman`. The JSON files store key paths only.
 
@@ -79,9 +62,9 @@ The **Appearance** menu switches between **Dark** (the default), **Light**, and 
 
 Choose **Workspace → Add from URL** to clone a Git repository or check out an SVN working copy. Enter the URL, choose a parent folder, and edit the suggested new folder name if needed. **Depth** limits how many Git commits or how much of the SVN tree to download. Leave it empty or on **Full** for everything. The dialog keeps your last provider, depth and parent folder until RepoMan closes. The download uses that workspace’s SSH keys with the global keys as a fallback. You can keep working in other tabs. When the download finishes, the new repository opens in the workspace where you started it.
 
-Drop a folder from Explorer anywhere on the repository tab strip to open it in the selected workspace. RepoMan finds the Git or SVN root even when you drop a subfolder. Dropping an open repository selects its existing tab. You can also choose **Open repo** (Ctrl+O) and paste or browse to a folder. Use the **Workspace** menu to create or rename a group, and the workspace dropdown to switch groups. Removing a repository from a workspace keeps its files on disk.
+Drop a folder from Explorer anywhere on the repository tab strip to open it in the selected workspace. RepoMan finds the Git or SVN root even when you drop a subfolder. Dropping an open repository selects its existing tab. You can also choose **Open repo** (Ctrl+O) and paste or browse to a folder. If the folder isn't in a repository yet, RepoMan offers to create a Git repository there. Use the **Workspace** menu to create or rename a group, and the workspace dropdown to switch groups. Removing a repository from a workspace keeps its files on disk.
 
-- **Git** shows staged and unstaged changes separately. Select one or more rows and use **Stage** or **Unstage**. **Commit staged** commits the current index, including partial staging performed in another tool. On the toolbar, **Fetch** downloads remote changes. **Pull** merges or rebases a remote branch into the checked-out branch. **Push** sends that branch to its upstream, or publishes a new branch to the remote and name you choose. **New Branch** starts from the checked-out branch, or from the current commit on a detached HEAD, which is where submodules usually are.
+- **Git** shows staged and unstaged changes separately. Select one or more rows and use **Stage** or **Unstage**, or **Stage All** and **Unstage All** in the **Repository** menu and the right-click menu of **Local Changes**. Stage All skips untracked files while they are hidden. **Commit staged** commits the current index, including partial staging performed in another tool. On the toolbar, **Fetch** downloads remote changes. **Pull** merges or rebases a remote branch into the checked-out branch. **Push** sends that branch to its upstream, or publishes a new branch to the remote and name you choose. **New Branch** starts from the checked-out branch, or from the current commit on a detached HEAD, which is where submodules usually are.
 - **SVN** commits the selected versioned paths. Use Ctrl or Shift to select multiple rows. **Add** schedules unversioned paths, and **Mark deleted** schedules missing paths. Add a new directory first to see its unversioned children. Include newly added parents when committing their children. **Update** brings the whole working copy up to date and leaves any conflicts for you to resolve.
 - **F5** refreshes status. **Ctrl+Enter** commits when the message and selection are ready. Switching repositories keeps message drafts and selections during the session.
 
@@ -102,6 +85,31 @@ Right-click the repository name above the sidebar for **Repository Info**, to sh
 The bottom status bar names running jobs across workspaces. Click it for full activity and error details. During **Fetch** or **Refresh**, you can browse commits, files, and diffs while RepoMan loads updates in the background. The loaded view stays visible if a refresh fails. Fetch locks conflicting actions in that repository. Commits and staging lock the affected repository pane. You can switch repositories throughout.
 
 Workspace settings save in the background. If a save fails, your changes stay in memory. Choose **Workspace → Retry workspace settings** to save them again. Closing RepoMan waits for pending writes while the window continues to respond.
+
+## Keyboard shortcuts
+
+These work on Windows and Linux.
+
+| Shortcut | Action |
+| --- | --- |
+| Alt+W / Alt+R / Alt+S / Alt+A | Workspace / Repository / SSH keys / Appearance |
+| Ctrl+O | Open repository |
+| Ctrl+A | Select all changes in the active file group |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous repository |
+| F5 or Ctrl+R | Refresh the current repository |
+| Ctrl+1 / Ctrl+2 | Local changes / All commits |
+| Ctrl+3 / Ctrl+4 / Ctrl+5 | Commit / Changes / File Tree in history |
+| Ctrl+F | Focus file or commit search in the current view |
+| Ctrl+H | Jump to HEAD in history |
+| F7 / Shift+F7 | Next / previous conflict in the preview |
+| Ctrl+C / Ctrl+Shift+C in a working file list | Copy relative / full paths |
+| Ctrl+V in a working file list | Review and apply a patch from the clipboard |
+| Delete in a working file list | Review changes to discard or untracked files to move to the Recycle Bin or Trash |
+| Enter in a working file list | Stage, unstage or schedule the selected path |
+| Ctrl+Shift+S / Ctrl+Shift+U | Stage all / unstage all Git changes |
+| Ctrl+Enter | Commit from Local changes |
+| Ctrl+Alt+Enter | Commit and push Git changes |
+| Ctrl+, / Ctrl+Q | Appearance / Quit |
 
 ## SSH keys
 

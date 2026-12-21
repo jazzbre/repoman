@@ -22,7 +22,7 @@ BEGIN
         MENUITEM "&Remove workspace...", 203
         MENUITEM SEPARATOR
         MENUITEM "Retry workspace &settings", 212
-        MENUITEM "E&xit", 204
+        MENUITEM "E&xit\tCtrl+Q", 204
     END
     POPUP "&Repository"
     BEGIN
@@ -31,6 +31,8 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "Re&fresh\tF5", 207
         MENUITEM "Select &all changes\tCtrl+A", 211
+        MENUITEM "&Stage all\tCtrl+Shift+S", 434
+        MENUITEM "U&nstage all\tCtrl+Shift+U", 435
         MENUITEM "&Clean up...", 237
         MENUITEM "R&eset all changes...", 431
         MENUITEM "Clean &untracked files...", 432

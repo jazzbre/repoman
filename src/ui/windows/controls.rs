@@ -130,6 +130,8 @@ pub const LFS_LOCKS: i32 = 423;
 pub const RESET_ALL_CHANGES: i32 = 431;
 pub const CLEAN_UNTRACKED: i32 = 432;
 pub const REPOSITORY_INFO: i32 = 433;
+pub const STAGE_ALL: i32 = 434;
+pub const UNSTAGE_ALL: i32 = 435;
 pub const SEARCH_RANGE_FIRST: i32 = 424;
 pub const SEARCH_CONTENTS: i32 = 430;
 

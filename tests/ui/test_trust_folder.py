@@ -4,10 +4,6 @@ global_config = fixture / "global.gitconfig"
 repository = fixture / "Existing"
 
 
-def prompt_box():
-    return next((hwnd for hwnd, caption in windows() if caption == "RepoMan" and hwnd != main.handle), None)
-
-
 def body():
     global_config.write_text("", encoding="utf-8")
     env["GIT_CONFIG_GLOBAL"] = str(global_config)

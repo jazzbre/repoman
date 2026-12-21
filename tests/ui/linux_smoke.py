@@ -1065,6 +1065,35 @@ esac
         shortcut("ctrl+q")
         assert process.wait(timeout=10) == 0
 
+        plain = root / "plain"
+        plain.mkdir()
+        (plain / "notes.txt").write_text("notes\n")
+        outside = dict(os.environ, GIT_CEILING_DIRECTORIES=str(root))
+        process = subprocess.Popen([sys.argv[1], plain], env=outside)
+        app = wait_for(lambda: next((item for item in desktop if item.get_process_id() == process.pid), None))
+        wait_for(lambda: any(str(plain) in node.name and "git init" in node.name for node in descendants(app)))
+        click(push_button("Cancel"))
+        wait_for(lambda: not any("git init" in node.name for node in descendants(app)))
+        assert not (plain / ".git").exists() and not any(node.name == plain.name for node in descendants(app))
+        shortcut("ctrl+q")
+        assert process.wait(timeout=10) == 0
+        process = subprocess.Popen([sys.argv[1], plain], env=outside)
+        app = wait_for(lambda: next((item for item in desktop if item.get_process_id() == process.pid), None))
+        click(push_button("Create repository"))
+        find("Ready  ·  plain")
+        staged = lambda: command("git", "diff", "--cached", "--name-only", cwd=plain)
+        shortcut("ctrl+shift+s")
+        wait_for(lambda: staged() == "notes.txt")
+        find("Ready  ·  plain")
+        shortcut("ctrl+shift+u")
+        wait_for(lambda: staged() == "")
+        find("Ready  ·  plain")
+        menu("r", "s")
+        wait_for(lambda: staged() == "notes.txt")
+        find("Ready  ·  plain")
+        shortcut("ctrl+q")
+        assert process.wait(timeout=10) == 0
+
         parent = root / "parent"
         command("git", "init", "-q", parent)
         command("git", "-c", "protocol.file.allow=always", "submodule", "add", "-q", git, "common", cwd=parent)
@@ -1076,7 +1105,7 @@ esac
         find("Ready  ·  common")
         wait_for(lambda: any(node.name.endswith("linked  topic") for node in descendants(app)))
         assert not any(node.name.endswith(f"common  {branch}") for node in descendants(app))
-        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, force push, remote branch deletion, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
+        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, force push, remote branch deletion, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, new repository, stage all, activity log, Git, SVN, split and unified diffs, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():

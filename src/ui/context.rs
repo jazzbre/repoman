@@ -204,6 +204,8 @@ impl ContextSelection {
             ResetAllChanges if self.repository.kind == ProviderKind::Git => return Some(Action::ResetAll),
             ResetAllChanges => return Some(Action::Revert),
             CleanUntracked => return Some(Action::DeleteFromDisk),
+            StageAll => return Some(Action::Stage),
+            UnstageAll => return Some(Action::Unstage),
             _ => {}
         }
         let Target::Files { areas, .. } = &self.target else {
@@ -450,6 +452,10 @@ impl ContextSelection {
                     Some(state) => format!("Reset All Changes… (abort the {} first)", state.kind.command_name()),
                     None => "Reset All Changes…".into(),
                 };
+                if self.repository.kind == ProviderKind::Git {
+                    add(StageAll, "Stage All\tCtrl+Shift+S".into());
+                    add(UnstageAll, "Unstage All\tCtrl+Shift+U".into());
+                }
                 add(ResetAllChanges, reset);
                 add(CleanUntracked, format!("Clean {} Files…", untracked_name(self.repository.kind)));
             }
@@ -580,17 +586,22 @@ fn untracked_name(kind: ProviderKind) -> &'static str {
     if kind == ProviderKind::Git { "Untracked" } else { "Unversioned" }
 }
 
-fn local_change_indices(files: &WorkingFiles, untracked: bool) -> Vec<usize> {
+fn local_change_indices(files: &WorkingFiles, command: ContextCommand) -> Vec<usize> {
     let mut seen = HashSet::new();
     files.status.changes.iter().enumerate()
-        .filter(|(_, change)| change.area != Area::Ignored && (change.area == Area::Untracked) == untracked)
+        .filter(|(_, change)| match command {
+            ContextCommand::StageAll => change.area == Area::Working || (change.area == Area::Untracked && !files.options.hide_untracked),
+            ContextCommand::UnstageAll => change.area == Area::Staged,
+            ContextCommand::CleanUntracked => change.area == Area::Untracked,
+            _ => !matches!(change.area, Area::Untracked | Area::Ignored),
+        })
         .filter(|(_, change)| seen.insert(change.path.as_str()))
         .map(|(index, _)| index)
         .collect()
 }
 
-fn local_changes_target(files: &Arc<WorkingFiles>, untracked: bool) -> Target {
-    let indices = local_change_indices(files, untracked);
+fn local_changes_target(files: &Arc<WorkingFiles>, command: ContextCommand) -> Target {
+    let indices = local_change_indices(files, command);
     let areas = indices.iter().map(|&index| files.status.changes[index].area).collect();
     Target::Files { files: files.clone(), indices: Arc::new(indices), areas }
 }
@@ -1774,10 +1785,11 @@ pub(super) enum ContextStep {
 impl ContextSelection {
     pub(super) fn available(&self, command: ContextCommand) -> bool {
         match (&self.target, command) {
-            (Target::LocalChanges(files), ContextCommand::ResetAllChanges) => {
-                files.status.in_progress.is_none() && !local_change_indices(files, false).is_empty()
+            (Target::LocalChanges(files), _) => {
+                (command != ContextCommand::ResetAllChanges || files.status.in_progress.is_none())
+                    && (self.repository.kind == ProviderKind::Git || !matches!(command, ContextCommand::StageAll | ContextCommand::UnstageAll))
+                    && !local_change_indices(files, command).is_empty()
             }
-            (Target::LocalChanges(files), ContextCommand::CleanUntracked) => !local_change_indices(files, true).is_empty(),
             _ => true,
         }
     }
@@ -1795,7 +1807,7 @@ impl ContextSelection {
         }
         let selection = match &self.target {
             Target::LocalChanges(files) => {
-                let target = local_changes_target(files, command == ContextCommand::CleanUntracked);
+                let target = local_changes_target(files, command);
                 ContextSelection { target, ..self }
             }
             _ => self,
@@ -1991,20 +2003,22 @@ mod tests {
 
     #[test]
     fn local_changes_menu_enables_only_entries_with_files_to_act_on() {
-        use ContextCommand::{CleanUntracked, ResetAllChanges};
+        use ContextCommand::{CleanUntracked, ResetAllChanges, StageAll, UnstageAll};
         let mixed = local_changes(&[("a", Area::Staged), ("a", Area::Working), ("b", Area::Untracked), ("c", Area::Ignored)], false);
-        assert!(enabled_commands(&mixed) == [(ResetAllChanges, true), (CleanUntracked, true)]);
+        assert!(enabled_commands(&mixed) == [(StageAll, true), (UnstageAll, true), (ResetAllChanges, true), (CleanUntracked, true)]);
         let Some(files) = mixed.working_files() else {
             unreachable!()
         };
-        assert_eq!(local_change_indices(files, false), [0]);
-        assert_eq!(local_change_indices(files, true), [2]);
+        assert_eq!(local_change_indices(files, ResetAllChanges), [0]);
+        assert_eq!(local_change_indices(files, CleanUntracked), [2]);
+        assert_eq!(local_change_indices(files, StageAll), [1, 2]);
+        assert_eq!(local_change_indices(files, UnstageAll), [0]);
         assert!(!mixed.entries(false).iter().any(|&(_, _, enabled)| enabled));
         let tracked_only = local_changes(&[("a", Area::Working), ("c", Area::Ignored)], false);
-        assert!(enabled_commands(&tracked_only) == [(ResetAllChanges, true), (CleanUntracked, false)]);
+        assert!(enabled_commands(&tracked_only) == [(StageAll, true), (UnstageAll, false), (ResetAllChanges, true), (CleanUntracked, false)]);
         let merging = local_changes(&[("a", Area::Blocked), ("b", Area::Untracked)], true);
-        assert!(enabled_commands(&merging) == [(ResetAllChanges, false), (CleanUntracked, true)]);
-        assert_eq!(merging.entries(true)[0].1, "Reset All Changes… (abort the merge first)");
+        assert!(enabled_commands(&merging) == [(StageAll, true), (UnstageAll, false), (ResetAllChanges, false), (CleanUntracked, true)]);
+        assert_eq!(merging.entries(true)[2].1, "Reset All Changes… (abort the merge first)");
     }
 
     #[test]

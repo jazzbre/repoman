@@ -1,17 +1,6 @@
 use super::*;
 
 impl Pane {
-    pub(super) fn all(self: &Rc<Self>, staged: bool) {
-        if self.repository.kind != ProviderKind::Git {
-            return;
-        }
-        if self.working.borrow().is_none() {
-            return;
-        }
-        let action = if staged { Action::Unstage } else { Action::Stage };
-        self.operate(Operation::Group(action));
-    }
-
     pub(super) fn cleanup(self: &Rc<Self>) {
         let question = commands::clean_up_question(&self.repository, None, false);
         let pane = self.clone();

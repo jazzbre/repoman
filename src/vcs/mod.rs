@@ -226,7 +226,7 @@ pub struct Repository {
 }
 
 impl Repository {
-    pub fn detect_folders(folders: &[PathBuf], confirm: impl Fn(&UntrustedFolder) -> Outcome<bool>) -> (Vec<Self>, Vec<String>) {
+    pub fn detect_folders(folders: &[PathBuf], confirm: impl Fn(String, &'static str) -> Outcome<bool>) -> (Vec<Self>, Vec<String>) {
         let mut repositories = Vec::new();
         let mut errors = Vec::new();
         for folder in folders {
@@ -239,13 +239,13 @@ impl Repository {
         (repositories, errors)
     }
 
-
-    fn detect(directory: &Path, confirm: &impl Fn(&UntrustedFolder) -> Outcome<bool>) -> Outcome<Option<Self>> {
+    fn detect(directory: &Path, confirm: &impl Fn(String, &'static str) -> Outcome<bool>) -> Outcome<Option<Self>> {
         let directory = dunce::canonicalize(directory).map_err(|error| error.to_string())?;
         if !directory.is_dir() {
             return Err("Choose a folder inside a Git repository or an SVN working copy.".into());
         }
-        for root in directory.ancestors() {
+        let ceilings: Vec<PathBuf> = std::env::var_os("GIT_CEILING_DIRECTORIES").map_or_else(Vec::new, |folders| std::env::split_paths(&folders).collect());
+        for root in directory.ancestors().take_while(|&folder| folder == directory || !ceilings.iter().any(|ceiling| ceiling == folder)) {
             for kind in [ProviderKind::Git, ProviderKind::Svn] {
                 if root.join(kind.provider().marker()).exists() {
                     let root = match kind.provider().working_root(root) {
@@ -254,7 +254,7 @@ impl Repository {
                             let Some(folder) = UntrustedFolder::detect(root, &error) else {
                                 return Err(error);
                             };
-                            if !confirm(&folder)? {
+                            if !confirm(folder.question(), "Trust folder")? {
                                 return Ok(None);
                             }
                             folder.trust(root)?;
@@ -266,7 +266,17 @@ impl Repository {
                 }
             }
         }
-        Err("Choose a folder inside a Git repository or an SVN working copy.".into())
+        if directory.join("HEAD").is_file() && directory.join("objects").is_dir() {
+            return Err("This is a bare Git repository without files to work on. Clone it with Add from URL.".into());
+        }
+        let question = format!(
+            "{} is not inside a Git repository or an SVN working copy. Create a Git repository there?\n\nThis runs: git init",
+            directory.display()
+        );
+        if !confirm(question, "Create repository")? {
+            return Ok(None);
+        }
+        Ok(Some(Self { root: git::create_repository(&directory)?, kind: ProviderKind::Git }))
     }
 
     pub fn name(&self) -> String {

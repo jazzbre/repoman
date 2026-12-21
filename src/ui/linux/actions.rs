@@ -15,7 +15,6 @@ pub(super) enum Operation {
     Standard(Option<Action>),
     Commit { amend: bool, push: bool },
     Unlock(LfsAction, String),
-    Group(Action),
     Task(Action, Job),
 }
 impl Operation {
@@ -24,7 +23,7 @@ impl Operation {
             Self::Standard(action) => *action,
             Self::Commit { amend, .. } => Some(if *amend { Action::Amend } else { Action::Commit }),
             Self::Unlock(action, _) => Some(Action::Lfs(*action)),
-            Self::Task(action, _) | Self::Group(action) => Some(*action),
+            Self::Task(action, _) => Some(*action),
         }
     }
 }

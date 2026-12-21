@@ -283,8 +283,6 @@ pub(super) enum FileSelection<'a> {
     Rows(&'a [usize]),
     #[cfg(target_os = "linux")]
     Visible(usize),
-    #[cfg(target_os = "linux")]
-    All,
 }
 
 pub(super) fn apply(
@@ -308,17 +306,6 @@ pub(super) fn apply(
             FileSelection::Visible(group) => {
                 files.rows[group].iter().filter_map(|row| row.change.map(|index| changes[index].clone())).collect()
             }
-            #[cfg(target_os = "linux")]
-            FileSelection::All => changes
-                .iter()
-                .filter(|change| {
-                    matches!(
-                        (action, change.area),
-                        (Action::Stage, Area::Working | Area::Untracked) | (Action::Unstage, Area::Staged)
-                    )
-                })
-                .cloned()
-                .collect(),
         }
     }
     else {

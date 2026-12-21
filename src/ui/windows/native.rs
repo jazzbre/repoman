@@ -419,6 +419,18 @@ unsafe extern "system" fn main_proc(
     }
 }
 
+const CONTROL_SHORTCUTS: [(u8, bool, i32); 10] = [
+    (b'1', false, LOCAL_PAGE),
+    (b'2', false, HISTORY_PAGE_BUTTON),
+    (b'3', false, TAB_COMMIT),
+    (b'4', false, TAB_CHANGES),
+    (b'5', false, TAB_TREE),
+    (b'O', false, ADD_REPO),
+    (b'Q', false, EXIT),
+    (b'R', false, REFRESH),
+    (b'S', true, STAGE_ALL),
+    (b'U', true, UNSTAGE_ALL),
+];
 const DIFF_RENDER_TIMER: usize = 1;
 const SESSION_LAYOUT_TIMER: usize = 3;
 const REVEAL_TIMER: usize = 4;
@@ -1157,6 +1169,17 @@ impl Window {
         }
     }
 
+    fn neighboring_repository(&self, backwards: bool) -> Option<Event> {
+        let count = self.send(REPOSITORIES, LB_GETCOUNT, 0, 0);
+        if count < 2 {
+            return None;
+        }
+        let offset = if backwards { count - 1 } else { 1 };
+        let neighbor = (self.send(REPOSITORIES, LB_GETCURSEL, 0, 0).max(0) + offset) % count;
+        self.send(REPOSITORIES, LB_SETCURSEL, neighbor as usize, 0);
+        Some(Event::Command(REPOSITORIES))
+    }
+
     pub fn select_all_changes(&self) {
         let focused = unsafe { GetFocus() };
         let list = [CHANGES, STAGED]
@@ -1431,14 +1454,25 @@ impl Window {
                     }
                 }
                 if message.message == WM_KEYDOWN {
-                    let control = GetKeyState(VK_CONTROL as i32) < 0;
+                    let [control_down, shift, alt] = [VK_CONTROL, VK_SHIFT, VK_MENU].map(|key| GetKeyState(key as i32) < 0);
+                    // AltGr arrives as Ctrl+Alt, so characters such as [ must not run shortcuts.
+                    let control = control_down && !alt;
+                    if let Some(&(_, _, id)) = CONTROL_SHORTCUTS.iter().find(|&&(key, shifted, _)| control && shift == shifted && message.wParam == key as usize) {
+                        return Some(Event::Command(id));
+                    }
                     let diff_focus = [DIFF, SPLIT_OLD, SPLIT_NEW].into_iter().find(|id| self.control(*id) == GetFocus());
                     match message.wParam as u16 {
+                        VK_RETURN if control_down && alt => return Some(Event::Command(COMMIT_AND_PUSH)),
+                        VK_TAB if control => match self.neighboring_repository(shift) {
+                            Some(event) => return Some(event),
+                            None => continue,
+                        },
+                        VK_OEM_COMMA if control => {
+                            PostMessageW(self.handle, WM_SYSCOMMAND, SC_KEYMENU as usize, 'a' as isize);
+                            continue;
+                        }
                         0x43 if control && diff_focus.is_some() => {
-                            return Some(Event::CopyDiff {
-                                control: diff_focus.unwrap(),
-                                as_diff: GetKeyState(VK_SHIFT as i32) < 0,
-                            });
+                            return Some(Event::CopyDiff { control: diff_focus.unwrap(), as_diff: shift });
                         }
                         0x41 if control && matches!(diff_focus, Some(SPLIT_OLD | SPLIT_NEW)) => {
                             self.select_all_diff(diff_focus.unwrap());
@@ -1455,7 +1489,7 @@ impl Window {
                             else if id == HISTORY_LIST {
                                 ContextCommand::CopyRevision
                             }
-                            else if GetKeyState(VK_SHIFT as i32) < 0 {
+                            else if shift {
                                 ContextCommand::CopyFullPath
                             }
                             else {
@@ -1489,7 +1523,7 @@ impl Window {
                         }
                         VK_F5 => return Some(Event::Command(REFRESH)),
                         VK_F7 if IsWindowVisible(self.control(CONFLICT_NEXT)) != 0 => {
-                            return Some(Event::Command(if GetKeyState(VK_SHIFT as i32) < 0 { CONFLICT_PREVIOUS } else { CONFLICT_NEXT }))
+                            return Some(Event::Command(if shift { CONFLICT_PREVIOUS } else { CONFLICT_NEXT }))
                         }
                         0x48 if control && IsWindowVisible(self.control(JUMP_TO_HEAD)) != 0 && self.command_enabled(JUMP_TO_HEAD) => {
                             return Some(Event::Command(JUMP_TO_HEAD))
@@ -1504,9 +1538,7 @@ impl Window {
                                 continue;
                             }
                         }
-                        VK_RETURN if control && GetKeyState(VK_MENU as i32) < 0 => return Some(Event::Command(COMMIT_AND_PUSH)),
                         VK_RETURN if control => return Some(Event::Command(COMMIT)),
-                        0x4F if control => return Some(Event::Command(ADD_REPO)),
                         0x41 if control && GetFocus() == self.control(HISTORY_LIST) => {
                             let state = LVITEMW { stateMask: LVIS_SELECTED, state: LVIS_SELECTED, ..zeroed() };
                             self.send(HISTORY_LIST, LVM_SETITEMSTATE, usize::MAX, &state as *const _ as isize);

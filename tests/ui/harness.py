@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import zlib
+from contextlib import contextmanager
 from ctypes import wintypes as w
 from pathlib import Path
 from types import SimpleNamespace
@@ -47,7 +48,7 @@ def context_commands():
 ID = rust_constants()
 MENU = context_commands()
 VK = SimpleNamespace(BACK=0x08, TAB=0x09, RETURN=0x0D, SHIFT=0x10, CONTROL=0x11, ESCAPE=0x1B, SPACE=0x20, END=0x23, HOME=0x24,
-                     LEFT=0x25, UP=0x26, RIGHT=0x27, DOWN=0x28, DELETE=0x2E, F5=0x74, A=0x41, C=0x43)
+                     LEFT=0x25, UP=0x26, RIGHT=0x27, DOWN=0x28, DELETE=0x2E, F5=0x74, A=0x41, C=0x43, MENU=0x12, COMMA=0xBC)
 IDOK, IDCANCEL, IDYES, IDNO = 1, 2, 6, 7
 
 SHOTS.mkdir(parents=True, exist_ok=True)
@@ -78,6 +79,8 @@ for function, arguments, result in [
     (u.GetWindowTextW, [w.HWND, w.LPWSTR, c.c_int], c.c_int),
     (u.GetClassNameW, [w.HWND, w.LPWSTR, c.c_int], c.c_int),
     (u.GetWindowThreadProcessId, [w.HWND, c.POINTER(w.DWORD)], w.DWORD),
+    (u.AttachThreadInput, [w.DWORD, w.DWORD, w.BOOL], w.BOOL),
+    (u.GetFocus, [], w.HWND),
     (u.EnumWindows, [enum_proc, w.LPARAM], w.BOOL),
     (u.EnumChildWindows, [w.HWND, enum_proc, w.LPARAM], w.BOOL),
     (u.GetMenu, [w.HWND], w.HMENU),
@@ -472,6 +475,10 @@ def confirm(caption=None, answer=IDOK, value=None):
     wait(lambda: not u.IsWindow(box), "close dialog")
 
 
+def prompt_box():
+    return next((hwnd for hwnd, caption in windows() if caption == "RepoMan" and hwnd != main.handle), None)
+
+
 def file_dialog(caption, path):
     box = dialog(caption)
     name = wait(lambda: next((h for h in descendants(box) if class_name(h) == "Edit" and class_name(u.GetParent(h)) == "ComboBox"), None), "file name box")
@@ -505,6 +512,21 @@ def selected_row(id):
 def key(hwnd, code):
     post(hwnd, 0x100, code, 1)
     post(hwnd, 0x101, code, 0xC0000001)
+
+
+@contextmanager
+def held(*modifiers):
+    threads = k.GetCurrentThreadId(), u.GetWindowThreadProcessId(main, None)
+    assert u.AttachThreadInput(*threads, True)
+    state = (c.c_ubyte * 256)()
+    try:
+        for modifier in modifiers:
+            state[modifier] = 0x80
+        assert u.SetKeyboardState(state)
+        yield
+    finally:
+        u.SetKeyboardState((c.c_ubyte * 256)())
+        u.AttachThreadInput(*threads, False)
 
 
 def select(row, id=ID.CHANGES):

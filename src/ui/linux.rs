@@ -307,6 +307,10 @@ impl Desktop {
                             app.appearance();
                             return glib::Propagation::Stop;
                         }
+                        Key::S | Key::U if state.contains(ModifierType::SHIFT_MASK) => {
+                            app.dispatch(Command::LocalChanges(if key == Key::S { ContextCommand::StageAll } else { ContextCommand::UnstageAll }));
+                            return glib::Propagation::Stop;
+                        }
                         _ => {}
                     }
                 }
@@ -397,13 +401,12 @@ impl Desktop {
     fn open(self: &Rc<Self>, paths: Vec<PathBuf>) {
         let window = glib::SendWeakRef::from(self.window.downgrade());
         self.add_repositories("Opening repositories".into(), move || {
-            Repository::detect_folders(&paths, |folder| {
+            Repository::detect_folders(&paths, |question, accept| {
                 let owner = window.clone();
-                let question = folder.question();
                 let (sender, answer) = std::sync::mpsc::channel();
                 glib::idle_add_once(move || {
                     if let Some(window) = owner.upgrade() {
-                        forms::confirm(&window, &question, "Trust folder", move |approved| {
+                        forms::confirm(&window, &question, accept, move |approved| {
                             let _ = sender.send(approved);
                         });
                     }
@@ -1050,8 +1053,6 @@ impl Pane {
                 self.preview.step_conflict(!state.contains(ModifierType::SHIFT_MASK))
             }
             Key::r if control => self.refresh(None),
-            Key::S if control && state.contains(ModifierType::SHIFT_MASK) && !self.in_history() => self.all(false),
-            Key::U if control && state.contains(ModifierType::SHIFT_MASK) && !self.in_history() => self.all(true),
             Key::_3 if control && self.in_history() => self.inspect(Inspector::Commit),
             Key::_4 if control && self.in_history() => self.inspect(Inspector::Changes),
             Key::_5 if control && self.in_history() => self.inspect(Inspector::Tree),
@@ -1194,9 +1195,6 @@ impl Pane {
                         lfs::apply(&repository, &keys, action, &[&path])
                     }
                     Operation::Task(_, job) => job(&repository, &keys, &temporary),
-                    Operation::Group(action) => commands::apply(
-                        &repository, &keys, action, current.as_deref(), commands::FileSelection::All, "", &temporary,
-                    ),
                     Operation::Commit { .. } | Operation::Standard(Some(_)) => {
                         let action = action.expect("repository action");
                         let selection = selected_group.map_or(

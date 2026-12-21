@@ -134,7 +134,12 @@ fn repository_name(root: &Path) -> String {
 const MERGE_TOOL_TASK: &str = "Waiting for the merge tool";
 const RESOLVE_BLOCK_TASK: &str = "Resolving a conflict";
 
-const LOCAL_CHANGES_MENU: [(i32, ContextCommand); 2] = [(RESET_ALL_CHANGES, ContextCommand::ResetAllChanges), (CLEAN_UNTRACKED, ContextCommand::CleanUntracked)];
+const LOCAL_CHANGES_MENU: [(i32, ContextCommand); 4] = [
+    (STAGE_ALL, ContextCommand::StageAll),
+    (UNSTAGE_ALL, ContextCommand::UnstageAll),
+    (RESET_ALL_CHANGES, ContextCommand::ResetAllChanges),
+    (CLEAN_UNTRACKED, ContextCommand::CleanUntracked),
+];
 const LFS_MENU: [(i32, Option<LfsAction>); 4] = [(LFS_FETCH, Some(LfsAction::Fetch)), (LFS_PULL, Some(LfsAction::Pull)), (LFS_PRUNE, Some(LfsAction::Prune)), (LFS_LOCKS, None)];
 
 const BISECT_BUTTONS: [(i32, BisectMark); 4] = [(BISECT_GOOD, BisectMark::Good), (BISECT_BAD, BisectMark::Bad), (BISECT_SKIP, BisectMark::Skip), (BISECT_RESET, BisectMark::Reset)];
@@ -651,8 +656,8 @@ impl Desktop {
         let folders = request.folders.clone();
         let appearance = self.settings.appearance.clone();
         self.background(move || {
-            let (repositories, errors) = Repository::detect_folders(&folders, |folder| {
-                platform::ask(Prompt::Confirm(folder.question()), appearance.clone(), 0).map(|answer| answer.is_some())
+            let (repositories, errors) = Repository::detect_folders(&folders, |question, _| {
+                platform::ask(Prompt::Confirm(question), appearance.clone(), 0).map(|answer| answer.is_some())
             });
             Reply::Opened(repositories, errors)
         });
@@ -851,6 +856,8 @@ impl Desktop {
             for id in [
                 MENU_REFRESH,
                 CLEAN_UP,
+                STAGE_ALL,
+                UNSTAGE_ALL,
                 RESET_ALL_CHANGES,
                 CLEAN_UNTRACKED,
                 LFS_FETCH,
@@ -1851,7 +1858,7 @@ impl Desktop {
                     self.context_command(ContextSelection { keys, repository, target: Target::Repository }, ContextCommand::RepositoryInfo);
                 }
             }
-            RESET_ALL_CHANGES | CLEAN_UNTRACKED => {
+            STAGE_ALL | UNSTAGE_ALL | RESET_ALL_CHANGES | CLEAN_UNTRACKED => {
                 let command = LOCAL_CHANGES_MENU.into_iter().find(|(menu, _)| *menu == id).map(|(_, command)| command);
                 if let (Some(repository), Some(command)) = (self.active(), command) {
                     if let Some(selection) = self.local_changes_selection(&repository) {

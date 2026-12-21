@@ -73,6 +73,8 @@ impl Desktop {
                 Open => Some("<Control>o"),
                 Refresh => Some("F5"),
                 SelectAll => Some("<Control>a"),
+                LocalChanges(ContextCommand::StageAll) => Some("<Control><Shift>s"),
+                LocalChanges(ContextCommand::UnstageAll) => Some("<Control><Shift>u"),
                 Exit => Some("<Control>q"),
                 _ => None,
             };
@@ -107,6 +109,8 @@ impl Desktop {
         self.section(
             &repository,
             &[
+                ("_Stage all", LocalChanges(ContextCommand::StageAll)),
+                ("U_nstage all", LocalChanges(ContextCommand::UnstageAll)),
                 ("R_eset all changes…", LocalChanges(ContextCommand::ResetAllChanges)),
                 ("Clean _untracked files…", LocalChanges(ContextCommand::CleanUntracked)),
             ],

@@ -439,6 +439,11 @@ pub fn open_merge_tool(repository: &Repository, keys: &[PathBuf], path: &str) ->
     Ok(())
 }
 
+pub(super) fn create_repository(directory: &Path) -> Outcome<PathBuf> {
+    client(directory, &[]).args(&["init", "--quiet"]).output()?;
+    Git.working_root(directory)
+}
+
 pub struct UntrustedFolder {
     pub path: String,
     pub owner: String,

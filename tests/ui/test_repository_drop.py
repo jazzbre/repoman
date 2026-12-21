@@ -47,9 +47,9 @@ def drops_open_tabs():
     empty = fixture / "no repository"
     empty.mkdir()
     drop(empty, svn)
+    answer(wait(prompt_box, "offer to create a repository in the folder without one"), IDNO)
     ready(svn.name, 0)
-    wait(lambda: str(empty) in status(), "the invalid folder of a mixed drop is reported")
-    assert tabs() == 2
+    assert tabs() == 2 and not any(empty.iterdir())
 
 
 def drop_keeps_its_workspace():
@@ -100,7 +100,7 @@ def tab_strip_stays_painted_while_a_large_repository_opens():
 
 def body():
     build_tool("git_gate.rs", "git")
-    env.update(REAL_GIT=shutil.which("git", path=os.environ["PATH"]), DROP_TEST_GATE=str(gate))
+    env.update(REAL_GIT=shutil.which("git", path=os.environ["PATH"]), DROP_TEST_GATE=str(gate), GIT_CEILING_DIRECTORIES=str(fixture))
     git_repository(git)
     write(inner_file, "work in progress\n")
     svn_repository(svn)
