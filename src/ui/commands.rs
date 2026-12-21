@@ -71,7 +71,10 @@ impl ViewOption {
 }
 
 pub(super) fn branch_available(log: &History, action: BranchAction) -> bool {
-    log.current_branch().is_some_and(|branch| action.available(branch, Some(&branch.target)))
+    match log.current_branch() {
+        Some(branch) => action.available(branch, Some(&branch.target)),
+        None => action == BranchAction::Create && !log.revisions.is_empty(),
+    }
 }
 
 pub(super) fn pull_form(

@@ -200,8 +200,7 @@ impl Desktop {
             push
         }
         else {
-            let Some(branch) = log.current_branch() else { return };
-            (Target::reference(log, branch.clone()), command)
+            Target::new_branch(log)
         };
         let selection =
             ContextSelection { keys: self.settings.effective_keys(&repository.root).to_owned(), target, repository };

@@ -1685,6 +1685,22 @@ impl Target {
         Some((Self::reference(log, log.current_branch()?.clone()), ContextCommand::Push))
     }
 
+    pub(super) fn new_branch(log: &History) -> (Self, ContextCommand) {
+        if let Some(branch) = log.current_branch() {
+            return (Self::reference(log, branch.clone()), ContextCommand::Create);
+        }
+        let head_row = log.revisions.iter().position(|revision| revision.head);
+        let head = head_row.and_then(|row| revision_target(log, &[row])).unwrap_or_else(|| Self::Revisions {
+            ids: vec!["HEAD".to_owned()],
+            summary: "HEAD".to_owned(),
+            has_merge: false,
+            branch: None,
+            info: String::new(),
+            head_commit: None,
+        });
+        (head, ContextCommand::BranchHere)
+    }
+
 
     pub(super) fn reference(log: &History, branch: Reference) -> Self {
         match branch.group {

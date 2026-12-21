@@ -422,9 +422,9 @@ impl Pane {
     }
 
     pub(super) fn new_branch(self: &Rc<Self>) {
-        let target = self.browser.borrow().log.as_ref().and_then(|log| Some(Target::reference(log, log.current_branch()?.clone())));
-        if let Some(target) = target {
-            self.execute(self.selection(target), ContextCommand::Create);
+        let new_branch = self.browser.borrow().log.as_deref().map(Target::new_branch);
+        if let Some((target, command)) = new_branch {
+            self.execute(self.selection(target), command);
         }
     }
 

@@ -266,6 +266,24 @@ def check_publish_branch(clone):
     find("Ready  ·  clone")
 
 
+def check_detached_new_branch(clone):
+    branch = command("git", "branch", "--show-current", cwd=clone)
+    command("git", "switch", "-q", "--detach", cwd=clone)
+    shortcut("F5")
+    find("Ready  ·  clone")
+    click(find("New Branch"))
+    dialog = wait_for(lambda: next((window for window in app if window is not None and window.name == "New branch"), None))
+    editors(dialog)[0].queryEditableText().setTextContents("from-detached")
+    click(next(node for node in descendants(dialog) if node.name == "Create" and node.getRole() == pyatspi.ROLE_PUSH_BUTTON))
+    wait_for(lambda: subprocess.run(["git", "rev-parse", "-q", "--verify", "from-detached"], cwd=clone, capture_output=True, text=True)
+             .stdout.strip() == command("git", "rev-parse", "HEAD", cwd=clone))
+    find("Ready  ·  clone")
+    command("git", "switch", "-q", branch, cwd=clone)
+    command("git", "branch", "-q", "-D", "from-detached", cwd=clone)
+    shortcut("F5")
+    find("Ready  ·  clone")
+
+
 def check_local_changes_menu():
     (svn / "sample.txt").write_text("edited\n")
     clean_from_local_changes(svn, "Unversioned", svn / "loose" / "junk.txt")
@@ -541,6 +559,7 @@ def check_menus():
     assert command("git", "log", "-1", "--format=%s", branch, cwd=destination) == "Subject"
     find("Ready  ·  clone")
     check_publish_branch(clone)
+    check_detached_new_branch(clone)
     command("git", "bisect", "start", "HEAD", "HEAD~3", cwd=clone)
     shortcut("F5")
     click(find("Reset"))
@@ -1017,7 +1036,7 @@ esac
         find("Ready  ·  common")
         wait_for(lambda: any(node.name.endswith("linked  topic") for node in descendants(app)))
         assert not any(node.name.endswith(f"common  {branch}") for node in descendants(app))
-        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
+        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():
