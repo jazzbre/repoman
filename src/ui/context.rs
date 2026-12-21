@@ -421,6 +421,7 @@ impl ContextSelection {
                 }
             }
             Target::BranchGroup => {
+                add(Create, "New Branch…".into());
                 add(PushBranches, "Push Branches…".into());
                 add(CleanUpBranches, "Clean Up Branches…".into());
             }
@@ -1701,7 +1702,6 @@ impl Target {
         (head, ContextCommand::BranchHere)
     }
 
-
     pub(super) fn reference(log: &History, branch: Reference) -> Self {
         match branch.group {
             "Tags" => Self::Tag(branch),
@@ -1791,6 +1791,10 @@ impl ContextSelection {
                 let target = Target::NewRemote { push_branch: checked_out.then(|| branch.name.clone()), push_after: checked_out };
                 return ContextSelection { target, ..self }.prepare_allowed(RemoteAdd, browser, options);
             }
+        }
+        if let (Target::BranchGroup, Create) = (&self.target, command) {
+            let (target, command) = Target::new_branch(browser.log.as_deref()?);
+            return ContextSelection { target, ..self }.prepare_allowed(command, browser, options);
         }
         match (&self.target, command) {
             (Target::Branch { branch, .. }, Pull) => {

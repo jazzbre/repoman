@@ -73,7 +73,7 @@ impl ViewOption {
 pub(super) fn branch_available(log: &History, action: BranchAction) -> bool {
     match log.current_branch() {
         Some(branch) => action.available(branch, Some(&branch.target)),
-        None => action == BranchAction::Create && !log.revisions.is_empty(),
+        None => action == BranchAction::Create && log.detached_head,
     }
 }
 

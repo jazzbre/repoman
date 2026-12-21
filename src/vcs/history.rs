@@ -174,6 +174,7 @@ pub struct History {
     pub scope: HistoryScope,
     pub filter: HistoryFilter,
     current_branch_index: Option<usize>,
+    pub detached_head: bool,
     pub revisions: Vec<Revision>,
     pub references: Arc<[Reference]>,
     pub submodules: Arc<[super::submodules::Submodule]>,
@@ -608,6 +609,7 @@ impl RevisionReader for super::git::Git {
             scope: scope.clone(),
             filter: filter.clone(),
             current_branch_index,
+            detached_head,
             revisions,
             references,
             submodules,
@@ -865,6 +867,7 @@ impl RevisionReader for super::svn::Subversion {
             bisect: None,
             searched_back_to,
             current_branch_index: None,
+            detached_head: false,
         })
     }
 
