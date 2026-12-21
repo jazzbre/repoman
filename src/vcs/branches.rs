@@ -106,7 +106,8 @@ impl BranchAction {
         let remote = branch.group == "Remotes";
         let checked_out = current == Some(&branch.target);
         match self {
-            Self::Switch | Self::Delete => local && !checked_out,
+            Self::Switch => local && !checked_out,
+            Self::Delete => remote || local && !checked_out,
             Self::Track => remote,
             Self::Create => local || remote,
             Self::Merge => (local || remote) && current.is_some() && !checked_out,
@@ -194,9 +195,9 @@ impl BranchOptions {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Publish {
-    pub remote: String,
-    pub branch: String,
+pub enum PushTarget {
+    Upstream { force_with_lease: bool },
+    NewBranch { remote: String, branch: String },
 }
 
 pub fn publish_remote<'a>(remotes: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
@@ -204,6 +205,24 @@ pub fn publish_remote<'a>(remotes: impl IntoIterator<Item = &'a str>) -> Option<
     match remotes.as_slice() {
         [only] => Some(only),
         _ => remotes.into_iter().find(|remote| *remote == "origin"),
+    }
+}
+
+pub fn split_remote_branch<'a>(name: &'a str, remotes: impl Iterator<Item = &'a str>) -> Option<(&'a str, &'a str)> {
+    remotes
+        .filter_map(|remote| Some((remote, name.strip_prefix(remote)?.strip_prefix('/')?)))
+        .max_by_key(|(remote, _)| remote.len())
+}
+
+fn explain_rejected_push(error: String) -> String {
+    let advice = [
+        ("(stale info)", "The remote branch changed since your last fetch. Fetch and review it first."),
+        ("(fetch first)", "The remote has commits you haven't fetched. Fetch, then pull before pushing."),
+        ("(non-fast-forward)", "The remote has commits that aren't on this branch. Pull them first, or force push to replace them."),
+    ];
+    match advice.iter().find(|(reason, _)| error.contains(reason)) {
+        Some((_, advice)) => format!("{advice}\n{error}"),
+        None => error,
     }
 }
 
@@ -253,7 +272,7 @@ pub fn apply(
     branch: &Reference,
     expected_current: Option<&str>,
     new_name: &str,
-    publish: Option<&Publish>,
+    push_target: Option<&PushTarget>,
     options: BranchOptions,
 ) -> Outcome<String> {
     if repository.kind != ProviderKind::Git {
@@ -280,6 +299,9 @@ pub fn apply(
             && selected.upstream.as_ref().map(Upstream::location) != branch.upstream.as_ref().map(Upstream::location))
     {
         return Err("The branch or its upstream has changed. Refresh and try again.".into());
+    }
+    if matches!(push_target, Some(PushTarget::Upstream { force_with_lease: true })) && selected.upstream != branch.upstream {
+        return Err("The upstream has other commits now. Refresh and review them before force pushing.".into());
     }
     if matches!(
         action,
@@ -330,6 +352,14 @@ pub fn apply(
             };
         }
         BranchAction::Rename => git().args(&["branch", "-m", "--", name, new_name]),
+        BranchAction::Delete if selected.group == "Remotes" => {
+            let remotes = git().args(&["remote"]).output()?;
+            let remotes = String::from_utf8_lossy(&remotes);
+            let (remote, remote_branch) = split_remote_branch(name, remotes.lines()).ok_or("The remote of this branch has gone away. Refresh and try again.")?;
+            let destination = format!("refs/heads/{remote_branch}");
+            git().args(&["push", &format!("--force-with-lease={destination}"), "--no-follow-tags", "--", remote, &format!(":{destination}")]).output().map_err(explain_rejected_push)?;
+            return Ok(format!("Deleted {remote_branch} on {remote}."));
+        }
         BranchAction::Delete => git().args(&["branch", "-d", "--", name]),
         BranchAction::Pull => return Err("Pull through the Pull dialog.".into()),
         BranchAction::DeleteSeveral | BranchAction::PushSeveral => return Err("Choose the branches first.".into()),
@@ -353,24 +383,28 @@ pub fn apply(
         }
         BranchAction::Push => {
             let tags = if options.push_tags { "--follow-tags" } else { "--no-follow-tags" };
-            match (&selected.upstream, publish) {
-                (Some(upstream), _) => git().args(&["push", tags, "--", &upstream.remote, &format!("{target}:{}", upstream.destination)]),
-                (None, Some(Publish { remote, branch: remote_branch })) => {
+            match (&selected.upstream, push_target) {
+                (Some(upstream), Some(PushTarget::Upstream { force_with_lease })) => {
+                    let lease = if *force_with_lease { format!("--force-with-lease={}", upstream.destination) } else { "--no-force".into() };
+                    git().args(&["push", &lease, tags, "--", &upstream.remote, &format!("{target}:{}", upstream.destination)])
+                }
+                (None, Some(PushTarget::NewBranch { remote, branch: remote_branch })) => {
                     let checked = git().args(&["check-ref-format", "--branch", remote_branch]).output()?;
                     if String::from_utf8_lossy(&checked).trim_end() != remote_branch {
                         return Err("Enter a literal branch name.".into());
                     }
                     let refspec = format!("{target}:refs/heads/{remote_branch}");
-                    git().args(&["push", "--set-upstream", tags, "--", remote, &refspec]).output()?;
+                    git().args(&["push", "--set-upstream", tags, "--", remote, &refspec]).output().map_err(explain_rejected_push)?;
                     return Ok(format!("Pushed {name} to {remote}/{remote_branch} and set it as the upstream."));
                 }
-                (None, None) => return Err("Choose a remote to push to.".into()),
+                _ => return Err("Choose a remote to push to.".into()),
             }
         }
     };
     let summarize = |output: Vec<u8>| String::from_utf8_lossy(&output).lines().last().unwrap_or("Branch operation complete.").to_owned();
     if !(options.autostash && options.switches(action)) {
-        return command.output().map(summarize);
+        let result = command.output().map(summarize);
+        return if action == BranchAction::Push { result.map_err(explain_rejected_push) } else { result };
     }
     with_stash(repository, keys, "RepoMan: switching branches", || command.output().map(summarize))
 }
@@ -449,12 +483,12 @@ pub fn apply_batch(repository: &Repository, keys: &[PathBuf], batch: &BranchBatc
             }
             for (remote, refspecs) in &by_remote {
                 let refspecs: Vec<&str> = refspecs.iter().map(String::as_str).collect();
-                git().args(&["push", "--no-follow-tags", "--", remote]).args(&refspecs).output()?;
+                git().args(&["push", "--no-follow-tags", "--", remote]).args(&refspecs).output().map_err(explain_rejected_push)?;
             }
             if !unpublished.is_empty() {
                 let remote = default_remote.ok_or("There are several remotes and none is called origin. Push new branches one at a time to choose a remote.")?;
                 let refspecs: Vec<&str> = unpublished.iter().map(String::as_str).collect();
-                git().args(&["push", "--set-upstream", "--no-follow-tags", "--", remote]).args(&refspecs).output()?;
+                git().args(&["push", "--set-upstream", "--no-follow-tags", "--", remote]).args(&refspecs).output().map_err(explain_rejected_push)?;
             }
             Ok(format!("Pushed {noun}."))
         }
@@ -482,7 +516,7 @@ pub fn push_current(repository: &Repository, keys: &[PathBuf], force_with_lease:
     let configured_remote = read(&["config", "--get", &format!("branch.{branch}.remote")]);
     let configured_merge = read(&["config", "--get", &format!("branch.{branch}.merge")]);
     if let (Some(remote), Some(merge)) = (configured_remote, configured_merge) {
-        git().args(&["push", lease, "--no-follow-tags", "--", &remote, &format!("HEAD:{merge}")]).output()?;
+        git().args(&["push", lease, "--no-follow-tags", "--", &remote, &format!("HEAD:{merge}")]).output().map_err(explain_rejected_push)?;
         return Ok(format!("Pushed {branch} to {remote}."));
     }
     let remotes = read(&["remote"]).unwrap_or_default();
@@ -523,14 +557,8 @@ pub(super) fn with_stash(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vcs::process::run_git;
     use std::path::Path;
-    use std::process::Command;
-
-    fn run_git(directory: &Path, arguments: &[&str]) -> String {
-        let output = Command::new("git").arg("-C").arg(directory).args(arguments).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        String::from_utf8_lossy(&output.stdout).trim_end_matches(['\r', '\n']).to_owned()
-    }
 
     fn local_branch(directory: &Path, name: &str) -> Reference {
         parse_reference(&run_git(directory, &["for-each-ref", REFERENCE_FORMAT, &format!("refs/heads/{name}")])).unwrap()
@@ -554,13 +582,76 @@ mod tests {
         let repository = Repository { root: work.clone(), kind: ProviderKind::Git };
         let branch = local_branch(&work, "feature/one");
         assert!(BranchAction::Push.available(&branch, Some("refs/heads/main")));
-        let push = |publish: Option<&Publish>| apply(&repository, &[], BranchAction::Push, &branch, Some("refs/heads/main"), "", publish, BranchOptions::default());
+        let push = |target: Option<&PushTarget>| apply(&repository, &[], BranchAction::Push, &branch, Some("refs/heads/main"), "", target, BranchOptions::default());
         assert!(push(None).is_err());
-        assert!(push(Some(&Publish { remote: "origin".into(), branch: "bad..name".into() })).is_err());
-        push(Some(&Publish { remote: "origin".into(), branch: "renamed/one".into() })).unwrap();
+        assert!(push(Some(&PushTarget::NewBranch { remote: "origin".into(), branch: "bad..name".into() })).is_err());
+        push(Some(&PushTarget::NewBranch { remote: "origin".into(), branch: "renamed/one".into() })).unwrap();
         assert_eq!(run_git(&work, &["rev-parse", "--abbrev-ref", "feature/one@{upstream}"]), "origin/renamed/one");
         apply_batch(&repository, &[], &BranchBatch::Push { names: vec!["feature/two".into(), "feature/one".into()] }).unwrap();
         assert_eq!(run_git(&work, &["rev-parse", "--abbrev-ref", "feature/two@{upstream}"]), "origin/feature/two");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn remote_branches_are_split_at_the_longest_remote_name() {
+        assert_eq!(split_remote_branch("origin/feature/one", ["origin"].into_iter()), Some(("origin", "feature/one")));
+        assert_eq!(split_remote_branch("team/fork/main", ["team", "team/fork"].into_iter()), Some(("team/fork", "main")));
+        assert_eq!(split_remote_branch("origin2/main", ["origin"].into_iter()), None);
+    }
+
+    #[test]
+    fn force_push_and_remote_delete_stop_when_someone_else_pushed() {
+        let root = std::env::current_dir().unwrap().join(".temp").join("force-push");
+        let _ = std::fs::remove_dir_all(&root);
+        let (remote, work, other) = (root.join("remote.git"), root.join("work"), root.join("other"));
+        std::fs::create_dir_all(&work).unwrap();
+        let commit = |directory: &Path, arguments: &[&str]| {
+            run_git(directory, &[&["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty"], arguments].concat())
+        };
+        let on_remote = |name: &str| run_git(&remote, &["for-each-ref", "--format=%(contents:subject)", &format!("refs/heads/{name}")]);
+        run_git(&root, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        run_git(&work, &["init", "-q", "-b", "main"]);
+        commit(&work, &["-m", "First"]);
+        commit(&work, &["-m", "Second"]);
+        run_git(&work, &["branch", "topic"]);
+        run_git(&work, &["remote", "add", "origin", &remote.to_string_lossy()]);
+        run_git(&work, &["push", "-q", "-u", "origin", "main", "topic"]);
+        run_git(&root, &["clone", "-q", "remote.git", "other"]);
+        commit(&work, &["--amend", "-m", "Second, reworded"]);
+
+        let repository = Repository { root: work.clone(), kind: ProviderKind::Git };
+        let current = Some("refs/heads/main");
+        let push = |branch: &Reference, force_with_lease: bool| {
+            apply(&repository, &[], BranchAction::Push, branch, current, "", Some(&PushTarget::Upstream { force_with_lease }), BranchOptions::default())
+        };
+        let reworded = local_branch(&work, "main");
+        assert!(push(&reworded, false).unwrap_err().starts_with("The remote has commits that aren't on this branch."));
+        assert_eq!(on_remote("main"), "Second");
+        push(&reworded, true).unwrap();
+        assert_eq!(on_remote("main"), "Second, reworded");
+
+        commit(&work, &["--amend", "-m", "Third wording"]);
+        let outdated = local_branch(&work, "main");
+        run_git(&other, &["pull", "-q", "--rebase"]);
+        commit(&other, &["-m", "Someone else"]);
+        run_git(&other, &["push", "-q", "origin", "main"]);
+        assert!(push(&outdated, true).unwrap_err().starts_with("The remote branch changed since your last fetch."));
+        run_git(&work, &["fetch", "-q", "origin"]);
+        assert!(push(&outdated, true).unwrap_err().contains("other commits now"));
+        assert_eq!(on_remote("main"), "Someone else");
+
+        let remote_topic = || parse_reference(&run_git(&work, &["for-each-ref", REFERENCE_FORMAT, "refs/remotes/origin/topic"])).unwrap();
+        let delete = || apply(&repository, &[], BranchAction::Delete, &remote_topic(), current, "", None, BranchOptions::default());
+        run_git(&other, &["switch", "-q", "topic"]);
+        commit(&other, &["-m", "Unseen work"]);
+        run_git(&other, &["push", "-q", "origin", "topic"]);
+        assert!(delete().unwrap_err().starts_with("The remote branch changed since your last fetch."));
+        assert_eq!(on_remote("topic"), "Unseen work");
+        run_git(&work, &["fetch", "-q", "origin"]);
+        assert_eq!(delete().unwrap(), "Deleted topic on origin.");
+        assert_eq!(on_remote("topic"), "");
+        assert_eq!(run_git(&work, &["for-each-ref", "refs/remotes/origin/topic"]), "");
+        assert!(!run_git(&work, &["for-each-ref", "refs/heads/topic"]).is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

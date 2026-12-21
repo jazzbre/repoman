@@ -6,7 +6,7 @@ use crate::vcs::history::{HistoryScope, RevisionFile};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use crate::vcs::branches::{self, BranchAction, BranchBatch, BranchOptions, MergeKind, Publish, MERGE_KINDS};
+use crate::vcs::branches::{self, BranchAction, BranchBatch, BranchOptions, MergeKind, PushTarget, MERGE_KINDS};
 use crate::vcs::history::{History, Reference};
 use crate::vcs::revisions::{self, FileVersion, Replay, ResetMode, RevisionAction, RevisionRequest, MAINLINE_PARENTS, RESET_MODES};
 use crate::vcs::stashes::{self, StashAction, StashRequest};
@@ -37,6 +37,7 @@ const TAG_REMOTE_FIELD: usize = 4;
 const TAG_DELETE_REMOTE_FIELD: usize = 0;
 const TAG_DELETE_REMOTE_CHOICE: usize = 1;
 const PUSH_TAGS_FIELD: usize = 0;
+const PUSH_FORCE_FIELD: usize = 1;
 const PUBLISH_REMOTE_FIELD: usize = 0;
 const PUBLISH_BRANCH_FIELD: usize = 1;
 const PUBLISH_TAGS_FIELD: usize = 2;
@@ -116,7 +117,7 @@ pub(super) struct ContextRequest {
     remote: Option<RemoteRequest>,
     worktree: Option<WorktreeRequest>,
     branch_batch: Option<BranchBatch>,
-    publish: Option<Publish>,
+    push_target: Option<PushTarget>,
     submodule_discard: SubmoduleDiscard,
 }
 
@@ -1094,6 +1095,9 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
                         fields,
                     }))
                 }
+                Delete if branch.group == "Remotes" => Some(Prompt::Confirm(format!(
+                    "Delete {name} from its remote?\n\nIt goes away for everyone who uses that remote. Local branches in {repo} stay."
+                ))),
                 Delete => Some(Prompt::Confirm(format!(
                     "Delete local branch {name} in {repo}?"
                 ))),
@@ -1111,7 +1115,15 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
                         (format!("Push {name} from {repo} for the first time"), vec![remote_choice(remotes), remote_branch, include_tags, note])
                     }
                     else {
-                        (format!("Push {name} to {upstream} in {repo}"), vec![include_tags])
+                        let mut fields = vec![include_tags];
+                        if let Some(behind) = branch.upstream.as_ref().map(|tracking| tracking.behind).filter(|behind| *behind > 0) {
+                            let commits = if behind == 1 { "1 commit".to_owned() } else { format!("{behind} commits") };
+                            fields.push(Field::Check { label: "&Force push (--force-with-lease)", checked: false, enabled_by: None });
+                            fields.push(Field::Note(format!(
+                                "{upstream} has {commits} that {name} doesn't. Pull first to keep that work. A force push removes it from the remote, and stops if someone has pushed since your last fetch."
+                            )));
+                        }
+                        (format!("Push {name} to {upstream} in {repo}"), fields)
                     };
                     Some(Prompt::Form(Form { title: "Push".into(), intro, confirm: FormButton::Accept("Push"), fields }))
                 }
@@ -1301,7 +1313,7 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
         _ => None,
     };
     let worktree = (command == WorktreePrune).then_some(WorktreeRequest::Prune);
-    let request = ContextRequest { selection, command, options, addition: None, revision, stash, tag, remote, worktree, branch_batch: None, publish: None, submodule_discard: SubmoduleDiscard::Unchecked };
+    let request = ContextRequest { selection, command, options, addition: None, revision, stash, tag, remote, worktree, branch_batch: None, push_target: None, submodule_discard: SubmoduleDiscard::Unchecked };
     (request, prompt)
 }
 
@@ -1393,15 +1405,18 @@ pub(super) fn apply_answers(request: &mut ContextRequest, form: &Form, options: 
             String::new()
         }
         ContextCommand::Push => {
-            let publishing = form.fields.len() > 1;
+            let publishing = matches!(&request.selection.target, Target::Branch { branch, .. } if branch.upstream.is_none());
             options.push_tags = form.checked(if publishing { PUBLISH_TAGS_FIELD } else { PUSH_TAGS_FIELD });
             request.options.push_tags = options.push_tags;
-            if publishing {
-                request.publish = Some(Publish {
+            request.push_target = Some(if publishing {
+                PushTarget::NewBranch {
                     remote: form.text(PUBLISH_REMOTE_FIELD).to_owned(),
                     branch: form.text(PUBLISH_BRANCH_FIELD).trim().to_owned(),
-                });
+                }
             }
+            else {
+                PushTarget::Upstream { force_with_lease: form.fields.len() > PUSH_FORCE_FIELD && form.checked(PUSH_FORCE_FIELD) }
+            });
             String::new()
         }
         ContextCommand::TagHere => {
@@ -1536,7 +1551,7 @@ pub(super) fn apply_answers(request: &mut ContextRequest, form: &Form, options: 
 }
 
 pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str, temporary_directory: &Path) -> Outcome<String> {
-    let ContextRequest { selection, command, options, addition, revision, stash, tag, remote, worktree, branch_batch, publish, submodule_discard } = request;
+    let ContextRequest { selection, command, options, addition, revision, stash, tag, remote, worktree, branch_batch, push_target, submodule_discard } = request;
     let ContextSelection {
         repository,
         keys,
@@ -1556,7 +1571,7 @@ pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str
             &branch,
             current.as_deref(),
             value.trim(),
-            publish.as_ref(),
+            push_target.as_ref(),
             options,
         ),
         Target::Submodule(submodule) => {

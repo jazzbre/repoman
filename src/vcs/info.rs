@@ -121,13 +121,7 @@ fn finish(mut text: String, keys: &[PathBuf]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
-    use std::process::Command;
-
-    fn run_git(directory: &Path, arguments: &[&str]) {
-        let output = Command::new("git").arg("-C").arg(directory).args(arguments).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    }
+    use crate::vcs::process::run_git;
 
     #[test]
     fn git_info_lists_branch_upstream_remotes_and_author() {

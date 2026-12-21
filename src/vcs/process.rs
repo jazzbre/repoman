@@ -482,6 +482,17 @@ fn command_error(stderr: &[u8], stdout: &[u8]) -> String {
     }
 }
 
+// Git shares the test runner's console without this flag, and a Ctrl+C sent there kills it with 0xC000013A.
+#[cfg(test)]
+pub(super) fn run_git(directory: &Path, arguments: &[&str]) -> String {
+    let mut command = Command::new("git");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let output = command.arg("-C").arg(directory).args(arguments).output().unwrap();
+    assert!(output.status.success(), "git {arguments:?} ended with {}: {}", output.status, String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).trim_end_matches(['\r', '\n']).to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

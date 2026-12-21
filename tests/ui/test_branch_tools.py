@@ -163,6 +163,14 @@ def body():
     wait(lambda: local_branches() == {"main", "live-feature", "unmerged-local"}, "stale branches deleted")
     assert origin_branches(origin) == {"main", "live-feature"}, origin_branches(origin)
 
+    menu = branch_menu("origin/live-feature", 3)
+    assert labels(menu)[MENU.Delete] == "Delete origin/live-feature…", labels(menu)
+    click(menu, MENU.Delete)
+    confirm(answer=IDYES)
+    wait(lambda: origin_branches(origin) == {"main"}, "remote branch deleted")
+    wait(lambda: "Deleted live-feature on origin" in status(), status())
+    assert "live-feature" in local_branches(), "the local branch stays"
+
     filter_references("")
     menu = revision_file_menu("c2")
     assert {MENU.RestoreFileVersion, MENU.RestoreFileParent} <= set(labels(menu)), labels(menu)

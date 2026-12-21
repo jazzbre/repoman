@@ -146,6 +146,7 @@ def check_branch_cleanup():
     find("Ready  ·  git-demo")
     right_click(wait_for(lambda: next((node for node in descendants(app)
                                       if node.getRole() == pyatspi.ROLE_LABEL and node.name == "Branches"), None)))
+    find("New Branch…")
     find("Push Branches…")
     click(find("Clean Up Branches…"))
     dialog = find("Clean up branches")
@@ -164,6 +165,8 @@ def check_repository_info():
     titles = wait_for(lambda: [node for node in descendants(app) if node.name == "git-demo" and node.getRole() == pyatspi.ROLE_LABEL
                                and node.getState().contains(pyatspi.STATE_SHOWING)])
     right_click(max(titles, key=lambda node: node.queryComponent().getExtents(pyatspi.WINDOW_COORDS).y))
+    find("Show in File Manager")
+    find("Copy Full Path")
     click(find("Repository Info…"))
     dialog = wait_for(lambda: next((window for window in app if window is not None and window.name == "Repository info · git-demo"), None))
     view = wait_for(lambda: next((node for node in descendants(dialog) if node.getRole() == pyatspi.ROLE_TEXT), None))
@@ -264,6 +267,42 @@ def check_publish_branch(clone):
     command("git", "switch", "-q", "-", cwd=clone)
     shortcut("F5")
     find("Ready  ·  clone")
+
+
+def dialog_named(name):
+    return wait_for(lambda: next((window for window in app if window is not None and window.name == name), None))
+
+
+def check_force_push_and_remote_delete(clone):
+    destination = Path(command("git", "remote", "get-url", "--push", "origin", cwd=clone))
+    start = command("git", "branch", "--show-current", cwd=clone)
+    command("git", "switch", "-q", "-c", "reworded", cwd=clone)
+    command("git", "commit", "-q", "--allow-empty", "-m", "Before", cwd=clone)
+    command("git", "push", "-q", "-u", "origin", "reworded", cwd=clone)
+    command("git", "commit", "-q", "--allow-empty", "--amend", "-m", "After", cwd=clone)
+    shortcut("F5")
+    showing(lambda name: name == "↓1 ↑1")
+    find("Ready  ·  clone")
+    click(find("Push"))
+    dialog = dialog_named("Push")
+    force = wait_for(lambda: next((node for node in descendants(dialog) if node.getRole() == pyatspi.ROLE_CHECK_BOX and "orce push" in node.name), None))
+    assert not force.getState().contains(pyatspi.STATE_CHECKED)
+    click(force)
+    wait_for(lambda: force.getState().contains(pyatspi.STATE_CHECKED))
+    click(next(node for node in descendants(dialog) if node.name == "Push" and node.getRole() == pyatspi.ROLE_PUSH_BUTTON))
+    wait_for(lambda: command("git", "log", "-1", "--format=%s", "reworded", cwd=destination) == "After")
+    find("Ready  ·  clone")
+    command("git", "switch", "-q", start, cwd=clone)
+    command("git", "branch", "-q", "-D", "reworded", cwd=clone)
+    shortcut("F5")
+    find("Ready  ·  clone")
+    click(showing(lambda name: name == "▸  origin"))
+    right_click(showing(lambda name: name == "  ·   reworded"))
+    click(find("Delete origin/reworded…"))
+    click(find("Continue"))
+    wait_for(lambda: not command("git", "for-each-ref", "refs/heads/reworded", cwd=destination))
+    find("Ready  ·  clone")
+    click(showing(lambda name: name == "▾  origin"))
 
 
 def check_detached_new_branch(clone):
@@ -560,6 +599,7 @@ def check_menus():
     find("Ready  ·  clone")
     check_publish_branch(clone)
     check_detached_new_branch(clone)
+    check_force_push_and_remote_delete(clone)
     command("git", "bisect", "start", "HEAD", "HEAD~3", cwd=clone)
     shortcut("F5")
     click(find("Reset"))
@@ -1036,7 +1076,7 @@ esac
         find("Ready  ·  common")
         wait_for(lambda: any(node.name.endswith("linked  topic") for node in descendants(app)))
         assert not any(node.name.endswith(f"common  {branch}") for node in descendants(app))
-        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
+        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, force push, remote branch deletion, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, activity log, Git, SVN, split and unified diffs, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():

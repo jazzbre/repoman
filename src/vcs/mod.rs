@@ -691,11 +691,7 @@ mod checkout_tests {
         let _ = std::fs::remove_dir_all(&root);
         let source = root.join("source");
         std::fs::create_dir_all(&source).unwrap();
-        let git = |directory: &Path, arguments: &[&str]| {
-            let output = std::process::Command::new("git").arg("-C").arg(directory).args(arguments).output().unwrap();
-            assert!(output.status.success(), "git {arguments:?} {:?}: {}{}", output.status, String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-            String::from_utf8_lossy(&output.stdout).trim().to_owned()
-        };
+        use super::process::run_git as git;
         git(&source, &["init", "-q", "-b", "main"]);
         for message in ["one", "two", "three"] {
             git(&source, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", message]);
