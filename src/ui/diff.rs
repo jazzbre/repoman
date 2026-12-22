@@ -2,19 +2,25 @@ use std::fmt::Write;
 use super::platform::FormattedDiff;
 use crate::vcs::media::Origin;
 
-pub fn format_patch(repository: &crate::vcs::Repository, path: &str, patch: &str, origin: &Origin) -> FormattedDiff {
+pub fn format_patch(repository: &crate::vcs::Repository, path: &str, patch: &str, origin: &Origin, options: crate::vcs::DiffOptions) -> FormattedDiff {
     if let Some((preview, text)) = crate::vcs::media::preview(repository, path, patch, origin) {
         // Content hunks cannot be applied to the pointer in Git's index.
         let mut document = FormattedDiff::historical(&text, false);
         document.media = Some(std::sync::Arc::new(preview));
         return document;
     }
-    if matches!(origin, Origin::Working) {
-        FormattedDiff::new(patch)
+    if options.ignore_whitespace && patch == crate::vcs::NO_DIFFERENCES {
+        return FormattedDiff::historical("No differences apart from whitespace.", true);
     }
-    else {
-        FormattedDiff::historical(patch, false)
+    if !matches!(origin, Origin::Working) {
+        return FormattedDiff::historical(patch, false);
     }
+    let mut document = FormattedDiff::new(patch);
+    if options.ignore_whitespace {
+        // Without the whitespace changes the hunks no longer match the file and cannot be staged.
+        document.hunks = None;
+    }
+    document
 }
 use std::ops::Range;
 

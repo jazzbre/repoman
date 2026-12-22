@@ -561,6 +561,8 @@ impl Desktop {
                 pane
             });
             pane.file_options.set(settings.file_list);
+            pane.diff_options.set(settings.diff);
+            pane.browser.borrow_mut().set_diff_options(settings.diff);
             if pane.history_options.replace(settings.history) != settings.history {
                 pane.browser.borrow_mut().restart_history();
             }
@@ -705,6 +707,7 @@ struct Pane {
     selected: RefCell<Option<Change>>,
     working: RefCell<Option<Arc<WorkingFiles>>>,
     file_options: Cell<crate::settings::FileListOptions>,
+    diff_options: Cell<crate::vcs::DiffOptions>,
     history_options: Cell<crate::vcs::history::HistoryOptions>,
     collapsed: RefCell<Arc<super::working_files::CollapsedFolders>>,
     all_selected: Cell<Option<usize>>,
@@ -731,6 +734,7 @@ struct Pane {
     last_scan: Cell<Option<std::time::Instant>>,
     busy: Cell<bool>,
     preview_generation: Cell<u64>,
+    previewed: RefCell<Option<Change>>,
 }
 
 const INSPECTORS: [Inspector; 3] = [Inspector::Commit, Inspector::Changes, Inspector::Tree];
@@ -774,6 +778,7 @@ impl Pane {
             selected: RefCell::default(),
             working: RefCell::default(),
             file_options: Default::default(),
+            diff_options: Default::default(),
             history_options: Default::default(),
             collapsed: Default::default(),
             all_selected: Default::default(),
@@ -804,6 +809,7 @@ impl Pane {
             last_scan: Cell::new(None),
             busy: Cell::new(false),
             preview_generation: Cell::new(0),
+            previewed: RefCell::default(),
         });
         pane.preview.bind_context(&pane, None);
         pane.historical.bind_context(&pane, None);
@@ -1473,24 +1479,34 @@ impl Pane {
     fn show_diff(self: &Rc<Self>, change: Option<Change>) {
         let generation = self.preview_generation.get() + 1;
         self.preview_generation.set(generation);
+        if self.previewed.replace(change.clone()) != change {
+            self.preview.show(None);
+        }
         let Some(file) = change else {
             self.preview.title.set_text("Diff");
-            self.preview.show(None);
             return;
         };
-        self.preview.show(None);
-        self.preview.title.set_text(&file.path);
+        self.preview.outdated.set(true);
+        let previous = self.preview.document();
+        let options = self.diff_options.get();
+        self.preview.title.set_text(&format!("{}{}", file.path, if options.ignore_whitespace { "  ·  Whitespace ignored" } else { "" }));
         let repository = self.repository.clone();
         let keys = self.keys.borrow().clone();
         let pane = self.clone();
         self.task(
             format!("Reading diff · {}", repository.name()),
-            move || super::conflicts::working_diff(&repository, &keys, &file).map(Arc::new),
+            move || {
+                let document = super::conflicts::working_diff(&repository, &keys, &file, options)?;
+                Ok(previous.filter(|shown| **shown == document).unwrap_or_else(|| Arc::new(document)))
+            },
             move |result| {
                 if pane.preview_generation.get() != generation {
                     return;
                 }
+                pane.preview.outdated.set(false);
                 match result {
+                    // An open menu and the scroll position belong to the shown document.
+                    Ok(data) if pane.preview.current(&data) => {}
                     Ok(data) => pane.preview.show(Some(data)),
                     Err(error) => {
                         pane.preview.show(None);

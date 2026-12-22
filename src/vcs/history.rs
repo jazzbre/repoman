@@ -248,6 +248,7 @@ pub trait RevisionReader {
         revision: &Revision,
         file: &RevisionFile,
         tree: bool,
+        options: DiffOptions,
     ) -> Outcome<String>;
     fn comparison_files(&self, repository: &Repository, keys: &[PathBuf], history: &History, base: &str, target: Option<&str>) -> Outcome<Vec<RevisionFile>>;
     fn comparison_preview(
@@ -258,6 +259,7 @@ pub trait RevisionReader {
         base: &str,
         target: Option<&str>,
         file: &RevisionFile,
+        options: DiffOptions,
     ) -> Outcome<String>;
 }
 
@@ -708,9 +710,12 @@ impl RevisionReader for super::git::Git {
         base: &str,
         target: Option<&str>,
         file: &RevisionFile,
+        options: DiffOptions,
     ) -> Outcome<String> {
         Client::new(ProviderKind::Git, &repository.root, keys)
-            .args(&["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", base])
+            .args(&["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"])
+            .args(options.arguments(ProviderKind::Git))
+            .args(&[base])
             .args(target.as_slice())
             .args(&["--", &file.path])
             .args(file.previous.as_deref().as_slice())
@@ -725,6 +730,7 @@ impl RevisionReader for super::git::Git {
         revision: &Revision,
         file: &RevisionFile,
         tree: bool,
+        options: DiffOptions,
     ) -> Outcome<String> {
         let git = Client::new(ProviderKind::Git, &repository.root, keys);
         if tree {
@@ -754,7 +760,7 @@ impl RevisionReader for super::git::Git {
                 &revision.id,
             ])
         };
-        command = command.args(&["--", &file.path]);
+        command = command.args(options.arguments(ProviderKind::Git)).args(&["--", &file.path]);
         if let Some(previous) = &file.previous {
             command = command.args(&[previous]);
         }
@@ -967,6 +973,7 @@ impl RevisionReader for super::svn::Subversion {
         revision: &Revision,
         file: &RevisionFile,
         tree: bool,
+        options: DiffOptions,
     ) -> Outcome<String> {
         let svn = Client::new(ProviderKind::Svn, &repository.root, keys);
         if tree {
@@ -992,9 +999,9 @@ impl RevisionReader for super::svn::Subversion {
             "empty",
             &format!("--old={}@{before}", history.root_url),
             &format!("--new={}@{}", history.root_url, revision.id),
-            "--",
-            &file.path,
         ])
+        .args(options.arguments(ProviderKind::Svn))
+        .args(&["--", &file.path])
         .preview()
     }
 
@@ -1035,6 +1042,7 @@ impl RevisionReader for super::svn::Subversion {
         base: &str,
         target: Option<&str>,
         file: &RevisionFile,
+        options: DiffOptions,
     ) -> Outcome<String> {
         let target = target.ok_or("SVN compares two selected revisions only.")?;
         Client::new(ProviderKind::Svn, &repository.root, keys)
@@ -1043,9 +1051,9 @@ impl RevisionReader for super::svn::Subversion {
                 "--internal-diff",
                 &format!("--old={}@{base}", history.project_url),
                 &format!("--new={}@{target}", history.project_url),
-                "--",
-                &file.path,
             ])
+            .args(options.arguments(ProviderKind::Svn))
+            .args(&["--", &file.path])
             .preview()
     }
 }

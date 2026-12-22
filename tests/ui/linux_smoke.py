@@ -140,6 +140,25 @@ def showing(predicate):
                                  if predicate(node.name) and node.getState().contains(pyatspi.STATE_SHOWING)), None))
 
 
+def check_ignore_whitespace(repository):
+    def shows(text):
+        return wait_for(lambda: any(text in node.queryText().getText(0, -1)
+                                    for node in descendants(app) if node.getRoleName() == "text"))
+
+    (repository / "example.txt").write_text("  initial\n")
+    shortcut("F5")
+    shows("+  initial")
+    menu_option("File list", 9)  # Ignore Whitespace in Diffs
+    shows("No differences apart from whitespace.")
+    find("example.txt  ·  Whitespace ignored")
+    menu_option("File list", 9)  # Ignore Whitespace in Diffs
+    shows("+  initial")
+    (repository / "example.txt").write_text("changed\n")
+    shortcut("F5")
+    shows("+changed")
+    find("Ready  ·  git-demo")
+
+
 def check_branch_cleanup():
     command("git", "branch", "stale", cwd=git)
     click(find("Refresh"))
@@ -819,6 +838,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         find("Ready  ·  git-demo")
         wait_for(lambda: any("+changed" in node.queryText().getText(0, -1)
                              for node in descendants(app) if node.getRoleName() == "text"))
+        check_ignore_whitespace(git)
         right_click(find("example.txt"))
         find("Stash Selected Files…")
         find("Discard Unstaged Changes…")
@@ -1105,7 +1125,7 @@ esac
         find("Ready  ·  common")
         wait_for(lambda: any(node.name.endswith("linked  topic") for node in descendants(app)))
         assert not any(node.name.endswith(f"common  {branch}") for node in descendants(app))
-        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, force push, remote branch deletion, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, new repository, stage all, activity log, Git, SVN, split and unified diffs, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
+        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, force push, remote branch deletion, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, new repository, stage all, activity log, Git, SVN, split and unified diffs, ignored whitespace, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():

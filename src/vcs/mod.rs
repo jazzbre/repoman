@@ -45,6 +45,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const PREVIEW_LIMIT: usize = 256 * 1024;
+pub const NO_DIFFERENCES: &str = "No text differences.";
 pub type Outcome<T> = Result<T, String>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -513,13 +514,33 @@ impl Action {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiffOptions {
+    pub ignore_whitespace: bool,
+}
+
+impl DiffOptions {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn arguments(self, kind: ProviderKind) -> &'static [&'static str] {
+        match (self.ignore_whitespace, kind) {
+            (false, _) => &[],
+            (true, ProviderKind::Git) => &["--ignore-all-space"],
+            (true, ProviderKind::Svn) => &["--extensions", "--ignore-all-space"],
+        }
+    }
+}
+
 pub trait Provider: Sync + history::RevisionReader {
     fn checkout(&self, url: &str, working_copy: &Path, destination: &Path, keys: &[PathBuf], depth: &[String]) -> Outcome<()>;
     fn features(&self) -> ProviderFeatures;
     fn marker(&self) -> &'static str;
     fn working_root(&self, directory: &Path) -> Outcome<PathBuf>;
     fn status(&self, repository: &Repository, keys: &[PathBuf], include_ignored: bool) -> Outcome<Snapshot>;
-    fn diff(&self, repository: &Repository, keys: &[PathBuf], change: &Change) -> Outcome<String>;
+    fn diff(&self, repository: &Repository, keys: &[PathBuf], change: &Change, options: DiffOptions) -> Outcome<String>;
     fn apply(
         &self,
         repository: &Repository,

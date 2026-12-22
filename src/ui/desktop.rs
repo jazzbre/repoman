@@ -1422,6 +1422,7 @@ impl Desktop {
         };
         let view = self.views.get_mut(&repository.root).unwrap();
         let browser = &mut view.browser;
+        browser.set_diff_options(self.settings.diff);
         let keys = self.settings.effective_keys(&repository.root);
         if repository.kind == ProviderKind::Svn && keys != view.history_keys {
             view.history_keys = keys.to_owned();
@@ -1601,7 +1602,7 @@ impl Desktop {
         };
         self.window.set_text(
             DIFF_LABEL,
-            &format!("{}   ·   {}", change.area.label(), change.path),
+            &format!("{}{}   ·   {}", change.area.label(), if self.settings.diff.ignore_whitespace { "   ·   Whitespace ignored" } else { "" }, change.path),
         );
         let cached = view.cached_diff.as_ref().filter(|cached| cached.change == change);
         if let Some(cached) = cached {
@@ -1625,8 +1626,9 @@ impl Desktop {
         let generation = view.generation;
         let previous = cached.map(|cached| cached.document.clone());
         let keys = self.settings.effective_keys(&repository.root).to_owned();
+        let options = self.settings.diff;
         self.background(move || {
-            let result = conflicts::working_diff(&repository, &keys, &change);
+            let result = conflicts::working_diff(&repository, &keys, &change, options);
             let (document, error) = match result {
                 Ok(document) => {
                     (previous.filter(|old| **old == document).unwrap_or_else(|| Arc::new(document)), None)
@@ -1691,6 +1693,15 @@ impl Desktop {
                             view.browser.restart_history();
                         }
                     }
+                    self.update_browser();
+                    self.controls();
+                }
+                else if settings.diff != self.settings.diff {
+                    self.save_settings(settings, true);
+                    for view in self.views.values_mut() {
+                        view.generation += 1;
+                    }
+                    self.update_preview();
                     self.update_browser();
                     self.controls();
                 }

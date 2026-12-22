@@ -58,7 +58,7 @@ impl Provider for Subversion {
         parse_status(&command.args(&["."]).output()?, &repository.root, include_ignored)
     }
 
-    fn diff(&self, repository: &Repository, keys: &[PathBuf], change: &Change) -> Outcome<String> {
+    fn diff(&self, repository: &Repository, keys: &[PathBuf], change: &Change, options: DiffOptions) -> Outcome<String> {
         if matches!(change.area, Area::Untracked | Area::Ignored) {
             return new_file_preview(&repository.root, change);
         }
@@ -74,9 +74,9 @@ impl Provider for Subversion {
                 "--internal-diff",
                 "--depth",
                 "empty",
-                "--",
-                &change.path,
             ])
+            .args(options.arguments(ProviderKind::Svn))
+            .args(&["--", &change.path])
             .preview()
     }
 

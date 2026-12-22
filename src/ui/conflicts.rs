@@ -1,5 +1,5 @@
 use super::platform::FormattedDiff;
-use crate::vcs::{Area, Change, Outcome, Repository};
+use crate::vcs::{Area, Change, DiffOptions, Outcome, Repository};
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -206,7 +206,7 @@ fn conflict_text(repository: &Repository, relative: &str) -> Outcome<String> {
     std::fs::read_to_string(path).map_err(|error| error.to_string())
 }
 
-pub(super) fn working_diff(repository: &Repository, keys: &[PathBuf], change: &Change) -> Outcome<FormattedDiff> {
+pub(super) fn working_diff(repository: &Repository, keys: &[PathBuf], change: &Change, options: DiffOptions) -> Outcome<FormattedDiff> {
     if change.area == Area::Blocked && !change.directory {
         if let Ok(text) = conflict_text(repository, &change.path) {
             let mut blocks = parse(text.lines());
@@ -218,8 +218,8 @@ pub(super) fn working_diff(repository: &Repository, keys: &[PathBuf], change: &C
             }
         }
     }
-    let text = repository.kind.provider().diff(repository, keys, change)?;
-    Ok(super::diff::format_patch(repository, &change.path, &text, &crate::vcs::media::Origin::Working))
+    let text = repository.kind.provider().diff(repository, keys, change, options)?;
+    Ok(super::diff::format_patch(repository, &change.path, &text, &crate::vcs::media::Origin::Working, options))
 }
 
 pub(super) fn resolve_file(

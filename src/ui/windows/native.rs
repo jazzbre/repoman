@@ -470,7 +470,7 @@ pub struct FormattedDiff {
     // Chunks contain indexed RTF runs. The active colors and fonts are attached when displayed.
     chunks: Vec<Vec<u8>>,
     split: SplitDiff,
-    hunks: Option<Hunks>,
+    pub(crate) hunks: Option<Hunks>,
     text: String,
     first_displayed_line: usize,
     numbered: bool,
@@ -927,6 +927,9 @@ impl Window {
             }
             if (SHOW_STASHES..=FIRST_PARENT).contains(&id) || (SEARCH_RANGE_FIRST..SEARCH_RANGE_FIRST + SEARCH_RANGES.len() as i32).contains(&id) || id == SEARCH_CONTENTS {
                 return self.command_enabled(HISTORY_MENU);
+            }
+            if id == IGNORE_WHITESPACE {
+                return self.command_enabled(FILE_LIST_MENU) || self.command_enabled(HISTORY_MENU);
             }
             if id == COMMIT_AND_PUSH {
                 return self.command_enabled(COMMIT);

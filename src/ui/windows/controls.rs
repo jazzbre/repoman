@@ -132,6 +132,7 @@ pub const CLEAN_UNTRACKED: i32 = 432;
 pub const REPOSITORY_INFO: i32 = 433;
 pub const STAGE_ALL: i32 = 434;
 pub const UNSTAGE_ALL: i32 = 435;
+pub const IGNORE_WHITESPACE: i32 = 436;
 pub const SEARCH_RANGE_FIRST: i32 = 424;
 pub const SEARCH_CONTENTS: i32 = 430;
 
@@ -209,6 +210,7 @@ pub(crate) fn view_option(id: i32) -> Option<ViewOption> {
         SHOW_TAGS => Tags,
         FIRST_PARENT => FirstParent,
         SEARCH_CONTENTS => SearchContents,
+        IGNORE_WHITESPACE => ViewOption::IgnoreWhitespace,
         _ => Range(*SEARCH_RANGES.get(id.checked_sub(SEARCH_RANGE_FIRST)? as usize)?),
     })
 }

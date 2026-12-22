@@ -1,4 +1,4 @@
-use super::{Outcome, ProviderKind, PREVIEW_LIMIT};
+use super::{Outcome, ProviderKind, NO_DIFFERENCES, PREVIEW_LIMIT};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -423,7 +423,7 @@ impl Client {
                 "Empty file."
             }
             else {
-                "No text differences."
+                NO_DIFFERENCES
             });
         }
         Ok(preview)

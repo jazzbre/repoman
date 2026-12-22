@@ -1,6 +1,6 @@
 use super::platform::FormattedDiff;
 use crate::vcs::history::{History, HistoryFilter, HistoryOptions, HistoryScope, RevisionFile, HISTORY_PAGE};
-use crate::vcs::{Outcome, ProviderKind, Repository};
+use crate::vcs::{DiffOptions, Outcome, ProviderKind, Repository};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -132,6 +132,7 @@ pub enum Read {
     Preview {
         source: FileSource,
         file: usize,
+        options: DiffOptions,
     },
 }
 
@@ -172,6 +173,7 @@ pub struct Browser {
     pub compare: Option<Comparison>,
     pub file: Option<usize>,
     pub preview: Option<Arc<FormattedDiff>>,
+    diff_options: DiffOptions,
     pub scope: HistoryScope,
     pub search: Arc<str>,
     pub limit: usize,
@@ -206,6 +208,7 @@ impl Default for Browser {
             compare: None,
             file: None,
             preview: None,
+            diff_options: DiffOptions::default(),
             scope: HistoryScope::All,
             search: Arc::from(""),
             limit: HISTORY_PAGE,
@@ -224,6 +227,12 @@ impl Default for Browser {
 }
 
 impl Browser {
+    pub fn set_diff_options(&mut self, options: DiffOptions) {
+        if std::mem::replace(&mut self.diff_options, options) != options {
+            self.preview = None;
+        }
+    }
+
     pub fn show_history(&mut self, scope: HistoryScope) {
         self.page = Page::History;
         self.sought_revision = None;
@@ -390,7 +399,7 @@ impl Browser {
             && self.preview.is_none()
             && !self.files.as_ref()?.nodes.get(file)?.directory
         {
-            return Some(Read::Preview { source, file });
+            return Some(Read::Preview { source, file, options: self.diff_options });
         }
         None
     }
@@ -490,20 +499,20 @@ impl Browser {
                     };
                     Ok(ReadResult::Files(Arc::new(FilePage::build(files, tree))))
                 }
-                Read::Preview { source, file } => {
+                Read::Preview { source, file, options } => {
                     let log = log.ok_or("History is unavailable.")?;
                     let files = files.ok_or("File listing is unavailable.")?;
                     let file = &files.nodes[file].file;
                     let (text, tree, origin) = match source {
                         FileSource::Revision { row, tree } => {
                             let revision = &log.revisions[row];
-                            let text = provider.revision_preview(&repository, &keys, &log, revision, file, tree)?;
+                            let text = provider.revision_preview(&repository, &keys, &log, revision, file, tree, options)?;
                             let before = revision.id.parse::<u64>().map_or(String::new(), |number| number.saturating_sub(1).to_string());
                             (text, tree, media_origin(&log.root_url, &file.path, [&before, &revision.id]))
                         }
                         FileSource::Comparison(comparison) => {
                             let target = comparison.target.as_deref();
-                            let text = provider.comparison_preview(&repository, &keys, &log, &comparison.base, target, file)?;
+                            let text = provider.comparison_preview(&repository, &keys, &log, &comparison.base, target, file, options)?;
                             let url = if log.root_url.is_empty() { "" } else { log.project_url.as_str() };
                             (text, false, media_origin(url, &file.path, [&comparison.base, target.unwrap_or_default()]))
                         }
@@ -512,7 +521,7 @@ impl Browser {
                         FormattedDiff::historical(&text, true)
                     }
                     else {
-                        super::diff::format_patch(&repository, &file.path, &text, &origin)
+                        super::diff::format_patch(&repository, &file.path, &text, &origin, options)
                     };
                     Ok(ReadResult::Preview(Arc::new(document)))
                 }

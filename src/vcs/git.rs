@@ -59,7 +59,7 @@ impl Provider for Git {
         Ok(snapshot)
     }
 
-    fn diff(&self, repository: &Repository, keys: &[PathBuf], change: &Change) -> Outcome<String> {
+    fn diff(&self, repository: &Repository, keys: &[PathBuf], change: &Change, options: DiffOptions) -> Outcome<String> {
         if matches!(change.area, Area::Untracked | Area::Ignored) {
             return new_file_preview(&repository.root, change);
         }
@@ -69,7 +69,7 @@ impl Provider for Git {
             "--no-textconv",
             "--no-color",
             "--submodule=log",
-        ]);
+        ]).args(options.arguments(ProviderKind::Git));
         if change.area == Area::Staged {
             command = command.args(&["--cached"]);
         }

@@ -219,12 +219,12 @@ impl Window {
 
     pub fn show_history_menu(&self, settings: &crate::settings::Settings, kind: crate::vcs::ProviderKind) {
         let ranges = SEARCH_RANGE_FIRST..SEARCH_RANGE_FIRST + SEARCH_RANGES.len() as i32;
-        let ranges = ranges.chain([SEARCH_CONTENTS]);
+        let ranges = ranges.chain([SEARCH_CONTENTS, IGNORE_WHITESPACE]);
         self.show_option_menu(self.history_menu, HISTORY_MENU, settings, kind, (SHOW_STASHES..=FIRST_PARENT).chain(ranges));
     }
 
     pub fn show_file_list_menu(&self, settings: &crate::settings::Settings, kind: crate::vcs::ProviderKind) {
-        self.show_option_menu(self.file_list_menu, FILE_LIST_MENU, settings, kind, VIEW_LIST..=SORT_DESCENDING);
+        self.show_option_menu(self.file_list_menu, FILE_LIST_MENU, settings, kind, (VIEW_LIST..=SORT_DESCENDING).chain([IGNORE_WHITESPACE]));
     }
 
     fn show_option_menu(&self, options_menu: HMENU, button: i32, settings: &crate::settings::Settings,

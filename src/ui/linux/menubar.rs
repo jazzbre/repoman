@@ -157,6 +157,7 @@ impl Desktop {
             ],
         );
         self.section(files, &[("_Descending", View(Descending))]);
+        self.section(files, &[("Ignore _Whitespace in Diffs", View(IgnoreWhitespace))]);
         let history = &self.menus.history;
         self.section(
             history,
@@ -180,6 +181,7 @@ impl Desktop {
             ],
         );
         self.section(history, &[("Search File _Contents", View(SearchContents))]);
+        self.section(history, &[("Ignore _Whitespace in Diffs", View(IgnoreWhitespace))]);
         gtk::PopoverMenuBar::from_model(Some(&bar))
     }
 
@@ -283,6 +285,7 @@ impl Desktop {
         option.apply(&mut settings);
         let history = settings.history;
         let options = settings.file_list;
+        let diff = settings.diff;
         drop(settings);
         self.save();
         if options != pane.file_options.replace(options) {
@@ -290,6 +293,11 @@ impl Desktop {
         }
         if history != pane.history_options.replace(history) {
             pane.browser.borrow_mut().restart_history();
+            pane.read();
+        }
+        if diff != pane.diff_options.replace(diff) {
+            pane.browser.borrow_mut().set_diff_options(diff);
+            pane.show_diff(pane.selected.borrow().clone());
             pane.read();
         }
     }

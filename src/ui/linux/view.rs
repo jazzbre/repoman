@@ -258,10 +258,11 @@ pub(super) fn revision_row(log: Arc<History>, index: usize) -> gtk::Box {
     row
 }
 
+#[derive(PartialEq, Eq)]
 pub struct FormattedDiff {
     pub(crate) media: Option<Arc<crate::vcs::media::Preview>>,
     text: String,
-    hunks: Option<diff::Hunks>,
+    pub(crate) hunks: Option<diff::Hunks>,
     conflicts: Vec<conflicts::ConflictBlock>,
     unified: Vec<(String, LineKind)>,
     split: SplitDiff,
@@ -333,6 +334,7 @@ pub(super) struct Preview {
     generation: Cell<u64>,
     side_by_side: Cell<bool>,
     data: RefCell<Option<Arc<FormattedDiff>>>,
+    pub(super) outdated: Cell<bool>,
 }
 
 impl Preview {
@@ -423,6 +425,7 @@ impl Preview {
             generation: Cell::new(0),
             side_by_side: Cell::new(side_by_side),
             data: RefCell::default(),
+            outdated: Cell::new(false),
         });
         let weak = Rc::downgrade(&preview);
         preview.images.set_draw_func(move |_, context, width, height| {
@@ -717,14 +720,18 @@ impl Preview {
         self.file_actions(pane, &self.actions, side, line, &data);
     }
 
-    fn current(&self, source: &Arc<FormattedDiff>) -> bool {
-        self.data.borrow().as_ref().is_some_and(|current| Arc::ptr_eq(current, source))
+    pub(super) fn document(&self) -> Option<Arc<FormattedDiff>> {
+        self.data.borrow().clone()
+    }
+
+    pub(super) fn current(&self, source: &Arc<FormattedDiff>) -> bool {
+        !self.outdated.get() && self.data.borrow().as_ref().is_some_and(|current| Arc::ptr_eq(current, source))
     }
 
     fn file_actions(&self, pane: &Rc<Pane>, menu: &gtk::Box, side: usize, line: usize, data: &Arc<FormattedDiff>) {
         let compact = menu == &self.actions;
         let selected = self.buffers[side].selection_bounds();
-        if pane.busy.get() || pane.all_selected.get().is_some() || pane.selection.borrow().len() > 1 {
+        if pane.busy.get() || self.outdated.get() || pane.all_selected.get().is_some() || pane.selection.borrow().len() > 1 {
             return;
         }
         let Some(change) = pane.selected.borrow().clone() else {

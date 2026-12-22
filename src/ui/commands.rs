@@ -22,6 +22,7 @@ pub(super) enum ViewOption {
     FirstParent,
     Range(SearchRange),
     SearchContents,
+    IgnoreWhitespace,
 }
 
 impl ViewOption {
@@ -47,6 +48,7 @@ impl ViewOption {
             FirstParent => history.first_parent,
             Range(value) => history.search_range == value,
             SearchContents => history.search_contents,
+            IgnoreWhitespace => settings.diff.ignore_whitespace,
         }
     }
 
@@ -66,6 +68,7 @@ impl ViewOption {
             FirstParent => settings.history.first_parent ^= true,
             Range(range) => settings.history.search_range = range,
             SearchContents => settings.history.search_contents ^= true,
+            IgnoreWhitespace => settings.diff.ignore_whitespace ^= true,
         }
     }
 }

@@ -1,6 +1,6 @@
 use crate::vcs::branches::BranchOptions;
 use crate::vcs::history::HistoryOptions;
-use crate::vcs::Repository;
+use crate::vcs::{DiffOptions, Repository};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -271,6 +271,8 @@ pub struct Settings {
     pub branch: BranchOptions,
     #[serde(default, skip_serializing_if = "HistoryOptions::is_default")]
     pub history: HistoryOptions,
+    #[serde(default, skip_serializing_if = "DiffOptions::is_default")]
+    pub diff: DiffOptions,
     #[serde(default, skip_serializing_if = "Appearance::is_default")]
     pub appearance: Appearance,
     pub workspaces: Vec<Workspace>,
@@ -290,6 +292,7 @@ impl Default for Settings {
             pull: PullOptions::default(),
             branch: BranchOptions::default(),
             history: HistoryOptions::default(),
+            diff: DiffOptions::default(),
             searches: Searches::default(),
             commit: CommitOptions::default(),
             workspaces: vec![Workspace::new("Personal".into())],
