@@ -1119,6 +1119,19 @@ esac
         menu("r", "s")
         wait_for(lambda: staged() == "notes.txt")
         find("Ready  ·  plain")
+        gate, held, entered = (plain / ".git" / name for name in ("gate.sh", "held", "entered"))
+        gate.write_text(f"#!/bin/sh\ntouch '{entered}'\nwhile [ -f '{held}' ]; do sleep 0.05; done\nexit 1\n")
+        gate.chmod(0o755)
+        held.touch()
+        command("git", "config", "core.fsmonitor", gate, cwd=plain)
+        shortcut("F5")
+        wait_for(entered.exists)
+        right_click(showing(lambda name: name.startswith("Local changes")))
+        click(find("Unstage All"))
+        wait_for(lambda: any("Starts when the refresh finishes" in node.name for node in descendants(app)))
+        held.unlink()
+        wait_for(lambda: staged() == "")
+        find("Ready  ·  plain")
         shortcut("ctrl+q")
         assert process.wait(timeout=10) == 0
 
@@ -1149,7 +1162,7 @@ esac
             wait_for(lambda: any("hasn't recorded" in node.name for node in descendants(app)) if kept else not module.exists())
             assert module.exists() == kept
             untracked.unlink(missing_ok=True)
-        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, force push, remote branch deletion, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, submodule removal, busy states, open repository, new repository, stage all, activity log, Git, SVN, split and unified diffs, ignored whitespace, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
+        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, force push, remote branch deletion, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, submodule removal, menus during a refresh, busy states, open repository, new repository, stage all, activity log, Git, SVN, split and unified diffs, ignored whitespace, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():

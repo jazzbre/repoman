@@ -13,7 +13,7 @@ use activity::{Indicator, Indicators};
 mod forms;
 mod todo;
 mod menubar;
-use super::{commands, controls::ContextCommand};
+use super::{commands, context::ContextRequest, controls::ContextCommand};
 use actions::Operation;
 use menubar::Command;
 mod menus;
@@ -733,6 +733,8 @@ struct Pane {
     working_since: Cell<Option<std::time::Instant>>,
     last_scan: Cell<Option<std::time::Instant>>,
     busy: Cell<bool>,
+    refreshing: Cell<bool>,
+    queued_request: RefCell<Option<(ContextRequest, String)>>,
     preview_generation: Cell<u64>,
     previewed: RefCell<Option<Change>>,
 }
@@ -808,6 +810,8 @@ impl Pane {
             working_since: Cell::new(None),
             last_scan: Cell::new(None),
             busy: Cell::new(false),
+            refreshing: Cell::new(false),
+            queued_request: RefCell::default(),
             preview_generation: Cell::new(0),
             previewed: RefCell::default(),
         });
@@ -1153,6 +1157,7 @@ impl Pane {
         if self.busy.replace(true) {
             return;
         }
+        self.refreshing.set(action.is_none());
         self.last_scan.set(Some(std::time::Instant::now()));
         self.toolbar.set_sensitive(false);
         self.preview.clear_actions();
@@ -1236,6 +1241,8 @@ impl Pane {
             },
             move |result| {
                 pane.busy.set(false);
+                pane.refreshing.set(false);
+                let queued = pane.queued_request.take();
                 pane.root.set_sensitive(true);
                 pane.toolbar.set_sensitive(true);
                 pane.update_actions();
@@ -1270,7 +1277,10 @@ impl Pane {
                                         pane.ask_trust(folder);
                                     }
                                 }
-                                pane.error(operation.err().unwrap_or(error));
+                                pane.error(match queued {
+                                    Some(_) => format!("Cancelled the queued action because the refresh failed. {error}"),
+                                    None => operation.err().unwrap_or(error),
+                                });
                                 return;
                             }
                         }
@@ -1311,6 +1321,9 @@ impl Pane {
                             pane.browser.borrow_mut().reload_history();
                         }
                         pane.read();
+                        if let Some((request, value)) = queued {
+                            pane.run_request(request, value);
+                        }
                     }
                     Err(error) => pane.error(error),
                 }

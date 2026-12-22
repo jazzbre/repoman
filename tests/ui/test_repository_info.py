@@ -47,6 +47,7 @@ def git_body():
 
     menu = menu_at(ID.SIDEBAR_TITLE, mouse=True)
     assert labels(menu)[MENU.RepositoryInfo] == "Repository Info…" and labels(menu)[MENU.Reveal] == "Show in File Explorer", labels(menu)
+    shot(popup(), "repository-menu.png")
     click(menu, MENU.CopyFullPath)
     wait(lambda: clipboard() == str(repository), f"repository path copied, {clipboard()!r}")
     settled()

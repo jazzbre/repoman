@@ -38,6 +38,7 @@ def body():
     assert "pinned" in label(ID.HISTORY_TITLE)
 
     menu = menu_at(ID.REFS)
+    shot(popup(), "submodules-menu.png")
     click(menu, MENU.CopySubmodulePath)
     wait(lambda: clipboard() == "pinned", "path copied")
 

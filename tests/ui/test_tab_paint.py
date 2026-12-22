@@ -8,19 +8,6 @@ u.SendMessageTimeoutW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.
 PAINTED = ["WORKSPACE", "REPOSITORIES", "ADD_REPO", "TITLE", "CHANGES_LABEL", "CHANGES", "STATUS", "LOCAL_PAGE", "REFS", "SPLIT_OLD", "SPLIT_NEW"]
 
 
-def hold_status(name):
-    (fixture / ("entered-" + name)).unlink(missing_ok=True)
-    (fixture / ("hold-" + name)).touch()
-
-
-def status_entered(name):
-    wait(lambda: (fixture / ("entered-" + name)).exists(), "status gate " + name)
-
-
-def release_status(name):
-    (fixture / ("hold-" + name)).unlink(missing_ok=True)
-
-
 def click_tab(index):
     strip = control(ID.REPOSITORIES)
     area = w.RECT()
@@ -40,14 +27,12 @@ def can_paint():
 
 
 def body():
-    real_git = shutil.which("git", path=os.environ["PATH"])
     for repository in (alpha, beta):
         git_repository(repository, {repository.name + ".txt": "Original\n"}, "Initial " + repository.name)
         write(repository / (repository.name + ".txt"), "Changed " + repository.name + "\n")
     write(beta / "extra.txt", "Extra\n")
     workspaces(("Tests", [alpha, beta]))
-    build_tool("status_gate.rs", "git")
-    env.update(TAB_TEST_DIR=str(fixture), TAB_TEST_GIT=real_git)
+    gate_status()
     start_at(alpha)
     ready("Alpha", 1)
     strip, combo = control(ID.REPOSITORIES), control(ID.WORKSPACE)

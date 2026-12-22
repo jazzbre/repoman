@@ -41,10 +41,14 @@ impl Pane {
         ContextSelection { repository: self.repository.clone(), keys: self.keys.borrow().clone(), target }
     }
 
+    fn accepts_context_commands(&self) -> bool {
+        self.working.borrow().is_some() && self.queued_request.borrow().is_none() && (!self.busy.get() || self.refreshing.get())
+    }
+
     fn populate(self: &Rc<Self>, menu: &gtk::Box, target: Target) {
         let selection = Rc::new(self.selection(target));
         let mut group = None;
-        for (command, name, enabled) in selection.entries(!self.busy.get() && self.working.borrow().is_some()) {
+        for (command, name, enabled) in selection.entries(self.accepts_context_commands()) {
             if group.is_some_and(|group| group != command.menu_group()) {
                 menu.append(&gtk::Separator::new(Horizontal));
             }
@@ -241,7 +245,7 @@ impl Pane {
         };
         let Some(target) = target else { return false };
         let selection = self.selection(target);
-        let Some(command) = selection.keyboard_command(command, !self.busy.get()) else {
+        let Some(command) = selection.keyboard_command(command, self.accepts_context_commands()) else {
             return false;
         };
         self.execute(selection, command);
@@ -260,7 +264,7 @@ impl Pane {
                 return self.error("The file list changed. Reopen the menu.".into());
             }
         }
-        let ready = !self.busy.get() && self.working.borrow().is_some();
+        let ready = self.accepts_context_commands();
         let step = selection.prepare(command, ready, &mut self.browser.borrow_mut(), app.settings.borrow().branch);
         match step {
             None => {}
@@ -295,9 +299,14 @@ impl Pane {
         }
     }
 
-    fn run_request(self: &Rc<Self>, request: ContextRequest, value: String) {
+    pub(super) fn run_request(self: &Rc<Self>, request: ContextRequest, value: String) {
         let command = request.command;
         if let Some(action) = request.selection.action(command) {
+            if self.refreshing.get() {
+                self.error("Starts when the refresh finishes.".into());
+                self.queued_request.replace(Some((request, value)));
+                return;
+            }
             if self.busy.get() {
                 return self.error("Repository busy. Try again when ready.".into());
             }

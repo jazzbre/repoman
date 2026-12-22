@@ -13,7 +13,7 @@ impl ContextSelection {
             None => true,
         };
         let browsing = current && !dialog_open && view.operation.allows_browsing();
-        let ready = browsing && view.ready_for_command() && view.error.is_none();
+        let ready = browsing && view.accepts_context_commands();
         window.update_context_menu(|command| browsing && self.available(command) && (self.action(command).is_none() || ready));
     }
 }
@@ -34,7 +34,7 @@ impl Desktop {
         if !view.operation.allows_browsing() || !self.window.command_enabled(control) {
             return;
         }
-        let ready = view.ready_for_command() && view.error.is_none();
+        let ready = view.accepts_context_commands();
         if matches!(control, DIFF | SPLIT_OLD | SPLIT_NEW) {
             if shortcut.is_some() {
                 return;
@@ -284,7 +284,7 @@ impl Desktop {
                 return;
             }
         }
-        let ready = view.ready_for_command() && view.error.is_none();
+        let ready = view.accepts_context_commands();
         if selection.action(command).is_some_and(|action| self.waiting_for_keys(&selection.repository, action)) {
             self.notice = "Finish selecting SSH keys before starting this operation.".into();
             return;

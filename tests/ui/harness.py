@@ -900,6 +900,24 @@ def build_tool(name, output=None):
     return target
 
 
+def gate_status():
+    env.update(TAB_TEST_DIR=str(fixture), TAB_TEST_GIT=shutil.which("git", path=os.environ["PATH"]))
+    build_tool("status_gate.rs", "git")
+
+
+def hold_status(name):
+    (fixture / ("entered-" + name)).unlink(missing_ok=True)
+    (fixture / ("hold-" + name)).touch()
+
+
+def status_entered(name):
+    wait(lambda: (fixture / ("entered-" + name)).exists(), "status gate " + name)
+
+
+def release_status(name):
+    (fixture / ("hold-" + name)).unlink(missing_ok=True)
+
+
 def fake_ssh(git_root=None, svn_root=None):
     build_tool("ssh_probe.rs", "ssh")
     log = fixture / "ssh.log"

@@ -260,6 +260,10 @@ impl RepositoryView {
         self.fetching || matches!(self.operation, Operation::Writing(_))
     }
 
+    pub(super) fn accepts_context_commands(&self) -> bool {
+        self.error.is_none() && !self.has_pending_write() && self.queued_write.is_none()
+    }
+
     fn selected(&self) -> impl Iterator<Item = &Change> {
         self.selection
             .iter()
