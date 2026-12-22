@@ -34,7 +34,7 @@ def git_commit_stage_and_retry():
     g("config", "user.name", "", cwd=git)
     command(ID.COMMIT)
     wait(lambda: "failed in" in status() and enable(ID.REFRESH), "failed commit in the status bar")
-    assert len([1 for _, caption in windows() if caption == "RepoMan"]) == 1
+    assert len([1 for _, caption in windows() if caption == "repoman"]) == 1
     command(ID.STATUS)
     details = dialog("Activity")
     assert enable(ID.CHANGES) and u.IsWindowEnabled(main)

@@ -71,5 +71,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${GITHUB_REF_NAME}" target/release/repoman.exe "target/repoman_${GITHUB_REF_NAME#v}_amd64.deb" \
-            --title "RepoMan ${GITHUB_REF_NAME#v}" \
+            --title "repoman ${GITHUB_REF_NAME#v}" \
             --notes-file release-notes.md

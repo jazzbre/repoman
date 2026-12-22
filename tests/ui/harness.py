@@ -480,7 +480,7 @@ def confirm(caption=None, answer=IDOK, value=None):
 
 
 def prompt_box():
-    return next((hwnd for hwnd, caption in windows() if caption == "RepoMan" and hwnd != main.handle), None)
+    return next((hwnd for hwnd, caption in windows() if caption == "repoman" and hwnd != main.handle), None)
 
 
 def file_dialog(caption, path):
@@ -1070,7 +1070,7 @@ def responsive():
 def launch(executable=None):
     global app
     app = start_process(executable or EXECUTABLE, env)
-    main.handle = wait(lambda: next((hwnd for hwnd, caption in windows() if caption == "RepoMan" and child(hwnd, ID.CHANGES)), None), "main window")
+    main.handle = wait(lambda: next((hwnd for hwnd, caption in windows() if caption == "repoman" and child(hwnd, ID.CHANGES)), None), "main window")
     return app
 
 
@@ -1078,7 +1078,7 @@ def start_at(repository=None, executable=None):
     launch(executable)
     if repository is not None:
         ready(Path(repository).name)
-    wait(lambda: not any(caption.startswith("RepoMan ") for _, caption in windows()), "splash dismissed")
+    wait(lambda: not any(caption.startswith("repoman ") for _, caption in windows()), "splash dismissed")
 
 
 def app_process():

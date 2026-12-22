@@ -1,12 +1,12 @@
-# RepoMan
+# repoman
 
-RepoMan is a desktop client for local Git repositories and SVN working copies. It has a native Windows interface and an experimental GTK4 interface for Linux. A workspace can contain both repository types. A repository can belong to several workspaces.
+repoman is a desktop client for local Git repositories and SVN working copies. It has a native Windows interface and an experimental GTK4 interface for Linux. A workspace can contain both repository types. A repository can belong to several workspaces.
 
-RepoMan checks Git or SVN when it opens or refreshes a repository. If the client is missing, install the suggested command-line tools and choose **Retry** for a saved repository or open the folder again. Restart RepoMan if the installer changed your PATH. Git LFS is checked for repositories that declare an LFS filter in the root `.gitattributes`. SSH guidance appears when a command cannot start SSH. RepoMan does not install tools.
+repoman checks Git or SVN when it opens or refreshes a repository. If the client is missing, install the suggested command-line tools and choose **Retry** for a saved repository or open the folder again. Restart repoman if the installer changed your PATH. Git LFS is checked for repositories that declare an LFS filter in the root `.gitattributes`. SSH guidance appears when a command cannot start SSH. repoman does not install tools.
 
 ## Run on Linux
 
-On Ubuntu 24.04 amd64, open the release package in App Center or run `sudo apt install ./repoman_0.1.7_amd64.deb` in its download directory. Launch **RepoMan** from the applications menu or run `repoman`.
+On Ubuntu 24.04 amd64, open the release package in App Center or run `sudo apt install ./repoman_0.1.7_amd64.deb` in its download directory. Launch **repoman** from the applications menu or run `repoman`.
 
 To build from source with Rust 1.87 or later, run
 
@@ -18,21 +18,21 @@ cargo build --locked --release
 
 To build the installer, install `fakeroot dpkg-dev ffmpeg desktop-file-utils` and run `bash packaging/ubuntu.sh`. The package goes in the Cargo target directory.
 
-Drop local directories on the repository tab strip or pass them on the command line. RepoMan offers to create a Git repository in a folder that doesn't have one. **Local changes** supports Git staging, SVN additions and commits. The preview switches between side-by-side and unified diffs. Both mark the words that changed within a line. **All commits** shows the graph and the **Commit**, **Changes** and **File Tree** tabs. Click a branch to browse it. Right-click a branch, tag, stash, remote, worktree, submodule, file or commit for actions on that item. Right-click a sidebar heading to add an item. Use Ctrl or Shift to select multiple files or commits. Right-click changed lines in either diff layout to stage, unstage or discard a block or selection. In a conflicted file, right-click a conflict to choose one side or both, then mark the file resolved. Git Pull merges or rebases a remote branch into the current branch. Push publishes a new branch or updates its upstream.
+Drop local directories on the repository tab strip or pass them on the command line. repoman offers to create a Git repository in a folder that doesn't have one. **Local changes** supports Git staging, SVN additions and commits. The preview switches between side-by-side and unified diffs. Both mark the words that changed within a line. **All commits** shows the graph and the **Commit**, **Changes** and **File Tree** tabs. Click a branch to browse it. Right-click a branch, tag, stash, remote, worktree, submodule, file or commit for actions on that item. Right-click a sidebar heading to add an item. Use Ctrl or Shift to select multiple files or commits. Right-click changed lines in either diff layout to stage, unstage or discard a block or selection. In a conflicted file, right-click a conflict to choose one side or both, then mark the file resolved. Git Pull merges or rebases a remote branch into the current branch. Push publishes a new branch or updates its upstream.
 
-Use **Workspace → Add from URL** to clone a Git repository or check out an SVN working copy. **Depth** limits how many Git commits or how much of the SVN tree to download. The dialog keeps your last provider, depth and parent folder until RepoMan closes. The **File list** menu controls grouping, sorting and visibility. The **History** menu controls references, first-parent traversal and the commit search range. **Appearance → Single commit message box** switches editor layouts and keeps your draft.
+Use **Workspace → Add from URL** to clone a Git repository or check out an SVN working copy. **Depth** limits how many Git commits or how much of the SVN tree to download. The dialog keeps your last provider, depth and parent folder until repoman closes. The **File list** menu controls grouping, sorting and visibility. The **History** menu controls references, first-parent traversal and the commit search range. **Appearance → Single commit message box** switches editor layouts and keeps your draft.
 
 Use **Amend** to edit the last Git commit. Turn it off to restore your draft. **Commit and Push** pushes once, and **Push after commit** saves that preference. Open **Reflog** to browse earlier branch positions. File, reference and commit searches support regular expressions and recent searches.
 
 Click the status bar or choose **Repository → Activity log…** to see the current status and the last 300 Git and SVN commands, newest first. You can keep working while the report is open. Close and reopen it for a fresh snapshot.
 
-**Settings** offers Dark, Light and Repo colors with separate interface and diff fonts. RepoMan restores window size, maximized state, pane dividers, active workspace, repository and selections on a normal exit. The desktop compositor controls window placement.
+**Settings** offers Dark, Light and Repo colors with separate interface and diff fonts. repoman restores window size, maximized state, pane dividers, active workspace, repository and selections on a normal exit. The desktop compositor controls window placement.
 
 Linux uses the same [keyboard shortcuts](#keyboard-shortcuts) as Windows.
 
-**SSH keys** accepts absolute private key paths, one per line. A repository list overrides its workspace list, which overrides the global list. Clear a list to inherit. With no configured keys, Git and SVN use their normal authentication. For configured keys, OpenSSH can use an agent or ask RepoMan to unlock the key. Check **Remember in desktop keyring** to save the passphrase through Secret Service (for example GNOME Keyring). To clear it, place the cursor on the key path and select **Forget passphrase for current line**. Settings live in `$XDG_CONFIG_HOME/repoman`, usually `~/.config/repoman`. The JSON files store key paths only.
+**SSH keys** accepts absolute private key paths, one per line. A repository list overrides its workspace list, which overrides the global list. Clear a list to inherit. With no configured keys, Git and SVN use their normal authentication. For configured keys, OpenSSH can use an agent or ask repoman to unlock the key. Check **Remember in desktop keyring** to save the passphrase through Secret Service (for example GNOME Keyring). To clear it, place the cursor on the key path and select **Forget passphrase for current line**. Settings live in `$XDG_CONFIG_HOME/repoman`, usually `~/.config/repoman`. The JSON files store key paths only.
 
-Under WSL, RepoMan defaults to Cairo software rendering to avoid WSLg graphics driver issues. Set `GSK_RENDERER` to override it. Native Linux uses GTK's default renderer.
+Under WSL, repoman defaults to Cairo software rendering to avoid WSLg graphics driver issues. Set `GSK_RENDERER` to override it. Native Linux uses GTK's default renderer.
 
 WSL runs Linux Git with its own configuration. If Windows and Linux report different changes for the same checkout, compare `git config --get core.autocrlf` in both environments before staging files. For a Windows checkout that uses `core.autocrlf=true`, try `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=true ./target/release/repoman` in WSL to match that setting for one run.
 
@@ -52,7 +52,7 @@ Install the Git and Subversion command-line clients you use and make them availa
 cargo run --release
 ~~~
 
-The standalone executable is **target\release\repoman.exe**. RepoMan saves workspace membership and SSH key paths in **%APPDATA%\RepoMan\workspaces.json**. Beside it, **session.json** remembers the last workspace, the selected repository in each workspace, the window's normal position and size, its maximized state, and all four pane dividers. Existing selections carry over on the first launch after upgrading. If a monitor is disconnected, RepoMan brings the window back onto an available display.
+The standalone executable is **target\release\repoman.exe**. repoman saves workspace membership and SSH key paths in **%APPDATA%\RepoMan\workspaces.json**. Beside it, **session.json** remembers the last workspace, the selected repository in each workspace, the window's normal position and size, its maximized state, and all four pane dividers. Existing selections carry over on the first launch after upgrading. If a monitor is disconnected, repoman brings the window back onto an available display.
 
 ## Settings
 
@@ -60,11 +60,11 @@ The **Settings** menu (Ctrl+,) holds what applies to every workspace. It switche
 
 ## Working copies
 
-Choose **Workspace → Add from URL** to clone a Git repository or check out an SVN working copy. Enter the URL, choose a parent folder, and edit the suggested new folder name if needed. **Depth** limits how many Git commits or how much of the SVN tree to download. Leave it empty or on **Full** for everything. The dialog keeps your last provider, depth and parent folder until RepoMan closes. The download uses that workspace’s SSH keys with the global keys as a fallback. You can keep working in other tabs. When the download finishes, the new repository opens in the workspace where you started it.
+Choose **Workspace → Add from URL** to clone a Git repository or check out an SVN working copy. Enter the URL, choose a parent folder, and edit the suggested new folder name if needed. **Depth** limits how many Git commits or how much of the SVN tree to download. Leave it empty or on **Full** for everything. The dialog keeps your last provider, depth and parent folder until repoman closes. The download uses that workspace’s SSH keys with the global keys as a fallback. You can keep working in other tabs. When the download finishes, the new repository opens in the workspace where you started it.
 
-Drop a folder from Explorer anywhere on the repository tab strip to open it in the selected workspace. RepoMan finds the Git or SVN root even when you drop a subfolder. Dropping an open repository selects its existing tab. You can also choose **Open repo** (Ctrl+O) and paste or browse to a folder. If the folder isn't in a repository yet, RepoMan offers to create a Git repository there. Use the **Workspace** menu to create or rename a group, and the workspace dropdown to switch groups. Removing a repository from a workspace keeps its files on disk.
+Drop a folder from Explorer anywhere on the repository tab strip to open it in the selected workspace. repoman finds the Git or SVN root even when you drop a subfolder. Dropping an open repository selects its existing tab. You can also choose **Open repo** (Ctrl+O) and paste or browse to a folder. If the folder isn't in a repository yet, repoman offers to create a Git repository there. Use the **Workspace** menu to create or rename a group, and the workspace dropdown to switch groups. Removing a repository from a workspace keeps its files on disk.
 
-- **Git** shows staged and unstaged changes separately. Select one or more rows and use **Stage** or **Unstage**, or **Stage All** and **Unstage All** in the **Repository** menu and the right-click menu of **Local Changes**. Stage All skips untracked files while they are hidden. **Commit staged** commits the current index, including partial staging performed in another tool. On the toolbar, **Fetch** downloads the changes of every remote. **Pull** merges or rebases a remote branch into the checked-out branch. **Push** sends that branch to its upstream, or publishes a new branch to the remote and name you choose. **New Branch** starts from the checked-out branch, or from the current commit on a detached HEAD, which is where submodules usually are. Right-click a submodule in the sidebar to update, sync, edit or remove it. **Update** checks out the commit your repository records. **Update to Latest Commit** moves to the newest commit of the branch the submodule follows and leaves the new version for you to commit. **Edit URL and Branch** changes where it comes from and which branch it follows. Commit **.gitmodules** afterwards to share the change. RepoMan won't remove a submodule that has changes or commits you haven't recorded.
+- **Git** shows staged and unstaged changes separately. Select one or more rows and use **Stage** or **Unstage**, or **Stage All** and **Unstage All** in the **Repository** menu and the right-click menu of **Local Changes**. Stage All skips untracked files while they are hidden. **Commit staged** commits the current index, including partial staging performed in another tool. On the toolbar, **Fetch** downloads the changes of every remote. **Pull** merges or rebases a remote branch into the checked-out branch. **Push** sends that branch to its upstream, or publishes a new branch to the remote and name you choose. **New Branch** starts from the checked-out branch, or from the current commit on a detached HEAD, which is where submodules usually are. Right-click a submodule in the sidebar to update, sync, edit or remove it. **Update** checks out the commit your repository records. **Update to Latest Commit** moves to the newest commit of the branch the submodule follows and leaves the new version for you to commit. **Edit URL and Branch** changes where it comes from and which branch it follows. Commit **.gitmodules** afterwards to share the change. repoman won't remove a submodule that has changes or commits you haven't recorded.
 - **SVN** commits the selected versioned paths. Use Ctrl or Shift to select multiple rows. **Add** schedules unversioned paths, and **Mark deleted** schedules missing paths. Add a new directory first to see its unversioned children. Include newly added parents when committing their children. **Update** brings the whole working copy up to date and leaves any conflicts for you to resolve.
 - **F5** refreshes status. **Ctrl+Enter** commits when the message and selection are ready. Switching repositories keeps message drafts and selections during the session.
 
@@ -84,11 +84,11 @@ Right-click the repository name above the sidebar for **Repository Info**, to sh
 
 **All Commits** opens Git history with graph lanes, branches, remote references, tags, and stashes. Select a reference in the sidebar to browse its history. **All Revisions** opens the SVN log. Select a revision to read its message, inspect **Changes**, or browse the **File Tree** at that revision. Double-click a folder to expand it or a changed path in the summary to open its diff. **Local Changes** returns to the working copy. Drag a pane divider to resize it. Use **Split** or **Unified** to change the diff layout.
 
-A **\*** after the name on a repository's tab means it has local changes. Untracked files count unless **Hide Untracked Files** is on. RepoMan updates the open tab with every refresh. It checks the other tabs one at a time in the background, at startup and when you return to the window.
+A **\*** after the name on a repository's tab means it has local changes. Untracked files count unless **Hide Untracked Files** is on. repoman updates the open tab with every refresh. It checks the other tabs one at a time in the background, at startup and when you return to the window.
 
-The bottom status bar names running jobs across workspaces. Click it for full activity and error details. During **Fetch** or **Refresh**, you can browse commits, files, and diffs while RepoMan loads updates in the background. The loaded view stays visible if a refresh fails. Fetch locks conflicting actions in that repository. Commits and staging lock the affected repository pane. You can switch repositories throughout.
+The bottom status bar names running jobs across workspaces. Click it for full activity and error details. During **Fetch** or **Refresh**, you can browse commits, files, and diffs while repoman loads updates in the background. The loaded view stays visible if a refresh fails. Fetch locks conflicting actions in that repository. Commits and staging lock the affected repository pane. You can switch repositories throughout.
 
-Workspace settings save in the background. If a save fails, your changes stay in memory. Choose **Settings → Save settings again** to retry. If the settings can't be loaded at startup, use **Recover settings**. Closing RepoMan waits for pending writes while the window continues to respond.
+Workspace settings save in the background. If a save fails, your changes stay in memory. Choose **Settings → Save settings again** to retry. If the settings can't be loaded at startup, use **Recover settings**. Closing repoman waits for pending writes while the window continues to respond.
 
 ## Keyboard shortcuts
 
@@ -119,7 +119,7 @@ These work on Windows and Linux.
 
 Open **SSH keys** and choose **Global**, **Workspace**, or **Repository**. Browse for existing private key files or paste one absolute path per line. Enter them in the order you want to pass them to OpenSSH.
 
-RepoMan uses the first nonempty list in the following order.
+repoman uses the first nonempty list in the following order.
 
 1. The repository, wherever it is opened.
 2. The active workspace.
@@ -127,9 +127,9 @@ RepoMan uses the first nonempty list in the following order.
 
 Clear a list to inherit. With all three lists empty, each client uses its own SSH configuration. With keys selected, Git SSH remotes and SVN's standard **svn+ssh** tunnel use OpenSSH. Trust the server with OpenSSH before connecting. An SSH agent can supply an unlocked key.
 
-When OpenSSH requests a selected key’s passphrase, RepoMan opens an **Unlock SSH key** prompt for that repository. You can switch repositories while it waits. Unlocking remembers the passphrase for this RepoMan session. Check **Remember this key in Windows Credential Manager** to reuse it after restarting RepoMan or Windows. Workspaces using the same key share the remembered passphrase.
+When OpenSSH requests a selected key’s passphrase, repoman opens an **Unlock SSH key** prompt for that repository. You can switch repositories while it waits. Unlocking remembers the passphrase for this repoman session. Check **Remember this key in Windows Credential Manager** to reuse it after restarting repoman or Windows. Workspaces using the same key share the remembered passphrase.
 
-Choose **SSH keys → Forget passphrase…** to clear RepoMan’s session copy and its Windows credential for a key. Your key file stays in place. RepoMan’s JSON settings contain only key paths.
+Choose **SSH keys → Forget passphrase…** to clear repoman’s session copy and its Windows credential for a key. Your key file stays in place. repoman’s JSON settings contain only key paths.
 
 ## Project layout
 

@@ -44,7 +44,7 @@ def pull_form_remembers_rebase():
 def new_branch_form_validates_and_trims():
     box = open_dialog(ID.NEW_BRANCH, "New branch")
     post(box, 0x111, IDOK, 0)
-    confirm("RepoMan", IDCANCEL)
+    confirm("repoman", IDCANCEL)
     assert u.IsWindow(box), "empty name keeps the dialog open"
     set_checked(box, CHECKOUT, False)
     wait(lambda: not u.IsWindowEnabled(child(box, AUTOSTASH)), "stash disabled without checkout")

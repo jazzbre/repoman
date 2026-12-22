@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=RepoMan
+Name=repoman
 Comment=Manage Git repositories and Subversion working copies
 Exec=repoman %F
 Icon=com.ambits.RepoMan

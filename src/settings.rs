@@ -532,7 +532,7 @@ fn lock_library(directory: &Path) -> Result<File, String> {
         .open(directory.join("session.lock"))
         .map_err(|error| error.to_string())?;
     fs2::FileExt::try_lock_exclusive(&session_lock).map_err(|error| {
-        format!("Could not open this workspace library. Another RepoMan window may have it open.\n{error}")
+        format!("Could not open this workspace library. Another repoman window may have it open.\n{error}")
     })?;
     Ok(session_lock)
 }

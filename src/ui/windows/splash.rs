@@ -163,7 +163,7 @@ unsafe extern "system" fn splash_proc(
             SetWindowLongPtrW(window, GWLP_USERDATA, data);
             SetWindowTextW(
                 window,
-                wide(concat!("RepoMan ", env!("REPOMAN_BUILD_VERSION"))).as_ptr(),
+                wide(concat!("repoman ", env!("REPOMAN_BUILD_VERSION"))).as_ptr(),
             );
             1
         }

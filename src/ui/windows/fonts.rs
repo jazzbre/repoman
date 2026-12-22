@@ -96,7 +96,7 @@ unsafe extern "system" fn font_dialog(
         for id in [0x470, 0x471, 0x472, 0x474] {
             SetWindowTheme(GetDlgItem(window, id), explorer_theme(), null());
         }
-        // RepoMan supplies its own bold headings and uses regular text for rows.
+        // repoman supplies its own bold headings and uses regular text for rows.
         EnableWindow(GetDlgItem(window, 0x471), 0);
     }
     0

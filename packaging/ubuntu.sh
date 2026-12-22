@@ -29,7 +29,7 @@ Version: $version
 Architecture: $arch
 Section: vcs
 Priority: optional
-Maintainer: RepoMan contributors <jazzbre@users.noreply.github.com>
+Maintainer: repoman contributors <jazzbre@users.noreply.github.com>
 Depends: $libs, git, subversion, openssh-client, libsecret-tools
 Recommends: gnome-keyring
 Description: Desktop client for Git and Subversion

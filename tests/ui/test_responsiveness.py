@@ -145,7 +145,7 @@ def failed_save_close_flush_and_corrupt_library():
     library.write_text("{", encoding="utf-8")
     launch(executable)
     reported("Could not load workspace settings")
-    answer(wait(lambda: next((hwnd for hwnd, caption in windows() if caption == "RepoMan" and hwnd != main.handle and child(hwnd, IDYES)), None), "restore prompt"), IDNO)
+    answer(wait(lambda: next((hwnd for hwnd, caption in windows() if caption == "repoman" and hwnd != main.handle and child(hwnd, IDYES)), None), "restore prompt"), IDNO)
     assert not enable(ID.ADD_REPO) and menu_enabled(ID.RECOVER_SETTINGS)
     assert library.read_text() == "{"
     library.write_text(persisted, encoding="utf-8")

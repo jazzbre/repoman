@@ -123,7 +123,7 @@ pub fn alert(owner: HWND, message: &str) {
         dialog::message_box(
             owner,
             message,
-            w!("RepoMan"),
+            w!("repoman"),
             MB_OK | MB_ICONERROR,
         );
     }
@@ -1868,7 +1868,7 @@ pub fn ask(prompt: Prompt, appearance: Appearance, owner: usize) -> Result<Optio
                 dialog::message_box(
                     null_mut(),
                     &text,
-                    w!("RepoMan"),
+                    w!("repoman"),
                     MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
                 ) == IDYES
             };

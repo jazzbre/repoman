@@ -28,7 +28,7 @@ def wait_for(predicate, seconds=15):
         if result:
             return result
         time.sleep(0.1)
-    raise AssertionError("Timed out waiting for RepoMan")
+    raise AssertionError("Timed out waiting for repoman")
 
 
 def descendants(node):
@@ -91,13 +91,17 @@ def menu_option(name, index):
     wait_for(activate_item)
 
 
+def main_window():
+    return wait_for(lambda: next((window for window in app if window is not None and window.name == "repoman"), None))
+
+
 def focus_main_window():
-    if find("RepoMan").getState().contains(pyatspi.STATE_ACTIVE):
+    if main_window().getState().contains(pyatspi.STATE_ACTIVE):
         return
     window = command("xdotool", "search", "--onlyvisible", "--pid", str(process.pid),
-                     "--name", "^RepoMan$").splitlines()[0]
+                     "--name", "^repoman$").splitlines()[0]
     command("xdotool", "windowfocus", "--sync", window)
-    wait_for(lambda: find("RepoMan").getState().contains(pyatspi.STATE_ACTIVE))
+    wait_for(lambda: main_window().getState().contains(pyatspi.STATE_ACTIVE))
 
 
 def return_to_clone():
@@ -1312,7 +1316,7 @@ esac
             untracked.unlink(missing_ok=True)
         print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, force push, remote branch deletion, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, submodule removal, submodule editing, remote and SVN URLs, menus during a refresh, busy states, open repository, new repository, stage all, activity log, Git, SVN, split and unified diffs, changed words, ignored whitespace, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
     except Exception:
-        print("RepoMan exit status", process.poll())
+        print("repoman exit status", process.poll())
         if process.poll() is None and "app" in globals():
             print([(node.getRoleName(), node.name) for node in descendants(app) if node.name])
         raise

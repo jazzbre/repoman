@@ -534,7 +534,7 @@ impl Desktop {
         self.window.cancel_unlocks();
         self.save_layout_if_changed();
         if self.dialog.is_some() {
-            self.notice = "Finish or cancel the open dialog to close RepoMan.".into();
+            self.notice = "Finish or cancel the open dialog to close repoman.".into();
             return;
         }
         self.closing = self.has_pending_writes();
@@ -550,10 +550,10 @@ impl Desktop {
         if (unsaved || drafts) && !self.close_confirmed {
             let question = match (unsaved, drafts) {
                 (true, true) => {
-                    "Close RepoMan and discard unsaved workspace settings and message drafts?"
+                    "Close repoman and discard unsaved workspace settings and message drafts?"
                 }
-                (true, false) => "Close RepoMan and discard unsaved workspace settings?",
-                _ => "Discard your uncommitted message drafts and close RepoMan?",
+                (true, false) => "Close repoman and discard unsaved workspace settings?",
+                _ => "Discard your uncommitted message drafts and close repoman?",
             };
             self.prompt(DialogTarget::Close, Prompt::Confirm(question.into()));
         }
@@ -2006,7 +2006,7 @@ impl Desktop {
             REMOVE_WORKSPACE => (
                 DialogTarget::RemoveWorkspace(name.clone()),
                 Prompt::Confirm(format!(
-                    "Remove the workspace “{name}” from RepoMan? Files on disk are kept."
+                    "Remove the workspace “{name}” from repoman? Files on disk are kept."
                 )),
             ),
             REMOVE_REPOSITORY => {

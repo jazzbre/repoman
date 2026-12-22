@@ -5,7 +5,7 @@ unreadable = profile / "workspaces.unreadable.json"
 
 
 def restore_prompt():
-    box = wait(lambda: next((hwnd for hwnd, caption in windows() if caption == "RepoMan" and hwnd != main.handle and child(hwnd, IDYES)), None), "restore prompt")
+    box = wait(lambda: next((hwnd for hwnd, caption in windows() if caption == "repoman" and hwnd != main.handle and child(hwnd, IDYES)), None), "restore prompt")
     text = wait(lambda: "\n".join(title(item) for item in descendants(box)), "prompt text")
     assert "Restore the backup saved" in text and "Development" in text and "Second" not in text, text
     return box

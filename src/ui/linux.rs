@@ -2110,7 +2110,7 @@ pub fn run() {
     application.connect_activate(|application| {
         let window = gtk::ApplicationWindow::builder()
             .application(application)
-            .title("RepoMan")
+            .title("repoman")
             .default_width(1440)
             .default_height(880)
             .build();

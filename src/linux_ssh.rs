@@ -7,7 +7,7 @@ fn keyring(action: &str, key: &Path) -> Command {
     let mut command = Command::new("/usr/bin/secret-tool");
     command.arg(action);
     if action == "store" {
-        command.arg("--label=RepoMan SSH passphrase");
+        command.arg("--label=repoman SSH passphrase");
     }
     command
         .args(["application", "com.ambits.RepoMan", "ssh-key"])

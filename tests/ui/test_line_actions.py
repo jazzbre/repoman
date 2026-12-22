@@ -8,7 +8,7 @@ edited.insert(30, "added after 30")
 
 
 def confirm_with_text():
-    box = wait(lambda: next((hwnd for hwnd, caption in windows() if caption == "RepoMan" and hwnd != main.handle), None), "confirmation")
+    box = wait(lambda: next((hwnd for hwnd, caption in windows() if caption == "repoman" and hwnd != main.handle), None), "confirmation")
     prompt = " ".join(title(hwnd) for hwnd in descendants(box))
     answer(box, IDYES)
     return prompt

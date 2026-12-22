@@ -169,7 +169,7 @@ pub fn hard_reset_preview(repository: &Repository, keys: &[PathBuf], target: &st
 const REPLAY_PREVIEW_LIMIT: usize = 20;
 
 pub fn replay_preview(repository: &Repository, keys: &[PathBuf], newest_first: &[String], reverting: bool) -> String {
-    let git = || Client::new(ProviderKind::Git, &repository.root, keys).args(&["-c", "user.name=RepoMan", "-c", "user.email=repoman@localhost"]);
+    let git = || Client::new(ProviderKind::Git, &repository.root, keys).args(&["-c", "user.name=repoman", "-c", "user.email=repoman@localhost"]);
     let text = |arguments: &[&str]| -> Outcome<String> { Ok(String::from_utf8_lossy(&git().args(arguments).output()?).trim().to_owned()) };
     let operation = if reverting { "Revert" } else { "Cherry-pick" };
     let ordered: Vec<&String> = if reverting { newest_first.iter().collect() } else { newest_first.iter().rev().collect() };
@@ -221,7 +221,7 @@ pub fn apply(repository: &Repository, keys: &[PathBuf], newest_first: &[String],
         RevisionRequest::Checkout { autostash } => {
             let checkout = || git().args(&["switch", "--detach", first]).output().map(|_| format!("Checked out {} on a detached HEAD.", short(first)));
             if *autostash {
-                super::branches::with_stash(repository, keys, "RepoMan: checking out a commit", checkout)
+                super::branches::with_stash(repository, keys, "repoman: checking out a commit", checkout)
             }
             else {
                 checkout()

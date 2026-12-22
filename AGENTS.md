@@ -1,4 +1,4 @@
-# RepoMan contributor instructions
+# repoman contributor instructions
 
 ## Windows and Linux parity
 
@@ -13,7 +13,7 @@
 - Keep event handlers short. Dispatch work, return to the event loop, and apply results when workers report back. Never wait on the UI thread for a process, a worker, a blocking receive, or a lock held during slow work. Render large results in bounded batches or request visible rows on demand.
 - Track busy state per repository. During an exclusive operation such as a commit, disable the affected repository pane and guard the same actions through menus and keyboard shortcuts. Keep the workspace selector, repository tabs, and other repositories usable. Allow browsing during reads when it is safe.
 - Capture the destination workspace and repository when an operation starts. Apply its result there even if the user switches tabs. A late diff or history result must never replace a newer selection. Restore the affected controls on both success and failure.
-- Keep a status bar visible at the bottom of the window. Show what RepoMan is doing and which repository it is working on, including work continuing in another tab or workspace. Show errors when work fails and a clear ready state when idle.
+- Keep a status bar visible at the bottom of the window. Show what repoman is doing and which repository it is working on, including work continuing in another tab or workspace. Show errors when work fails and a clear ready state when idle.
 - When verifying a background operation, try switching workspaces or repositories while it is still running. Check that the window responds, the status bar reports progress, and conflicting actions stay disabled for the correct repository.
 
 ## Working with the user

@@ -4,7 +4,7 @@ from harness import *
 
 
 def question_box():
-    return wait(lambda: next((hwnd for hwnd, name in windows() if name == "RepoMan" and hwnd != main.handle), None), "clean up question")
+    return wait(lambda: next((hwnd for hwnd, name in windows() if name == "repoman" and hwnd != main.handle), None), "clean up question")
 
 
 def answer_question(expected, button=IDYES):

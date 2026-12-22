@@ -115,8 +115,8 @@ def abort_restores_the_branch():
     wait(lambda: label(ID.CONFLICT_POSITION) == "Conflict 1 of 1" and visible(MENU.TakeOurs), "conflict shown before aborting")
     write(local / "merged.txt", "edited after the merge started\n")
     press(ID.ABORT_SEQUENCE)
-    confirm("RepoMan", IDYES)
-    box = dialog("RepoMan")
+    confirm("repoman", IDYES)
+    box = dialog("repoman")
     assert "merged.txt" in "\n".join(title(item) for item in descendants(box)), "blocked file listed"
     answer(box, IDYES)
     wait(lambda: banner() is None, "aborted after discarding")

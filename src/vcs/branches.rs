@@ -406,7 +406,7 @@ pub fn apply(
         let result = command.output().map(summarize);
         return if action == BranchAction::Push { result.map_err(explain_rejected_push) } else { result };
     }
-    with_stash(repository, keys, "RepoMan: switching branches", || command.output().map(summarize))
+    with_stash(repository, keys, "repoman: switching branches", || command.output().map(summarize))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -523,7 +523,7 @@ pub fn push_current(repository: &Repository, keys: &[PathBuf], force_with_lease:
     let remote = match publish_remote(remotes.lines()) {
         Some(remote) => remote,
         None if remotes.is_empty() => return Err("There is no remote to push to. Add a remote first.".into()),
-        None => return Err(format!("Set an upstream for {branch} so RepoMan knows which remote to push to.")),
+        None => return Err(format!("Set an upstream for {branch} so repoman knows which remote to push to.")),
     };
     git().args(&["push", "--set-upstream", lease, "--no-follow-tags", "--", remote, &branch]).output()?;
     Ok(format!("Pushed {branch} to {remote} and set it as the upstream."))

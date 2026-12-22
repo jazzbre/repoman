@@ -261,7 +261,7 @@ impl Client {
                 ProviderKind::Svn if cfg!(windows) => "Install the Subversion command-line tools (svn.exe).",
                 ProviderKind::Svn => "Install Subversion (Ubuntu: sudo apt install subversion).",
             };
-            format!("{program} was not found on PATH. {install} Retry after installation. Restart RepoMan if PATH changed.")
+            format!("{program} was not found on PATH. {install} Retry after installation. Restart repoman if PATH changed.")
         }
         else {
             format!("Could not start {program}. {error}")

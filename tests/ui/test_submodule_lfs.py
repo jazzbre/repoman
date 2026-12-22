@@ -50,7 +50,7 @@ def body():
 
     click(file_menu("assets"), MENU.Restore)
     confirm("Discard unstaged changes")
-    box = wait(lambda: next((hwnd for hwnd, name in windows() if name == "RepoMan" and hwnd != main.handle), None), "submodule question")
+    box = wait(lambda: next((hwnd for hwnd, name in windows() if name == "repoman" and hwnd != main.handle), None), "submodule question")
     question = text(child(box, 0xFFFF))
     assert "assets: 1 modified, 1 untracked" in question, question
     answer(box, IDYES)

@@ -34,5 +34,5 @@ pub use platform::run;
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn run() {
-    eprintln!("RepoMan supports Windows and Linux desktops.");
+    eprintln!("repoman supports Windows and Linux desktops.");
 }

@@ -68,8 +68,8 @@ def launch_with_splash():
 
     def startup():
         found = windows_of(process)
-        window = found.get("RepoMan")
-        splash = next((hwnd for name, hwnd in found.items() if name.startswith("RepoMan ")), None)
+        window = found.get("repoman")
+        splash = next((hwnd for name, hwnd in found.items() if name.startswith("repoman ")), None)
         if window and splash and u.IsWindowVisible(child(window, ID.STATUS)) and u.IsWindowEnabled(child(window, ID.ADD_REPO)):
             return window, splash
     try:

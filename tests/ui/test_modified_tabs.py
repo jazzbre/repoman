@@ -48,7 +48,7 @@ def returning_to_the_app_updates_every_tab(repositories, clean, marked):
     write(repositories[1] / "a.txt", "one\n")
     write(repositories[4] / "a.txt", "edited\n")
     return_to_app()
-    wait(lambda: tab(4) != marked[4] and tab(1) == clean[1], "the stars follow edits made outside RepoMan")
+    wait(lambda: tab(4) != marked[4] and tab(1) == clean[1], "the stars follow edits made outside repoman")
     write(repositories[4] / "a.txt", "one\n")
     return_to_app()
     wait(lambda: tab(4) == marked[4], "the star goes away with the last change")

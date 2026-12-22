@@ -10,7 +10,7 @@ TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parents[1]
 TARGET = ROOT / ".temp/target-test"
 
-parser = argparse.ArgumentParser(description="Build RepoMan and drive it through its windows to check every feature.")
+parser = argparse.ArgumentParser(description="Build repoman and drive it through its windows to check every feature.")
 parser.add_argument("names", nargs="*", help="tests to run, for example submodules or test_forms.py; all when empty")
 parser.add_argument("--exe", help="run against this executable instead of building one")
 parser.add_argument("--no-build", action="store_true", help="reuse the last test build")

@@ -62,7 +62,7 @@ def body():
     wait(lambda: not u.IsWindow(details), "close activity")
 
     command(ID.REMOVE_REPOSITORY)
-    confirmation = wait(lambda: next((h for h, t in windows() if h != main.handle and t == "RepoMan" and child(h, IDNO)), None), "confirm removal")
+    confirmation = wait(lambda: next((h for h, t in windows() if h != main.handle and t == "repoman" and child(h, IDNO)), None), "confirm removal")
     assert send(confirmation, 0x400, 0, 0) & 0xFFFF == IDNO, "No is the default"
     answer(confirmation, IDNO)
     assert label(ID.TITLE) == git.name

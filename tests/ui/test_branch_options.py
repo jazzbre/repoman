@@ -36,7 +36,7 @@ def body():
     wait(lambda: "can't be created because the branch feature/dx11_and_12 exists" in status(), "prefix error")
 
     click(branch_menu("other"), MENU.Switch)
-    confirm("RepoMan", IDYES)
+    confirm("repoman", IDYES)
     wait(lambda: g("branch", "--show-current") == "other", "switched after stash")
     settled()
     assert (git / "a.txt").read_text() == "local 1\n2\nother 3\n", (git / "a.txt").read_text()

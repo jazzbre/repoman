@@ -14,7 +14,7 @@ def library_with_two_commits(name):
 
 
 def question_box():
-    return wait(lambda: next((hwnd for hwnd, name in windows() if name == "RepoMan" and hwnd != main.handle), None), "submodule question")
+    return wait(lambda: next((hwnd for hwnd, name in windows() if name == "repoman" and hwnd != main.handle), None), "submodule question")
 
 
 def discard(path):
