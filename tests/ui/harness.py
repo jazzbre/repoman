@@ -250,6 +250,10 @@ def run(*args, cwd=None, check=True):
     return process.stdout.decode("utf8", "replace").strip()
 
 
+def read(*args, cwd=None):
+    return run("git", *args, cwd=cwd or git, check=False)
+
+
 def g(*args, cwd=None):
     return run("git", *args, cwd=cwd or git)
 
@@ -641,6 +645,14 @@ def dismiss_menu():
     if window:
         key(window, VK.ESCAPE)
     wait(lambda: not popup(), "menu dismissed")
+
+
+def edit_url(label, caption):
+    settled()
+    menu = menu_at(ID.SIDEBAR_TITLE, mouse=True)
+    assert labels(menu)[MENU.RemoteEditUrl] == label, labels(menu)
+    click(menu, MENU.RemoteEditUrl)
+    return dialog(caption)
 
 
 def file_menu(path, id=ID.CHANGES):

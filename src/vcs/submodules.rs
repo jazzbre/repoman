@@ -25,8 +25,10 @@ impl SubmoduleState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Submodule {
+    pub name: String,
     pub path: String,
     pub url: String,
+    pub branch: String,
     pub recorded: String,
     pub checked_out: String,
     pub state: SubmoduleState,
@@ -35,8 +37,10 @@ pub struct Submodule {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SubmoduleAction {
     Update,
+    UpdateToLatest,
     Sync,
     Add,
+    Edit,
     Remove,
 }
 
@@ -44,19 +48,23 @@ impl SubmoduleAction {
     pub fn progress(self) -> &'static str {
         match self {
             Self::Update => "Updating submodules",
+            Self::UpdateToLatest => "Updating submodule to the latest commit",
             Self::Sync => "Syncing submodule URLs",
             Self::Add => "Adding submodule",
+            Self::Edit => "Changing submodule",
             Self::Remove => "Removing submodule",
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Addition {
-    pub url: String,
-    pub path: String,
-    pub branch: String,
-    pub update: bool,
+pub enum SubmoduleRequest {
+    Update { path: Option<String> },
+    UpdateToLatest(Submodule),
+    Sync { path: Option<String> },
+    Add { url: String, path: String, branch: String, update_nested: bool },
+    Edit { submodule: Submodule, url: String, branch: String },
+    Remove { path: String },
 }
 
 pub fn suggested_path(url: &str) -> String {
@@ -71,39 +79,38 @@ pub fn working_directory(repository: &Repository, path: &str) -> PathBuf {
     directory
 }
 
+pub fn superproject(repository: &Repository, keys: &[PathBuf]) -> Option<String> {
+    let output = Client::new(ProviderKind::Git, &repository.root, keys).args(&["rev-parse", "--show-superproject-working-tree"]).output().ok()?;
+    let path = String::from_utf8_lossy(&output).trim().to_owned();
+    (!path.is_empty()).then_some(path)
+}
+
 pub fn list(repository: &Repository, keys: &[PathBuf]) -> Outcome<Vec<Submodule>> {
     if !repository.root.join(".gitmodules").is_file() {
         return Ok(Vec::new());
     }
     let git = || Client::new(ProviderKind::Git, &repository.root, keys);
     let configured = git()
-        .args(&["config", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.(path|url)$"])
+        .args(&["config", "-z", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.(path|url|branch)$"])
         .output()
         .unwrap_or_default();
-    let mut paths_by_name: Vec<(String, String)> = Vec::new();
-    let mut urls_by_name: Vec<(String, String)> = Vec::new();
-    for line in String::from_utf8_lossy(&configured).lines() {
-        let Some((key, value)) = line.split_once(' ') else {
-            continue;
-        };
-        let Some(name) = key.strip_prefix("submodule.") else {
-            continue;
-        };
-        if let Some(name) = name.strip_suffix(".path") {
-            paths_by_name.push((name.to_owned(), value.to_owned()));
-        }
-        else if let Some(name) = name.strip_suffix(".url") {
-            urls_by_name.push((name.to_owned(), value.to_owned()));
-        }
-    }
-    if paths_by_name.is_empty() {
+    let configured = String::from_utf8_lossy(&configured);
+    let settings: Vec<(&str, &str, &str)> = configured
+        .split('\0')
+        .filter_map(|entry| {
+            let (key, value) = entry.split_once('\n')?;
+            let (name, setting) = key.strip_prefix("submodule.")?.rsplit_once('.')?;
+            Some((name, setting, value))
+        })
+        .collect();
+    let paths: Vec<&str> = settings.iter().filter(|(_, setting, _)| *setting == "path").map(|(_, _, path)| *path).collect();
+    if paths.is_empty() {
         return Ok(Vec::new());
     }
-    let paths: Vec<&str> = paths_by_name.iter().map(|(_, path)| path.as_str()).collect();
-    let staged = git().args(&["ls-files", "--stage", "--"]).args(&paths).output()?;
+    let staged = git().args(&["ls-files", "--stage", "-z", "--"]).args(&paths).output()?;
     let mut submodules: Vec<Submodule> = Vec::new();
-    for line in String::from_utf8_lossy(&staged).lines() {
-        let Some((entry, path)) = line.split_once('\t') else {
+    for entry in String::from_utf8_lossy(&staged).split('\0') {
+        let Some((entry, path)) = entry.split_once('\t') else {
             continue;
         };
         let mut fields = entry.split_whitespace();
@@ -114,11 +121,10 @@ pub fn list(repository: &Repository, keys: &[PathBuf]) -> Outcome<Vec<Submodule>
             existing.state = SubmoduleState::Conflict;
             continue;
         }
-        let url = paths_by_name
-            .iter()
-            .find(|(_, configured_path)| configured_path == path)
-            .and_then(|(name, _)| urls_by_name.iter().find(|(url_name, _)| url_name == name))
-            .map_or(String::new(), |(_, url)| url.clone());
+        let name = settings.iter().find(|(_, setting, value)| (*setting, *value) == ("path", path)).map_or("", |(name, ..)| *name);
+        let configured = |wanted: &str| {
+            settings.iter().find(|(owner, setting, _)| (*owner, *setting) == (name, wanted)).map_or(String::new(), |(_, _, value)| (*value).to_owned())
+        };
         let directory = working_directory(repository, path);
         let checked_out = if directory.join(".git").exists() {
             Client::new(ProviderKind::Git, &directory, keys)
@@ -142,15 +148,23 @@ pub fn list(repository: &Repository, keys: &[PathBuf]) -> Outcome<Vec<Submodule>
         else {
             SubmoduleState::Ready
         };
-        submodules.push(Submodule { path: path.to_owned(), url, recorded: object.to_owned(), checked_out, state });
+        submodules.push(Submodule {
+            name: name.to_owned(),
+            path: path.to_owned(),
+            url: configured("url"),
+            branch: configured("branch"),
+            recorded: object.to_owned(),
+            checked_out,
+            state,
+        });
     }
     let changed = git()
-        .args(&["--no-optional-locks", "status", "--porcelain=v2", "--untracked-files=no", "--ignore-submodules=none", "--"])
+        .args(&["--no-optional-locks", "status", "--porcelain=v2", "-z", "--untracked-files=no", "--ignore-submodules=none", "--"])
         .args(&paths)
         .output()
         .unwrap_or_default();
-    for line in String::from_utf8_lossy(&changed).lines() {
-        let fields: Vec<&str> = line.splitn(9, ' ').collect();
+    for entry in String::from_utf8_lossy(&changed).split('\0') {
+        let fields: Vec<&str> = entry.splitn(9, ' ').collect();
         let (Some(&"1"), Some(flags), Some(path)) = (fields.first(), fields.get(2), fields.get(8)) else {
             continue;
         };
@@ -168,53 +182,91 @@ pub fn list(repository: &Repository, keys: &[PathBuf]) -> Outcome<Vec<Submodule>
     Ok(submodules)
 }
 
-pub fn apply(
-    repository: &Repository,
-    keys: &[PathBuf],
-    action: SubmoduleAction,
-    paths: &[String],
-    addition: Option<&Addition>,
-) -> Outcome<String> {
+pub fn apply(repository: &Repository, keys: &[PathBuf], request: &SubmoduleRequest) -> Outcome<String> {
     let git = || Client::new(ProviderKind::Git, &repository.root, keys);
-    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-    let described = match paths.as_slice() {
-        [] => "all submodules".to_owned(),
-        [path] => (*path).to_owned(),
-        many => format!("{} submodules", many.len()),
-    };
-    match action {
-        SubmoduleAction::Update => {
-            git().args(&["submodule", "update", "--init", "--recursive", "--"]).args(&paths).output()?;
-            Ok(format!("Updated {described}."))
+    match request {
+        SubmoduleRequest::Update { path } => {
+            git().args(&["submodule", "update", "--init", "--recursive", "--"]).args(path.as_deref().as_slice()).output()?;
+            Ok(format!("Updated {}.", path.as_deref().unwrap_or("all submodules")))
         }
-        SubmoduleAction::Sync => {
-            git().args(&["submodule", "sync", "--recursive", "--"]).args(&paths).output()?;
-            Ok(format!("Synced the URL of {described}."))
+        SubmoduleRequest::UpdateToLatest(submodule) => update_to_latest(repository, keys, submodule),
+        SubmoduleRequest::Sync { path } => {
+            git().args(&["submodule", "sync", "--recursive", "--"]).args(path.as_deref().as_slice()).output()?;
+            Ok(format!("Synced the URL of {}.", path.as_deref().unwrap_or("all submodules")))
         }
-        SubmoduleAction::Add => {
-            let addition = addition.ok_or("Enter the submodule URL.")?;
+        SubmoduleRequest::Add { url, path, branch, update_nested } => {
             let mut command = git().args(&["submodule", "add"]);
-            if !addition.branch.trim().is_empty() {
-                command = command.args(&["-b", addition.branch.trim()]);
+            if !branch.is_empty() {
+                command = command.args(&["-b", branch]);
             }
-            command.args(&["--", addition.url.trim(), addition.path.trim()]).output()?;
-            if addition.update {
-                git().args(&["submodule", "update", "--init", "--recursive", "--", addition.path.trim()]).output()?;
+            command.args(&["--", url, path]).output()?;
+            if *update_nested {
+                git().args(&["submodule", "update", "--init", "--recursive", "--", path]).output()?;
             }
-            Ok(format!("Added submodule {}. Commit .gitmodules and the new path to record it.", addition.path.trim()))
+            Ok(format!("Added submodule {path}. Commit .gitmodules and the new path to record it."))
         }
-        SubmoduleAction::Remove => {
+        SubmoduleRequest::Edit { submodule, url, branch } => {
+            let path = &submodule.path;
+            let (url_changed, branch_changed) = (*url != submodule.url, *branch != submodule.branch);
+            if !url_changed && !branch_changed {
+                return Ok(format!("The URL and branch of {path} haven't changed."));
+            }
+            // "git submodule set-url" and "set-branch" add a second section in some Git versions when the name differs from the path.
+            let set = |setting: &str, value: &str| {
+                let key = format!("submodule.{}.{setting}", submodule.name);
+                let change = if value.is_empty() { ["--unset-all", key.as_str()] } else { [key.as_str(), value] };
+                git().args(&["config", "--file", ".gitmodules"]).args(&change).output()
+            };
+            if branch_changed {
+                set("branch", branch)?;
+            }
+            if url_changed {
+                set("url", url)?;
+                git().args(&["submodule", "sync", "--", path]).output()?;
+            }
+            Ok(format!("Changed {path}. Commit .gitmodules to record it."))
+        }
+        SubmoduleRequest::Remove { path } => {
             let status = git()
-                .args(&["status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none", "--"])
-                .args(&paths)
+                .args(&["status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none", "--", path])
                 .output()?;
             if status.get(1).is_some_and(|state| !matches!(state, b' ' | b'D')) {
-                return Err(format!("{described} has changes or commits that this repository hasn't recorded. Commit or discard them first."));
+                return Err(format!("{path} has changes or commits that this repository hasn't recorded. Commit or discard them first."));
             }
-            git().args(&["rm", "-q", "-f", "--"]).args(&paths).output()?;
-            Ok(format!("Removed submodule {described}. Commit the removal to record it."))
+            git().args(&["rm", "-q", "-f", "--", path]).output()?;
+            Ok(format!("Removed submodule {path}. Commit the removal to record it."))
         }
     }
+}
+
+fn update_to_latest(repository: &Repository, keys: &[PathBuf], submodule: &Submodule) -> Outcome<String> {
+    let path = &submodule.path;
+    let directory = working_directory(repository, path);
+    let inside = || Client::new(ProviderKind::Git, &directory, keys);
+    // Git keeps following the default branch it saw when cloning, even after the server switched to another one.
+    let default_branch = if submodule.branch.is_empty() && !submodule.checked_out.is_empty() {
+        let head = inside().args(&["ls-remote", "--symref", "origin", "HEAD"]).output().unwrap_or_default();
+        String::from_utf8_lossy(&head)
+            .lines()
+            .find_map(|line| line.strip_prefix("ref: refs/heads/")?.strip_suffix("\tHEAD").map(str::to_owned))
+    }
+    else {
+        None
+    };
+    let mut command = Client::new(ProviderKind::Git, &repository.root, keys);
+    if let Some(branch) = default_branch {
+        command = command.args(&["-c", &format!("submodule.{}.branch={branch}", submodule.name)]);
+    }
+    command.args(&["submodule", "update", "--init", "--remote", "--", path]).output()?;
+    inside().args(&["submodule", "update", "--init", "--recursive"]).output()?;
+    let latest = inside().args(&["rev-parse", "HEAD"]).output()?;
+    let latest = String::from_utf8_lossy(&latest);
+    Ok(if latest.trim() == submodule.recorded {
+        format!("{path} is at the latest commit, which is already recorded.")
+    }
+    else {
+        format!("Updated {path} to {}. Commit it to record the new version.", super::revisions::short(latest.trim()))
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -277,4 +329,45 @@ pub fn reset_to_recorded(repository: &Repository, keys: &[PathBuf], submodule_pa
         .args(&paths)
         .output()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vcs::process::run_git;
+
+    #[test]
+    fn editing_a_submodule_keeps_its_section_when_the_name_differs_from_the_path() {
+        let root = std::env::current_dir().unwrap().join(".temp").join("submodule-edit");
+        let _ = std::fs::remove_dir_all(&root);
+        let (source, parent) = (root.join("source"), root.join("parent"));
+        for folder in [&source, &parent] {
+            std::fs::create_dir_all(folder).unwrap();
+            run_git(folder, &["init", "-q", "-b", "main"]);
+            run_git(folder, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "First"]);
+        }
+        let path = "libs/café lib";
+        run_git(&parent, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", "--name", "my lib", "../source", path]);
+        let repository = Repository { root: parent.clone(), kind: ProviderKind::Git };
+        let listed = || list(&repository, &[]).unwrap().remove(0);
+        let added = listed();
+        assert_eq!((added.name.as_str(), added.path.as_str(), added.url.as_str(), added.branch.as_str()), ("my lib", path, "../source", ""));
+        assert_eq!(added.state, SubmoduleState::Ready);
+
+        let edit = |submodule: Submodule, url: &str, branch: &str| {
+            apply(&repository, &[], &SubmoduleRequest::Edit { submodule, url: url.into(), branch: branch.into() }).unwrap()
+        };
+        edit(added, "../moved", "dev");
+        let edited = listed();
+        assert_eq!((edited.url.as_str(), edited.branch.as_str()), ("../moved", "dev"));
+        assert_eq!(std::fs::read_to_string(parent.join(".gitmodules")).unwrap().matches("[submodule").count(), 1);
+        let directory = working_directory(&repository, path);
+        let origin = Client::new(ProviderKind::Git, &directory, &[]).args(&["remote", "get-url", "origin"]).output().unwrap();
+        assert!(String::from_utf8_lossy(&origin).trim().ends_with("/moved"));
+
+        assert!(edit(edited.clone(), "../moved", "dev").contains("haven't changed"));
+        edit(edited, "../moved", "");
+        assert_eq!((listed().url.as_str(), listed().branch.as_str()), ("../moved", ""));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

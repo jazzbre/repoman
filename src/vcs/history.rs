@@ -188,6 +188,13 @@ pub struct History {
 }
 
 impl History {
+    pub fn shows_same_sidebar(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.references, &other.references)
+            && self.submodules == other.submodules
+            && self.remotes == other.remotes
+            && self.project_url == other.project_url
+    }
+
     pub fn current_branch(&self) -> Option<&Reference> {
         self.references.get(self.current_branch_index?)
     }
@@ -1081,6 +1088,34 @@ pub fn percent_decoded(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_is_rebuilt_for_every_entry_it_shows() {
+        use crate::vcs::remotes::Remote;
+        use crate::vcs::submodules::{Submodule, SubmoduleState};
+        let references: Arc<[Reference]> = references().into();
+        let log = |url: &str, branch: &str, project_url: &str| History {
+            references: references.clone(),
+            remotes: [Remote { name: "origin".into(), url: url.into() }].into(),
+            submodules: [Submodule {
+                name: "lib".into(),
+                path: "lib".into(),
+                url: "../lib".into(),
+                branch: branch.into(),
+                recorded: String::new(),
+                checked_out: String::new(),
+                state: SubmoduleState::Ready,
+            }]
+            .into(),
+            project_url: project_url.into(),
+            ..History::default()
+        };
+        let shown = log("old", "", "");
+        assert!(shown.shows_same_sidebar(&log("old", "", "")));
+        for changed in [log("new", "", ""), log("old", "dev", ""), log("old", "", "https://example.com/svn")] {
+            assert!(!shown.shows_same_sidebar(&changed));
+        }
+    }
 
     fn references() -> Vec<Reference> {
         [

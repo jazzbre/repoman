@@ -1625,9 +1625,7 @@ impl Window {
             && filter == self.ref_filter
             && *toggles == self.reference_toggles
             && match (self.surface.borrow().reference_log.as_ref(), log) {
-                (Some(previous), Some(next)) => Arc::ptr_eq(&previous.references, &next.references)
-                    && Arc::ptr_eq(&previous.submodules, &next.submodules)
-                    && previous.project_url == next.project_url,
+                (Some(previous), Some(next)) => previous.shows_same_sidebar(next),
                 (None, None) => true,
                 _ => false,
             };

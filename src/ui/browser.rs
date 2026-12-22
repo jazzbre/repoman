@@ -272,7 +272,7 @@ impl Browser {
         );
         let shown_entry_is_gone = match self.scope {
             HistoryScope::Reference(_) => reset_reference,
-            HistoryScope::File(_) => action == Action::Submodule(SubmoduleAction::Remove),
+            HistoryScope::File(_) => matches!(action, Action::Submodule(SubmoduleAction::Remove) | Action::Remote(RemoteAction::Relocate)),
             HistoryScope::All | HistoryScope::Reflog => false,
         };
         if shown_entry_is_gone {

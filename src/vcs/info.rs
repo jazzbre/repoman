@@ -65,7 +65,7 @@ pub fn repository_info(repository: &Repository, keys: &[PathBuf]) -> String {
                 let main = common.parent().unwrap_or(&common).to_string_lossy();
                 line("Worktree", &format!("Linked worktree of {main}"));
             }
-            if let Some(superproject) = read(&["rev-parse", "--show-superproject-working-tree"]) {
+            if let Some(superproject) = super::submodules::superproject(repository, keys) {
                 line("Submodule of", &superproject);
             }
             line("Git LFS", match lfs::availability(&repository.root) {

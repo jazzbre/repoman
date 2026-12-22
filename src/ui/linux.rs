@@ -1655,7 +1655,7 @@ impl Pane {
                             .is_some_and(|current| previous.as_ref().is_none_or(|old| !Arc::ptr_eq(old, current)));
                     let refs = changed
                         && browser.log.as_ref().is_some_and(|current| {
-                            previous.as_ref().is_none_or(|old| !Arc::ptr_eq(&old.references, &current.references))
+                            previous.as_ref().is_none_or(|old| !old.shows_same_sidebar(current))
                         });
                     drop(browser);
                     if log {

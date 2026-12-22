@@ -18,7 +18,7 @@ use crate::vcs::bisect::{self, BisectMark};
 use crate::vcs::rebase::{self, RebaseKind, RebaseRequest};
 use crate::vcs::lfs::{self, LfsAction};
 use crate::vcs::info;
-use crate::vcs::submodules::{self, Addition, Submodule, SubmoduleAction, SubmoduleState};
+use crate::vcs::submodules::{self, Submodule, SubmoduleAction, SubmoduleRequest, SubmoduleState};
 use crate::vcs::{can_save_as_patch, Change, IgnoreRule, PatchSource, Resolution};
 
 const MERGE_OPTION_FIELD: usize = 2;
@@ -46,6 +46,7 @@ const REMOTE_URL_FIELD: usize = 1;
 const REMOTE_FETCH_FIELD: usize = 2;
 const REMOTE_PUSH_FIELD: usize = 3;
 const REMOTE_EDITED_FIELD: usize = 1;
+const REMOTE_PUSH_URL_FIELD: usize = 2;
 const STASH_UNTRACKED_FIELD: usize = 1;
 const STASH_KEEP_STAGED_FIELD: usize = 2;
 const BRANCH_CHECKLIST_FIELD: usize = 0;
@@ -110,7 +111,7 @@ pub(super) struct ContextRequest {
     pub(super) selection: ContextSelection,
     pub(super) command: ContextCommand,
     options: BranchOptions,
-    addition: Option<Addition>,
+    submodule: Option<SubmoduleRequest>,
     revision: Option<RevisionRequest>,
     stash: Option<StashRequest>,
     tag: Option<TagRequest>,
@@ -173,8 +174,10 @@ impl ContextSelection {
         }
         match command {
             UpdateSubmodule => return Some(Action::Submodule(SubmoduleAction::Update)),
+            UpdateSubmoduleToLatest => return Some(Action::Submodule(SubmoduleAction::UpdateToLatest)),
             SyncSubmodule => return Some(Action::Submodule(SubmoduleAction::Sync)),
             AddSubmodule => return Some(Action::Submodule(SubmoduleAction::Add)),
+            EditSubmodule => return Some(Action::Submodule(SubmoduleAction::Edit)),
             RemoveSubmodule => return Some(Action::Submodule(SubmoduleAction::Remove)),
             StashChanges | StashFiles => return Some(Action::Stash(StashAction::Save)),
             StashApply => return Some(Action::Stash(StashAction::Apply)),
@@ -186,6 +189,7 @@ impl ContextSelection {
             TagPush => return Some(Action::Tag(TagAction::Push)),
             TagDelete => return Some(Action::Tag(TagAction::Delete)),
             RemoteAdd => return Some(Action::Remote(RemoteAction::Add)),
+            RemoteEditUrl if self.repository.kind == ProviderKind::Svn => return Some(Action::Remote(RemoteAction::Relocate)),
             RemoteEditUrl => return Some(Action::Remote(RemoteAction::EditUrl)),
             RemoteRename => return Some(Action::Remote(RemoteAction::Rename)),
             RemoteRemove => return Some(Action::Remote(RemoteAction::Remove)),
@@ -373,13 +377,18 @@ impl ContextSelection {
                 let path = &submodule.path;
                 add(OpenSubmodule, "Open as Tab".into());
                 add(UpdateSubmodule, format!("Update {path}"));
+                add(UpdateSubmoduleToLatest, if submodule.branch.is_empty() { "Update to Latest Commit".into() } else { format!("Update to Latest Commit of {}", submodule.branch) });
                 add(SyncSubmodule, "Sync URL".into());
+                add(EditSubmodule, "Edit URL and Branch…".into());
                 add(RemoveSubmodule, format!("Remove {path}…"));
                 add(CopySubmodulePath, "Copy Path\tCtrl+C".into());
-                if submodule.state == SubmoduleState::NotInitialized {
-                    if let Some(entry) = entries.iter_mut().find(|(command, ..)| *command == OpenSubmodule) {
-                        entry.2 = false;
-                    }
+                let unavailable = match submodule.state {
+                    SubmoduleState::NotInitialized => Some(OpenSubmodule),
+                    SubmoduleState::Conflict => Some(UpdateSubmoduleToLatest),
+                    _ => None,
+                };
+                if let Some(entry) = entries.iter_mut().find(|(command, ..)| Some(*command) == unavailable) {
+                    entry.2 = false;
                 }
             }
             Target::Submodule(None) => {
@@ -444,6 +453,7 @@ impl ContextSelection {
                 add(RepositoryInfo, "Repository Info…".into());
                 add(Reveal, platform::REVEAL_LABEL.into());
                 add(OpenTerminal, "Open in Terminal".into());
+                add(RemoteEditUrl, if self.repository.kind == ProviderKind::Git { "Edit Remote URL…" } else { "Edit Repository URL…" }.into());
                 add(CopyFullPath, "Copy Full Path".into());
             }
             Target::FileList => {
@@ -729,6 +739,45 @@ fn push_branches_form(log: &History, repository: &str) -> Form {
     checklist_form("Push branches", intro, FormButton::Accept("Push"), "&Branches:", items, "Select at least one branch.")
 }
 
+fn edit_url_form(repository: &Repository, keys: &[PathBuf], remote: Option<String>) -> Outcome<Form> {
+    let repository_name = repository.name();
+    let text = |label, value, required| Field::Text { label, value, lines: 1, required, suggested_from: None };
+    if repository.kind == ProviderKind::Svn {
+        return Ok(Form {
+            title: "Edit repository URL".into(),
+            intro: format!("Point {repository_name} to the new address of its SVN repository"),
+            confirm: FormButton::Accept("Save"),
+            fields: vec![
+                Field::Value { label: "Folder:", value: repository.root.to_string_lossy().into_owned() },
+                text("&URL:", remotes::working_copy_url(repository, keys)?, Some("Enter the repository URL.")),
+                Field::Note("Use this after the server moved or changed its address. SVN checks that it is the same repository.".into()),
+            ],
+        });
+    }
+    let remote = remotes::urls(repository, keys, remote)?;
+    let mut fields = vec![
+        Field::Value { label: "Remote:", value: remote.name.clone() },
+        text("&URL:", remote.url, Some("Enter the remote URL.")),
+    ];
+    match remote.push_urls.as_slice() {
+        [] => {}
+        [push_url] => {
+            fields.push(text("&Push URL:", push_url.clone(), None));
+            fields.push(Field::Note("Leave Push URL empty to push to the same address.".into()));
+        }
+        several => fields.push(Field::Note(format!("{} pushes to {} other addresses, which stay as they are.", remote.name, several.len()))),
+    }
+    if let Some(superproject) = submodules::superproject(repository, keys) {
+        fields.push(Field::Note(format!("{repository_name} is a submodule of {superproject}. This changes only your copy, and Sync URL there undoes it.")));
+    }
+    Ok(Form {
+        title: "Edit remote URL".into(),
+        intro: format!("Change where {} fetches from and pushes to", remote.name),
+        confirm: FormButton::Accept("Save"),
+        fields,
+    })
+}
+
 fn clean_up_branches_form(repository: &Repository, keys: &[PathBuf]) -> Form {
     let name = repository.name();
     let mut form = checklist_form(
@@ -760,11 +809,10 @@ fn clean_up_branches_form(repository: &Repository, keys: &[PathBuf]) -> Form {
     form
 }
 
-fn push_tags_form(repository: &Repository, keys: &[PathBuf], remotes: Vec<String>) -> Form {
+fn push_tags_form(repository: &Repository, keys: &[PathBuf], remotes: Vec<String>) -> Outcome<Form> {
     let name = repository.name();
-    let Some(remote) = remotes.iter().find(|remote| *remote == "origin").or(remotes.first()).cloned() else {
-        return Form { title: "Push tags".into(), intro: format!("{name} has no remote. Add one first."), confirm: FormButton::Accept("Push"), fields: Vec::new() };
-    };
+    let remote = remotes.iter().find(|remote| *remote == "origin").or(remotes.first()).cloned()
+        .ok_or_else(|| format!("{name} has no remote. Add one first."))?;
     let (items, note) = match tags::missing_on_remote(repository, keys, &remote) {
         Ok((local, missing)) => (
             local.into_iter().map(|tag| {
@@ -775,7 +823,7 @@ fn push_tags_form(repository: &Repository, keys: &[PathBuf], remotes: Vec<String
         ),
         Err(error) => (Vec::new(), error),
     };
-    Form {
+    Ok(Form {
         title: "Push tags".into(),
         intro: format!("Push tags from {name}"),
         confirm: FormButton::Accept("Push"),
@@ -784,7 +832,7 @@ fn push_tags_form(repository: &Repository, keys: &[PathBuf], remotes: Vec<String
             Field::Checklist { label: "&Tags:", items, required: Some("Select at least one tag.") },
             Field::Note(note),
         ],
-    }
+    })
 }
 
 fn working_path(repository: &Repository, path: &str) -> PathBuf {
@@ -1072,6 +1120,17 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
                 Field::Check { label: "&Update nested submodules after adding", checked: true, enabled_by: None },
             ],
         })),
+        Target::Submodule(Some(submodule)) if command == EditSubmodule => Some(Prompt::Form(Form {
+            title: "Edit submodule".into(),
+            intro: format!("Change where {} comes from in {}", submodule.path, selection.repository.name()),
+            confirm: FormButton::Accept("Save"),
+            fields: vec![
+                Field::Text { label: "&URL:", value: submodule.url.clone(), lines: 1, required: Some("Enter the submodule URL."), suggested_from: None },
+                Field::Text { label: "&Branch:", value: submodule.branch.clone(), lines: 1, required: None, suggested_from: None },
+                Field::Note("Update to Latest Commit follows this branch. Leave it empty for the default branch of the remote.".into()),
+                Field::Note("Saving doesn't download anything or change the checked-out commit.".into()),
+            ],
+        })),
         Target::Branch { branch, .. } => {
             let name = &branch.name;
             let repo = selection.repository.name();
@@ -1208,15 +1267,6 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
                 Field::Note("The folder is deleted. Its branch stays.".into()),
             ],
         })),
-        Target::Remote(remote) if command == RemoteEditUrl => Some(Prompt::Form(Form {
-            title: "Edit remote URL".into(),
-            intro: format!("Change where {} fetches from and pushes to", remote.name),
-            confirm: FormButton::Accept("Save"),
-            fields: vec![
-                Field::Value { label: "Remote:", value: remote.name.clone() },
-                Field::Text { label: "&URL:", value: remote.url.clone(), lines: 1, required: Some("Enter the remote URL."), suggested_from: None },
-            ],
-        })),
         Target::Remote(remote) if command == RemoteRename => Some(Prompt::Form(Form {
             title: "Rename remote".into(),
             intro: format!("New name for {} in {}", remote.name, selection.repository.name()),
@@ -1332,7 +1382,20 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
         _ => None,
     };
     let worktree = (command == WorktreePrune).then_some(WorktreeRequest::Prune);
-    let request = ContextRequest { selection, command, options, addition: None, revision, stash, tag, remote, worktree, branch_batch: None, push_target: None, submodule_discard: SubmoduleDiscard::Unchecked };
+    let submodule = match &selection.target {
+        Target::Submodule(submodule) => {
+            let path = submodule.as_ref().map(|submodule| submodule.path.clone());
+            match (command, submodule) {
+                (UpdateSubmodule, _) => Some(SubmoduleRequest::Update { path }),
+                (SyncSubmodule, _) => Some(SubmoduleRequest::Sync { path }),
+                (UpdateSubmoduleToLatest, Some(submodule)) => Some(SubmoduleRequest::UpdateToLatest(submodule.clone())),
+                (RemoveSubmodule, Some(submodule)) => Some(SubmoduleRequest::Remove { path: submodule.path.clone() }),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let request = ContextRequest { selection, command, options, submodule, revision, stash, tag, remote, worktree, branch_batch: None, push_target: None, submodule_discard: SubmoduleDiscard::Unchecked };
     (request, prompt)
 }
 
@@ -1373,12 +1436,22 @@ pub(super) fn apply_answers(request: &mut ContextRequest, form: &Form, options: 
             form.text(0).trim().to_owned()
         }
         ContextCommand::AddSubmodule => {
-            request.addition = Some(Addition {
+            request.submodule = Some(SubmoduleRequest::Add {
                 url: form.text(0).trim().to_owned(),
                 path: form.text(1).trim().to_owned(),
                 branch: form.text(2).trim().to_owned(),
-                update: form.checked(3),
+                update_nested: form.checked(3),
             });
+            String::new()
+        }
+        ContextCommand::EditSubmodule => {
+            if let Target::Submodule(Some(submodule)) = &request.selection.target {
+                request.submodule = Some(SubmoduleRequest::Edit {
+                    submodule: submodule.clone(),
+                    url: form.text(0).trim().to_owned(),
+                    branch: form.text(1).trim().to_owned(),
+                });
+            }
             String::new()
         }
         ContextCommand::ResetToHere => {
@@ -1488,9 +1561,17 @@ pub(super) fn apply_answers(request: &mut ContextRequest, form: &Form, options: 
             String::new()
         }
         ContextCommand::RemoteEditUrl => {
-            if let Target::Remote(remote) = &request.selection.target {
-                request.remote = Some(RemoteRequest::EditUrl { name: remote.name.clone(), url: form.text(REMOTE_EDITED_FIELD).trim().to_owned() });
-            }
+            let url = form.text(REMOTE_EDITED_FIELD).trim().to_owned();
+            request.remote = Some(match request.selection.repository.kind {
+                ProviderKind::Svn => RemoteRequest::Relocate { url },
+                ProviderKind::Git => {
+                    let push_url = match form.fields.get(REMOTE_PUSH_URL_FIELD) {
+                        Some(Field::Text { value, .. }) => Some(value.trim().to_owned()),
+                        _ => None,
+                    };
+                    RemoteRequest::EditUrl { name: form.text(0).to_owned(), url, push_url }
+                }
+            });
             String::new()
         }
         ContextCommand::RemoteRename => {
@@ -1570,7 +1651,7 @@ pub(super) fn apply_answers(request: &mut ContextRequest, form: &Form, options: 
 }
 
 pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str, temporary_directory: &Path) -> Outcome<String> {
-    let ContextRequest { selection, command, options, addition, revision, stash, tag, remote, worktree, branch_batch, push_target, submodule_discard } = request;
+    let ContextRequest { selection, command, options, submodule, revision, stash, tag, remote, worktree, branch_batch, push_target, submodule_discard } = request;
     let ContextSelection {
         repository,
         keys,
@@ -1580,6 +1661,7 @@ pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str
         _ if stash.is_some() => stashes::apply(&repository, &keys, stash.as_ref().unwrap()),
         _ if tag.is_some() => tags::apply(&repository, &keys, tag.as_ref().unwrap()),
         _ if remote.is_some() => remotes::apply(&repository, &keys, remote.as_ref().unwrap()),
+        _ if submodule.is_some() => submodules::apply(&repository, &keys, submodule.as_ref().unwrap()),
         _ if worktree.is_some() => worktrees::apply(&repository, &keys, worktree.as_ref().unwrap()),
         _ if branch_batch.is_some() => branches::apply_batch(&repository, &keys, branch_batch.as_ref().unwrap()),
         _ if matches!(revision, Some(RevisionRequest::Rebase(_))) => revisions::apply(&repository, &keys, &[], revision.as_ref().unwrap()),
@@ -1593,13 +1675,6 @@ pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str
             push_target.as_ref(),
             options,
         ),
-        Target::Submodule(submodule) => {
-            let Action::Submodule(submodule_action) = action else {
-                unreachable!()
-            };
-            let paths: Vec<String> = submodule.into_iter().map(|submodule| submodule.path).collect();
-            submodules::apply(&repository, &keys, submodule_action, &paths, addition.as_ref())
-        }
         Target::Revisions { ids, .. } => match (&revision, action) {
             (Some(request), _) => revisions::apply(&repository, &keys, &ids, request),
             (None, Action::Bisect(mark)) => bisect::apply(&repository, &keys, mark, ids.first().map(String::as_str)),
@@ -1607,7 +1682,7 @@ pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str
         },
         Target::Tag(_) => Err("There is no remote to push the tag to. Add a remote first.".into()),
         Target::RevisionFile(..) if revision.is_some() => revisions::apply(&repository, &keys, &[], revision.as_ref().unwrap()),
-        Target::FileList | Target::LocalChanges(_) | Target::Repository | Target::Stash(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::RevisionFile(..) | Target::NewWorktree | Target::Worktree(_) | Target::BranchGroup | Target::TagGroup => Err("Unsupported repository operation.".into()),
+        Target::FileList | Target::LocalChanges(_) | Target::Repository | Target::Submodule(_) | Target::Stash(_) | Target::NewRemote { .. } | Target::Remote(_) | Target::RevisionFile(..) | Target::NewWorktree | Target::Worktree(_) | Target::BranchGroup | Target::TagGroup => Err("Unsupported repository operation.".into()),
         Target::Files { files, indices, .. } => {
             let (submodule_paths, wipe_inside) = match submodule_discard {
                 SubmoduleDiscard::Reset { paths, wipe_inside } => (paths, wipe_inside),
@@ -1786,7 +1861,7 @@ pub(super) enum ContextStep {
     Pull(Option<String>),
     OpenPatch,
     PastePatch,
-    Preview(ContextRequest, &'static str, Box<dyn FnOnce() -> Form + Send>),
+    Preview(ContextRequest, &'static str, Box<dyn FnOnce() -> Outcome<Form> + Send>),
     Report { title: String, task: &'static str, report: Box<dyn FnOnce() -> String + Send> },
     Request(ContextRequest, Option<Prompt>),
 }
@@ -1833,6 +1908,11 @@ impl ContextSelection {
                 let target = Target::NewRemote { push_branch: checked_out.then(|| branch.name.clone()), push_after: checked_out };
                 return ContextSelection { target, ..self }.prepare_allowed(RemoteAdd, browser, options);
             }
+        }
+        let needs_remote = matches!((&self.target, command), (Target::TagGroup, PushTags) | (Target::Repository, RemoteEditUrl));
+        if needs_remote && no_remotes && self.repository.kind == ProviderKind::Git {
+            let target = Target::NewRemote { push_branch: browser.log.as_deref().and_then(unpushed_branch), push_after: false };
+            return ContextSelection { target, ..self }.prepare_allowed(RemoteAdd, browser, options);
         }
         if let (Target::BranchGroup, Create) = (&self.target, command) {
             let (target, command) = Target::new_branch(browser.log.as_deref()?);
@@ -1902,11 +1982,19 @@ impl ContextSelection {
             }
             (Target::BranchGroup, CleanUpBranches, _) => {
                 let (repository, keys) = (request.selection.repository.clone(), request.selection.keys.clone());
-                ContextStep::Preview(request, "Finding branches to clean up", Box::new(move || clean_up_branches_form(&repository, &keys)))
+                ContextStep::Preview(request, "Finding branches to clean up", Box::new(move || Ok(clean_up_branches_form(&repository, &keys))))
             }
             (Target::TagGroup, PushTags, _) => {
                 let (repository, keys) = (request.selection.repository.clone(), request.selection.keys.clone());
                 ContextStep::Preview(request, "Checking which tags the remote has", Box::new(move || push_tags_form(&repository, &keys, remotes)))
+            }
+            (Target::Remote(_) | Target::Repository, RemoteEditUrl, _) => {
+                let (repository, keys) = (request.selection.repository.clone(), request.selection.keys.clone());
+                let remote = match &request.selection.target {
+                    Target::Remote(remote) => Some(remote.name.clone()),
+                    _ => None,
+                };
+                ContextStep::Preview(request, "Reading the URL", Box::new(move || edit_url_form(&repository, &keys, remote)))
             }
             (Target::Branch { branch, current: Some(current) }, RebaseOnto, _) => {
                 let form = rebase_onto_form(current.trim_start_matches("refs/heads/"), &branch.name, options.autostash);
@@ -1921,7 +2009,7 @@ impl ContextSelection {
             (Target::Revisions { ids, branch: Some(name), .. }, InteractiveRebase, _) => {
                 let (repository, keys) = (request.selection.repository.clone(), request.selection.keys.clone());
                 let (from, name, autostash) = (ids[0].clone(), name.clone(), options.autostash);
-                ContextStep::Preview(request, "Listing commits to rebase", Box::new(move || interactive_rebase_form(&repository, &keys, &from, &name, autostash)))
+                ContextStep::Preview(request, "Listing commits to rebase", Box::new(move || Ok(interactive_rebase_form(&repository, &keys, &from, &name, autostash))))
             }
             (Target::Branch { branch, current }, Merge, _) => {
                 let form = merge_form(branch, current.as_deref(), request.options.merge);
@@ -1956,7 +2044,7 @@ impl ContextRequest {
             else {
                 form.fields.push(Field::Note(note));
             }
-            form
+            Ok(form)
         }))
     }
 

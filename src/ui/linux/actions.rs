@@ -289,7 +289,7 @@ impl Pane {
                 let pane = self.clone();
                 self.task(
                     format!("{task} · {}", self.repository.name()),
-                    move || Ok(preview()),
+                    preview,
                     move |result| match result {
                         Ok(form) => pane.ask(request, Some(Prompt::Form(form))),
                         Err(error) => pane.error(error),

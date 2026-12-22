@@ -51,7 +51,7 @@ enum Reply {
     FileTool(Repository, Outcome<String>),
     SwitchBlocked(ContextRequest, String, String),
     PatchRead(Repository, Outcome<(Vec<u8>, String)>),
-    FormPreviewed(ContextRequest, Form),
+    FormPreviewed(ContextRequest, Outcome<Form>),
     DiscardChecked(ContextRequest, String, Outcome<Option<String>>),
     LastMessage(Repository, Outcome<String>),
     UndoneMessage(Repository, Outcome<String>),
@@ -984,8 +984,8 @@ impl Desktop {
     fn waiting_for_keys(&self, repository: &Repository, action: Action) -> bool {
         let network = (repository.kind.provider().features().toolbar_actions.contains(&action)
             && action != Action::Branch(BranchAction::Create))
-            || matches!(action, Action::Submodule(SubmoduleAction::Update | SubmoduleAction::Add))
-            || matches!(action, Action::Remote(RemoteAction::Add | RemoteAction::Fetch | RemoteAction::Prune))
+            || matches!(action, Action::Submodule(SubmoduleAction::Update | SubmoduleAction::UpdateToLatest | SubmoduleAction::Add))
+            || matches!(action, Action::Remote(RemoteAction::Add | RemoteAction::Relocate | RemoteAction::Fetch | RemoteAction::Prune))
             || action == Action::DownloadLfs
             || matches!(action, Action::Lfs(lfs_action) if lfs_action != LfsAction::Prune)
             || (matches!(action, Action::Revision(_)) && repository.kind == ProviderKind::Svn)

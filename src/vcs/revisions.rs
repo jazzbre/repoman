@@ -306,8 +306,7 @@ fn apply_svn(repository: &Repository, keys: &[PathBuf], newest_first: &[String],
             Ok(format!("Reverted the changes from {} revision(s). Commit them to keep them.", newest_first.len()))
         }
         RevisionRequest::Copy { destination, message } => {
-            let url = svn().args(&["info", "--show-item", "url", "."]).output()?;
-            let source = format!("{}@{first}", String::from_utf8_lossy(&url).trim());
+            let source = format!("{}@{first}", super::remotes::working_copy_url(repository, keys)?);
             svn().args(&["copy", "--non-interactive", "--parents", "-m", message, &source, destination]).output()?;
             Ok(format!("Copied r{first} to {destination}."))
         }

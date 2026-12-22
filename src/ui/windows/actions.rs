@@ -440,12 +440,15 @@ impl Desktop {
         }
     }
 
-    pub(super) fn form_previewed(&mut self, request: ContextRequest, form: Form) {
+    pub(super) fn form_previewed(&mut self, request: ContextRequest, form: Outcome<Form>) {
         if let Some(view) = self.views.get_mut(&request.selection.repository.root) {
             view.file_task = None;
         }
         if self.active().as_ref() == Some(&request.selection.repository) {
-            self.prompt(DialogTarget::Context(request), Prompt::Form(form));
+            match form {
+                Ok(form) => self.prompt(DialogTarget::Context(request), Prompt::Form(form)),
+                Err(error) => self.notice = error,
+            }
         }
     }
 

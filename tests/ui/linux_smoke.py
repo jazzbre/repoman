@@ -17,8 +17,8 @@ def command(*args, cwd=None):
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
 
 
-def wait_for(predicate):
-    deadline = time.monotonic() + 15
+def wait_for(predicate, seconds=15):
+    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         try:
             result = predicate()
@@ -130,9 +130,39 @@ def activity_report():
     return view.queryText().getText(0, -1)
 
 
-def menu(group, key):
-    shortcut("alt+" + group)
-    command("xdotool", "key", key)
+def open_menu_items():
+    return [node.getIndexInParent() for node in descendants(app)
+            if node.getRole() == pyatspi.ROLE_MENU_ITEM and not node.name and node.getState().contains(pyatspi.STATE_SHOWING)]
+
+
+def press_until(keys, reached):
+    for attempt in range(4):
+        command("xdotool", "key", "--clearmodifiers", keys)
+        try:
+            return wait_for(reached, 4)
+        except AssertionError:
+            continue
+    raise AssertionError(f"{keys} had no effect")
+
+
+def open_menu(group):
+    focus_main_window()
+    press_until("alt+" + group, open_menu_items)
+
+
+def menu(group, *keys):
+    open_menu(group)
+    for key in keys[:-1]:
+        parent_items = open_menu_items()
+        press_until(key, lambda: open_menu_items() != parent_items)
+    press_until(keys[-1], lambda: not open_menu_items())
+
+
+def settled(name):
+    def ready():
+        time.sleep(0.1)
+        return any(f"Ready  ·  {name}" in node.name for node in descendants(app))
+    wait_for(lambda: all(ready() for _ in range(5)))
 
 
 def showing(predicate):
@@ -194,6 +224,7 @@ def check_repository_info():
     right_click(max(titles, key=lambda node: node.queryComponent().getExtents(pyatspi.WINDOW_COORDS).y))
     find("Show in File Manager")
     find("Copy Full Path")
+    find("Edit Remote URL…")
     click(find("Open in Terminal"))
     wait_for(lambda: terminal_report.exists() and terminal_report.read_text() == f"{git}\n")
     find("Ready  ·  git-demo")
@@ -210,6 +241,73 @@ def check_repository_info():
     find("Ready  ·  git-demo")
 
 
+def edit_form(title, *values):
+    dialog = wait_for(lambda: next((window for window in app if window is not None and window.name == title), None))
+    fields = wait_for(lambda: editors(dialog))
+    before = [field.queryText().getText(0, field.queryText().characterCount) for field in fields]
+    for field, value in zip(fields, values):
+        field.queryEditableText().setTextContents(value)
+    click(next(node for node in descendants(dialog) if node.name == "Save" and node.getRole() == pyatspi.ROLE_PUSH_BUTTON))
+    wait_for(lambda: not any(window is not None and window.name == title for window in app))
+    return before
+
+
+def edit_repository_url(name, entry, title, *values):
+    titles = wait_for(lambda: [node for node in descendants(app) if node.name == name and node.getRole() == pyatspi.ROLE_LABEL
+                               and node.getState().contains(pyatspi.STATE_SHOWING)])
+    right_click(max(titles, key=lambda node: node.queryComponent().getExtents(pyatspi.WINDOW_COORDS).y))
+    click(find(entry))
+    before = edit_form(title, *values)
+    find(f"Ready  ·  {name}")
+    return before
+
+
+def check_svn_url():
+    original, moved = (root / "server").as_uri(), root / "moved-server"
+    shutil.copytree(root / "server", moved)
+    current = lambda: command("svn", "info", "--show-item", "url", cwd=svn)
+    for target in (moved.as_uri(), original):
+        before = current()
+        assert edit_repository_url("svn-demo", "Edit Repository URL…", "Edit repository URL", target) == [before]
+        wait_for(lambda: current() == target)
+        find("Ready  ·  svn-demo")
+
+
+def check_clone_url(clone):
+    original, moved = command("git", "remote", "get-url", "origin", cwd=clone), str(root / "elsewhere.git")
+    current = lambda *kind: command("git", "remote", "get-url", *kind, "origin", cwd=clone)
+    assert edit_repository_url("clone", "Edit Remote URL…", "Edit remote URL", moved) == [original]
+    wait_for(lambda: current() == moved)
+    command("git", "remote", "set-url", "--push", "origin", str(root / "push-only.git"), cwd=clone)
+    assert edit_repository_url("clone", "Edit Remote URL…", "Edit remote URL", original, "") == [moved, str(root / "push-only.git")]
+    wait_for(lambda: current("--push") == original)
+
+
+def check_submodule_editing(parent, module):
+    def submodule_menu():
+        headings = wait_for(lambda: [node for node in descendants(app) if node.name.startswith("Submodules common")])
+        right_click(next(node for node in descendants(headings[-1]) if node.name.startswith("common")))
+    source = root / "submodule-source"
+    command("git", "clone", "-q", git, source)
+    command("git", "switch", "-q", "-c", "followed", cwd=source)
+    command("git", "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-q", "--allow-empty", "-m", "Followed", cwd=source)
+    setting = lambda name: command("git", "config", "--file", ".gitmodules", "--default", "", "--get", f"submodule.common.{name}", cwd=parent)
+    submodule_menu()
+    find("Update to Latest Commit")
+    click(find("Edit URL and Branch…"))
+    assert edit_form("Edit submodule", str(source), "followed") == [str(git), ""]
+    wait_for(lambda: (setting("url"), setting("branch")) == (str(source), "followed"))
+    wait_for(lambda: command("git", "remote", "get-url", "origin", cwd=module) == str(source))
+    settled("parent")
+    submodule_menu()
+    click(find("Update to Latest Commit of followed"))
+    wait_for(lambda: command("git", "log", "-1", "--format=%s", cwd=module) == "Followed")
+    settled("parent")
+    command("git", "add", "common", ".gitmodules", cwd=parent)
+    shortcut("F5")
+    settled("parent")
+
+
 def check_file_restore():
     for label, content in [("Restore Version from ", "initial\n"), ("Restore This Version", "changed\n")]:
         right_click(showing(lambda name: name.endswith("example.txt")))
@@ -217,7 +315,7 @@ def check_file_restore():
         click(find("Continue"))
         find("Ready  ·  git-demo")
         assert (git / "example.txt").read_text() == content
-    click(history_row("Initial commit"))
+    click_history_row("Initial commit")
     wait_for(lambda: "Initial commit" in selected_history_subjects())
     right_click(showing(lambda name: name.endswith("example.txt")))
     click(showing(lambda name: name == "File History"))
@@ -226,7 +324,7 @@ def check_file_restore():
                          for node in descendants(app)))
     history_row("Updated example")
     click(find("All commits"))
-    click(history_row("Updated example"))
+    click_history_row("Updated example")
     wait_for(lambda: "Updated example" in selected_history_subjects())
 
 
@@ -254,6 +352,10 @@ def list_item_of(node):
 def history_row(subject):
     return wait_for(lambda: next((node for node in descendants(app) if node.name == subject
                                   and node.getState().contains(pyatspi.STATE_SHOWING) and list_item_of(node) is not None), None))
+
+
+def click_history_row(subject):
+    wait_for(lambda: click(history_row(subject)) or True)
 
 
 def selected_history_subjects():
@@ -367,12 +469,12 @@ def check_current_commit():
     head = command("git", "log", "-1", "--format=%s", cwd=git)
     branch = command("git", "branch", "--show-current", cwd=git)
     click(find("All commits"))
-    click(history_row("Rebase first"))
+    click_history_row("Rebase first")
     wait_for(lambda: "Rebase first" in selected_history_subjects())
     click(find("Jump to HEAD"))
     wait_for(lambda: head in selected_history_subjects())
     showing(lambda name: name == branch or name.startswith(branch + "  "))
-    click(history_row("Rebase first"))
+    click_history_row("Rebase first")
     wait_for(lambda: head not in selected_history_subjects())
     shortcut("ctrl+h")
     wait_for(lambda: head in selected_history_subjects())
@@ -406,7 +508,7 @@ def check_rebase():
     wait_for(lambda: subjects()[:3] == ["Rebase two", "Rebase one", "Base extra"])
     find("Ready  ·  git-demo")
     click(find("All commits"))
-    click(history_row("Rebase one"))
+    click_history_row("Rebase one")
     right_click(history_row("Rebase one"))
     click(find("Interactive Rebase 'rebase-demo' from Here…"))
     dialog = find("Interactive rebase")
@@ -533,6 +635,7 @@ def check_menus():
         for action in actions:
             find(action)
         command("xdotool", "key", "Escape")
+    check_clone_url(clone)
     click(find("New Branch"))
     find("New branch")
     click(find("Cancel"))
@@ -698,7 +801,8 @@ def check_activity_log():
     expected = {"Working in repository git-demo", "Working in workspace Personal"}
     wait_for(fetching)
     wait_for(lambda: visible_spinners() == expected)
-    menu("r", "c")
+    open_menu("r")
+    command("xdotool", "key", "c")
     assert not any(node.name == "Clean up" for node in descendants(app))
     command("xdotool", "key", "Escape")
     shortcut("ctrl+Tab")
@@ -724,6 +828,7 @@ def check_activity_log():
     assert activity_report() == report
     click(find("Close"))
     wait_for(lambda: all(window is None or window.name != "Activity" for window in app))
+    settled("svn-demo")
     click(find("Personal"))
     click(find("Activity log…"))
     wait_for(lambda: "Ready  ·  svn-demo" in activity_report())
@@ -923,6 +1028,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         commit("Commit selected", "Added sample")
         wait_for(lambda: command("svn", "status", cwd=svn) == "")
         find("Ready  ·  svn-demo")
+        check_svn_url()
         check_image_diff()
         check_local_changes_menu()
         shortcut("ctrl+Tab")
@@ -1027,11 +1133,9 @@ esac
         click(find("Retry"))
         wait_for(lambda: all(node.name != "Retry" for node in descendants(app)))
         find("Ready  ·  git-demo")
-        menu("r", "l")
-        command("xdotool", "key", "f")
+        menu("r", "l", "f")
         wait_for(lambda: any("Fetched LFS objects" in node.name and "Ready" in node.name for node in descendants(app)))
-        menu("r", "l")
-        command("xdotool", "key", "l")
+        menu("r", "l", "l")
         find("asset.bin  ·  tester  ·  #42")
         click(find("Unlock"))
         wait_for(lambda: any("Unlocked asset.bin" in node.name for node in descendants(app)))
@@ -1157,9 +1261,10 @@ esac
         process.terminate()
         process.wait(timeout=5)
 
-        process = subprocess.Popen([sys.argv[1], parent])
+        process = subprocess.Popen([sys.argv[1], parent], env=dict(os.environ, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="protocol.file.allow", GIT_CONFIG_VALUE_0="always"))
         app = wait_for(lambda: next((item for item in desktop if item.get_process_id() == process.pid), None))
         find("Ready  ·  parent")
+        check_submodule_editing(parent, module)
         untracked = module / "untracked.txt"
         untracked.write_text("keep me\n")
         for kept in (True, False):
@@ -1170,7 +1275,7 @@ esac
             wait_for(lambda: any("hasn't recorded" in node.name for node in descendants(app)) if kept else not module.exists())
             assert module.exists() == kept
             untracked.unlink(missing_ok=True)
-        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, force push, remote branch deletion, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, submodule removal, menus during a refresh, busy states, open repository, new repository, stage all, activity log, Git, SVN, split and unified diffs, changed words, ignored whitespace, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
+        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, force push, remote branch deletion, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, submodule removal, submodule editing, remote and SVN URLs, menus during a refresh, busy states, open repository, new repository, stage all, activity log, Git, SVN, split and unified diffs, changed words, ignored whitespace, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():
