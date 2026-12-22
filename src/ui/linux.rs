@@ -2171,6 +2171,10 @@ fn library_directory() -> PathBuf {
     glib::user_config_dir().join("repoman")
 }
 
+pub(super) fn fits_in_trash(_: &std::path::Path) -> Outcome<bool> {
+    Ok(true)
+}
+
 pub(super) fn move_to_recycle_bin(paths: &[PathBuf]) -> Outcome<()> {
     for path in paths {
         gio::File::for_path(path).trash(gio::Cancellable::NONE).map_err(|error| error.to_string())?;

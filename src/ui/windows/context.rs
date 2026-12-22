@@ -283,6 +283,25 @@ pub fn paste_text(owner: usize) -> Result<String, String> {
     }
 }
 
+const LONGEST_RECYCLABLE_PATH: usize = 259;
+
+// SHFileOperationW deletes longer paths permanently and still reports success, also when they are inside a folder with a short path.
+pub fn fits_in_trash(path: &Path) -> Result<bool, String> {
+    let unreadable = |error: std::io::Error| format!("Could not check {}. {error}", path.display());
+    let mut unchecked = vec![path.to_owned()];
+    while let Some(path) = unchecked.pop() {
+        if path.as_os_str().encode_wide().count() > LONGEST_RECYCLABLE_PATH {
+            return Ok(false);
+        }
+        if path.symlink_metadata().map_err(unreadable)?.is_dir() {
+            for entry in path.read_dir().map_err(unreadable)? {
+                unchecked.push(entry.map_err(unreadable)?.path());
+            }
+        }
+    }
+    Ok(true)
+}
+
 pub fn move_to_recycle_bin(paths: &[PathBuf]) -> Result<(), String> {
     let mut from: Vec<u16> = Vec::new();
     for path in paths {

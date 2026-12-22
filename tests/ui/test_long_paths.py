@@ -53,17 +53,46 @@ def work_in_a_repository_without_the_setting():
     assert g("-c", "core.longpaths=true", "diff", "--cached", "--name-only", cwd=copy) == MESH
 
 
+def delete_only_what_the_recycle_bin_keeps():
+    write(copy / "short.txt", "new\n")
+    command(ID.REFRESH)
+    ready(copy.name, 3)
+    command(ID.CLEAN_UNTRACKED)
+    confirm("Clean untracked files")
+    wait(lambda: "Moved the file to the Recycle Bin. Kept 1 item with a path too long" in status(), "clean keeps the long path")
+    assert (copy / FRESH).exists() and not (copy / "short.txt").exists()
+    ready(copy.name, 2)
+    click(file_menu(FRESH), MENU.DeleteFromDisk)
+    confirm("Delete files")
+    wait(lambda: "failed in copy. Kept 1 item with a path too long for the Recycle Bin." in status(), "long path refused")
+    shot(main, "long-paths-kept.png")
+    assert (copy / FRESH).read_text() == "new\n"
+
+
+def keep_a_folder_with_long_paths_inside():
+    choose(ID.REPOSITORIES, 0)
+    ready(svn.name, 1)
+    command(ID.CLEAN_UNTRACKED)
+    confirm("Clean unversioned files")
+    wait(lambda: "Kept 1 item with a path too long" in status(), "folder refused")
+    assert (svn / "loose" / FRESH).exists()
+
+
 def body():
     for folder in (assets, source):
         long_repository(folder)
     g("-c", "core.longpaths=true", "submodule", "add", "-q", str(assets), "assets", cwd=source)
     g("commit", "-qm", "submodule", cwd=source)
-    workspaces(("Tests", []))
+    svn_repository(files={"a.txt": "base\n"})
+    write(svn / "loose" / FRESH, "new\n")
+    workspaces(("Tests", [svn]))
     start_at()
     wait(lambda: menu_enabled(ID.ADD_FROM_URL), "Add from URL enabled")
     clone_without_long_path_settings()
     update_submodule()
     work_in_a_repository_without_the_setting()
+    delete_only_what_the_recycle_bin_keeps()
+    keep_a_folder_with_long_paths_inside()
 
 
 test(body)

@@ -1704,8 +1704,26 @@ pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str
                     return Ok("Reset the submodules to their recorded commits.".into());
                 }
                 if action == Action::DeleteFromDisk {
-                    let paths: Vec<_> = changes.iter().map(|change| repository.root.join(&change.path)).collect();
                     let destination = platform::TRASH_NAME;
+                    let mut paths = Vec::new();
+                    let mut kept = 0;
+                    for change in &changes {
+                        let path = repository.root.join(&change.path);
+                        if platform::fits_in_trash(&path)? {
+                            paths.push(path);
+                        }
+                        else {
+                            kept += 1;
+                        }
+                    }
+                    let kept_message = match kept {
+                        0 => String::new(),
+                        1 => format!(" Kept 1 item with a path too long for the {destination}."),
+                        count => format!(" Kept {count} items with paths too long for the {destination}."),
+                    };
+                    if paths.is_empty() {
+                        return Err(kept_message.trim_start().into());
+                    }
                     return platform::move_to_recycle_bin(&paths)
                         .inspect(|()| {
                             if repository.kind == ProviderKind::Git {
@@ -1713,8 +1731,8 @@ pub(super) fn apply_context(request: ContextRequest, action: Action, value: &str
                             }
                         })
                         .map(|()| match paths.len() {
-                            1 => format!("Moved the file to the {destination}."),
-                            count => format!("Moved {count} files to the {destination}."),
+                            1 => format!("Moved the file to the {destination}.{kept_message}"),
+                            count => format!("Moved {count} files to the {destination}.{kept_message}"),
                         });
                 }
                 validate_file_action(&repository, &keys, &changes).and_then(|()| {
@@ -2135,6 +2153,26 @@ mod tests {
         remove_emptied_folders(&root, &[nested.join("file.txt"), kept.join("file.txt")]);
         assert!(!root.join("gone").exists());
         assert!(kept.exists() && root.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn paths_the_recycle_bin_would_lose_do_not_fit() {
+        let root = std::env::current_dir().unwrap().join(".temp").join("recycle-limit");
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = root.join("a".repeat(100)).join("b".repeat(60));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file_with_length = |length: usize| {
+            let file = folder.join("c".repeat(length - folder.as_os_str().len() - 1));
+            std::fs::write(&file, "").unwrap();
+            file
+        };
+        assert_eq!(platform::fits_in_trash(&file_with_length(259)), Ok(true));
+        assert_eq!(platform::fits_in_trash(&root), Ok(true));
+        assert_eq!(platform::fits_in_trash(&file_with_length(260)), Ok(false));
+        assert_eq!(platform::fits_in_trash(&root), Ok(false));
+        assert!(platform::fits_in_trash(&root.join("missing")).is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
