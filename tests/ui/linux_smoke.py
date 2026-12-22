@@ -186,6 +186,10 @@ def check_repository_info():
     right_click(max(titles, key=lambda node: node.queryComponent().getExtents(pyatspi.WINDOW_COORDS).y))
     find("Show in File Manager")
     find("Copy Full Path")
+    click(find("Open in Terminal"))
+    wait_for(lambda: terminal_report.exists() and terminal_report.read_text() == f"{git}\n")
+    find("Ready  ·  git-demo")
+    right_click(max(titles, key=lambda node: node.queryComponent().getExtents(pyatspi.WINDOW_COORDS).y))
     click(find("Repository Info…"))
     dialog = wait_for(lambda: next((window for window in app if window is not None and window.name == "Repository info · git-demo"), None))
     view = wait_for(lambda: next((node for node in descendants(dialog) if node.getRole() == pyatspi.ROLE_TEXT), None))
@@ -791,6 +795,10 @@ Path(".temp").mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=".temp") as directory:
     root = Path(directory).resolve()
     os.environ.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"), GSETTINGS_BACKEND="keyfile")
+    terminal, terminal_report = root / "terminal", root / "terminal.txt"
+    terminal.write_text(f"#!/bin/sh\npwd > '{terminal_report}'\n")
+    terminal.chmod(0o755)
+    os.environ["TERMINAL"] = str(terminal)
     private_key = root / ".ssh" / ".test-key"
     private_key.parent.mkdir()
     private_key.touch()
@@ -1125,7 +1133,23 @@ esac
         find("Ready  ·  common")
         wait_for(lambda: any(node.name.endswith("linked  topic") for node in descendants(app)))
         assert not any(node.name.endswith(f"common  {branch}") for node in descendants(app))
-        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, force push, remote branch deletion, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, busy states, open repository, new repository, stage all, activity log, Git, SVN, split and unified diffs, ignored whitespace, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
+        process.terminate()
+        process.wait(timeout=5)
+
+        process = subprocess.Popen([sys.argv[1], parent])
+        app = wait_for(lambda: next((item for item in desktop if item.get_process_id() == process.pid), None))
+        find("Ready  ·  parent")
+        untracked = module / "untracked.txt"
+        untracked.write_text("keep me\n")
+        for kept in (True, False):
+            headings = wait_for(lambda: [node for node in descendants(app) if node.name.startswith("Submodules common")])
+            right_click(next(node for node in descendants(headings[-1]) if node.name.startswith("common")))
+            click(find("Remove common…"))
+            click(find("Continue"))
+            wait_for(lambda: any("hasn't recorded" in node.name for node in descendants(app)) if kept else not module.exists())
+            assert module.exists() == kept
+            untracked.unlink(missing_ok=True)
+        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, force push, remote branch deletion, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, submodule removal, busy states, open repository, new repository, stage all, activity log, Git, SVN, split and unified diffs, ignored whitespace, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():

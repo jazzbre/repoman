@@ -1,11 +1,15 @@
 use super::*;
 use crate::vcs::history::Reference;
 use crate::vcs::submodules::Submodule;
+use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use windows_sys::Win32::System::DataExchange::*;
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
 
 pub(super) unsafe extern "system" fn context_mouse(
     window: HWND,
@@ -300,6 +304,17 @@ pub fn move_to_recycle_bin(paths: &[PathBuf]) -> Result<(), String> {
         return Err(format!("Could not move the files to the Recycle Bin ({result:#x}). A file may be open in another program."));
     }
     Ok(())
+}
+
+pub fn open_terminal(folder: &Path) -> Result<(), String> {
+    let start = |program: &OsStr, arguments: &[&str]| {
+        Command::new(program).args(arguments).current_dir(folder).creation_flags(CREATE_NEW_CONSOLE).spawn()
+    };
+    let command_prompt = std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
+    start("wt.exe".as_ref(), &["-d", "."])
+        .or_else(|_| start(&command_prompt, &[]))
+        .map(|_| ())
+        .map_err(|error| format!("Could not open a terminal. {error}"))
 }
 
 pub fn open_path(path: &Path, reveal: bool) -> Result<(), String> {

@@ -175,6 +175,7 @@ impl ContextSelection {
             UpdateSubmodule => return Some(Action::Submodule(SubmoduleAction::Update)),
             SyncSubmodule => return Some(Action::Submodule(SubmoduleAction::Sync)),
             AddSubmodule => return Some(Action::Submodule(SubmoduleAction::Add)),
+            RemoveSubmodule => return Some(Action::Submodule(SubmoduleAction::Remove)),
             StashChanges | StashFiles => return Some(Action::Stash(StashAction::Save)),
             StashApply => return Some(Action::Stash(StashAction::Apply)),
             StashPop => return Some(Action::Stash(StashAction::Pop)),
@@ -373,6 +374,7 @@ impl ContextSelection {
                 add(OpenSubmodule, "Open as Tab".into());
                 add(UpdateSubmodule, format!("Update {path}"));
                 add(SyncSubmodule, "Sync URL".into());
+                add(RemoveSubmodule, format!("Remove {path}…"));
                 add(CopySubmodulePath, "Copy Path\tCtrl+C".into());
                 if submodule.state == SubmoduleState::NotInitialized {
                     if let Some(entry) = entries.iter_mut().find(|(command, ..)| *command == OpenSubmodule) {
@@ -441,6 +443,7 @@ impl ContextSelection {
             Target::Repository => {
                 add(RepositoryInfo, "Repository Info…".into());
                 add(Reveal, platform::REVEAL_LABEL.into());
+                add(OpenTerminal, "Open in Terminal".into());
                 add(CopyFullPath, "Copy Full Path".into());
             }
             Target::FileList => {
@@ -1220,6 +1223,11 @@ fn prepare_context(selection: ContextSelection, command: ContextCommand, branch_
             confirm: FormButton::Accept("Rename"),
             fields: vec![Field::Text { label: "&Name:", value: remote.name.clone(), lines: 1, required: Some("Enter a remote name."), suggested_from: None }],
         })),
+        Target::Submodule(Some(submodule)) if command == RemoveSubmodule => Some(Prompt::Confirm(format!(
+            "Remove submodule {} from {}?\n\nIts folder is deleted. Commit the removal to record it.",
+            submodule.path,
+            selection.repository.name()
+        ))),
         Target::Remote(remote) if command == RemoteRemove => Some(Prompt::Confirm(format!(
             "Remove remote {} from {}?\n\nIts remote-tracking branches are removed too.",
             remote.name,
@@ -1683,6 +1691,7 @@ pub(super) fn file_tool(selection: ContextSelection, command: ContextCommand, pa
         Target::RevisionFile(request, _) => copy(&request.path),
         Target::Worktree(worktree) => copy(&worktree.target),
         Target::Repository if command == Reveal => platform::open_path(&repository.root, false),
+        Target::Repository if command == OpenTerminal => platform::open_terminal(&repository.root),
         Target::Repository => copy(&repository.root.to_string_lossy()),
         Target::FileList | Target::LocalChanges(_) | Target::NewRemote { .. } | Target::NewWorktree | Target::BranchGroup | Target::TagGroup => Ok(()),
         Target::Files { files, indices, .. } => {

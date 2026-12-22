@@ -37,6 +37,7 @@ pub enum SubmoduleAction {
     Update,
     Sync,
     Add,
+    Remove,
 }
 
 impl SubmoduleAction {
@@ -45,6 +46,7 @@ impl SubmoduleAction {
             Self::Update => "Updating submodules",
             Self::Sync => "Syncing submodule URLs",
             Self::Add => "Adding submodule",
+            Self::Remove => "Removing submodule",
         }
     }
 }
@@ -200,6 +202,17 @@ pub fn apply(
                 git().args(&["submodule", "update", "--init", "--recursive", "--", addition.path.trim()]).output()?;
             }
             Ok(format!("Added submodule {}. Commit .gitmodules and the new path to record it.", addition.path.trim()))
+        }
+        SubmoduleAction::Remove => {
+            let status = git()
+                .args(&["status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none", "--"])
+                .args(&paths)
+                .output()?;
+            if status.get(1).is_some_and(|state| !matches!(state, b' ' | b'D')) {
+                return Err(format!("{described} has changes or commits that this repository hasn't recorded. Commit or discard them first."));
+            }
+            git().args(&["rm", "-q", "-f", "--"]).args(&paths).output()?;
+            Ok(format!("Removed submodule {described}. Commit the removal to record it."))
         }
     }
 }

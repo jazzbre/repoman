@@ -258,7 +258,7 @@ impl Browser {
     }
 
     pub fn after_action(&mut self, action: crate::vcs::Action) {
-        use crate::vcs::{Action, branches::BranchAction, remotes::RemoteAction, stashes::StashAction, tags::TagAction};
+        use crate::vcs::{Action, branches::BranchAction, remotes::RemoteAction, stashes::StashAction, submodules::SubmoduleAction, tags::TagAction};
         if action == Action::DownloadLfs {
             self.preview = None;
         }
@@ -270,7 +270,12 @@ impl Browser {
                 | Action::Tag(TagAction::Delete)
                 | Action::Remote(RemoteAction::Rename | RemoteAction::Remove)
         );
-        if reset_reference && matches!(self.scope, HistoryScope::Reference(_)) {
+        let shown_entry_is_gone = match self.scope {
+            HistoryScope::Reference(_) => reset_reference,
+            HistoryScope::File(_) => action == Action::Submodule(SubmoduleAction::Remove),
+            HistoryScope::All | HistoryScope::Reflog => false,
+        };
+        if shown_entry_is_gone {
             self.scope = HistoryScope::All;
         }
         if matches!(

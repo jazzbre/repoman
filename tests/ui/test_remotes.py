@@ -79,6 +79,18 @@ def body():
     click(remote_menu(SECOND_REMOTE), MENU.RemoteFetch)
     wait(lambda: "upstream/newer" in remote_branches(), "remote fetched from its menu")
 
+    settled()
+    for remote in (moved, upstream):
+        g("push", "-q", str(remote), "main:refs/heads/shared")
+    command(ID.FETCH)
+    wait(lambda: {"primary/shared", "upstream/shared"} <= set(remote_branches()), "every remote fetched from the toolbar")
+    settled()
+    g("remote", "set-url", "primary", str(fixture / "missing.git"))
+    g("push", "-q", str(upstream), "main:refs/heads/later")
+    command(ID.FETCH)
+    wait(lambda: "Fetching failed" in status() and "upstream/later" in remote_branches(), f"a dead remote leaves the others fetched, {status()!r}")
+    g("remote", "set-url", "primary", str(moved))
+
     click(remote_menu(SECOND_REMOTE), MENU.RemoteRemove)
     confirm(answer=IDYES)
     wait(lambda: g("remote").splitlines() == ["primary"], "remote removed")

@@ -62,6 +62,27 @@ def body():
     settled()
     wait(lambda: reference_rows() == 11, "new submodule listed")
 
+    def remove(row, path):
+        focus_row(row)
+        menu = menu_at(ID.REFS)
+        assert labels(menu)[MENU.RemoveSubmodule] == f"Remove {path}…", labels(menu)
+        click(menu, MENU.RemoveSubmodule)
+        confirm(answer=IDYES)
+
+    write(git / "extra/untracked.txt", "keep me\n")
+    remove(8, "extra")
+    wait(lambda: "hasn't recorded" in status(), f"submodule with new files kept, {status()!r}")
+    assert (git / "extra/untracked.txt").exists() and "extra" in (git / ".gitmodules").read_text()
+    (git / "extra/untracked.txt").unlink()
+    remove(8, "extra")
+    wait(lambda: not (git / "extra").exists() and "extra" not in (git / ".gitmodules").read_text(), "uncommitted submodule removed")
+    settled()
+    wait(lambda: reference_rows() == 10, "removed submodule no longer listed")
+    g("submodule", "add", "-q", "--force", str(extra), "extra")
+    command(ID.REFRESH)
+    settled()
+    wait(lambda: reference_rows() == 11, "submodule listed again")
+
     git_commit(git / "libs/lib", "moved lib")
     command(ID.REFRESH)
     command(ID.LOCAL_PAGE)
@@ -82,6 +103,15 @@ def body():
     focus_row(8)
     wait(lambda: "libs/lib" in status(), "nested submodule selected")
     shot(main, "submodules-tree.png", [ID.REFS])
+
+    g("commit", "-qam", "record submodules")
+    command(ID.REFRESH)
+    settled()
+    remove(10, "pinned")
+    wait(lambda: "D\tpinned" in g("diff", "--cached", "--name-status").splitlines(), "committed submodule removed and staged")
+    assert not (git / "pinned").exists()
+    settled()
+    wait(lambda: reference_rows() == 11 and "pinned" not in label(ID.HISTORY_TITLE), "committed submodule no longer listed or browsed")
 
     double_click_row(9)
     wait(lambda: label(ID.TITLE) == "extra", "double-click opened the submodule as a tab")

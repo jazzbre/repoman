@@ -213,7 +213,7 @@ impl Pane {
         let row = gtk::Box::new(Horizontal, 0);
         row.set_focusable(true);
         row.set_margin_start(i32::from(depth) * 12);
-        row.append(&label(&format!("{}  ·  {}", module.path, module.state.label())));
+        row.append(&label(&[module.path.as_str(), module.state.label()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("  ·  ")));
         copy_shortcut(&row, module.path.clone());
         let target = Target::Submodule(Some(module.clone()));
         let owner = Rc::downgrade(self);
@@ -331,6 +331,7 @@ impl Pane {
                     ContextCommand::MergeTool => "Opening merge tool",
                     ContextCommand::SavePatch => "Saving patch",
                     ContextCommand::Open | ContextCommand::Reveal => "Opening path",
+                    ContextCommand::OpenTerminal => "Opening a terminal",
                     _ => "Copying",
                 },
                 self.repository.name()

@@ -374,6 +374,7 @@ impl Desktop {
             view.file_task = Some(match command {
                 Open => "Opening file",
                 Reveal => "Opening File Explorer",
+                OpenTerminal => "Opening a terminal",
                 MergeTool => MERGE_TOOL_TASK,
                 SavePatch => "Saving patch",
                 _ => "Copying to clipboard",
@@ -391,6 +392,7 @@ impl Desktop {
                         CopyPatch => "Copied the patch to the clipboard.".into(),
                         Open => "Opened file.".into(),
                         Reveal => "Opened File Explorer.".into(),
+                        OpenTerminal => "Opened a terminal.".into(),
                         _ => "Copied to clipboard.".into(),
                     }),
                 )

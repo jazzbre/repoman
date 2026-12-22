@@ -13,7 +13,17 @@ def copy_all_and_close(box):
     answer(box, IDCANCEL)
 
 
+def opens_terminal(executable, folder, arguments):
+    settled()
+    click(menu_at(ID.SIDEBAR_TITLE, mouse=True), MENU.OpenTerminal)
+    report = executable.with_suffix(".txt")
+    expected = f"{folder}\n{arguments}"
+    wait(lambda: report.exists() and report.read_text(encoding="utf-8") == expected, f"{executable.name} opened in {folder}")
+    wait(lambda: "Opened a terminal." in status(), "terminal reported")
+
+
 def git_body():
+    terminal = build_tool("terminal_probe.rs", "wt")
     repository = git_repository(git, {"a.txt": "a\n"})
     origin = fixture / "origin.git"
     run("git", "init", "-q", "--bare", str(origin))
@@ -45,12 +55,16 @@ def git_body():
     box = dialog("Repository info · " + repository.name)
     wait(lambda: "Branch: main" in info_lines(box), "info shown from the sidebar title")
     answer(box, IDCANCEL)
+    opens_terminal(terminal, repository, "-d .")
     close()
 
 
 def svn_body():
     repository = svn_repository(files={"a.txt": "base\n"})
     run("svn", "update", "-q", cwd=repository)
+    command_prompt = (tools / "wt.exe").rename(tools / "prompt.exe")
+    env["COMSPEC"] = str(command_prompt)
+    env["PATH"] = os.pathsep.join(folder for folder in env["PATH"].split(os.pathsep) if not os.path.lexists(os.path.join(folder, "wt.exe")))
     workspaces(("S", [repository]))
     start_at(repository)
     ready(repository.name, 0)
@@ -62,6 +76,7 @@ def svn_body():
         assert expected in lines, (expected, lines)
     shot(box, "repository-info-svn.png")
     copy_all_and_close(box)
+    opens_terminal(command_prompt, repository, "")
 
 
 def body():

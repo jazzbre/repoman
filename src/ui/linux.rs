@@ -2149,6 +2149,17 @@ pub(super) fn move_to_recycle_bin(paths: &[PathBuf]) -> Outcome<()> {
     Ok(())
 }
 
+pub(super) fn open_terminal(folder: &std::path::Path) -> Outcome<()> {
+    const TERMINALS: [&str; 6] = ["xdg-terminal-exec", "x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "xterm"];
+    let mut terminal = std::env::var_os("TERMINAL")
+        .into_iter()
+        .chain(TERMINALS.map(Into::into))
+        .find_map(|program| std::process::Command::new(program).current_dir(folder).spawn().ok())
+        .ok_or("No terminal was found. Set the TERMINAL environment variable to the one you use.")?;
+    std::thread::spawn(move || terminal.wait());
+    Ok(())
+}
+
 pub(super) fn open_path(path: &std::path::Path, reveal: bool) -> Outcome<()> {
     let destination = if reveal && !path.is_dir() { path.parent().unwrap_or(path) } else { path };
     gio::AppInfo::launch_default_for_uri(&gio::File::for_path(destination).uri(), gio::AppLaunchContext::NONE)

@@ -111,7 +111,7 @@ impl Provider for Git {
                 Ok("Amended the last commit.".into())
             }
             Action::Fetch => {
-                command().args(&["fetch"]).output()?;
+                command().args(&["fetch", "--all"]).output()?;
                 Ok("Fetch complete.".into())
             }
             Action::ResetAll => {

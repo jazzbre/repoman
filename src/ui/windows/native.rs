@@ -12,7 +12,7 @@ pub use fonts::choose_font;
 mod menu;
 #[path = "context.rs"]
 mod context;
-pub use context::{copy_text, move_to_recycle_bin, open_path, paste_text};
+pub use context::{copy_text, move_to_recycle_bin, open_path, open_terminal, paste_text};
 pub use conflict_view::conflict_pick;
 #[path = "palette.rs"]
 mod palette;

@@ -26,18 +26,18 @@ pub enum ContextCommand {
     DeleteFromDisk, UndoCommit,
     RestoreFileVersion, RestoreFileParent, SetUpstream, CleanUpBranches, PushBranches, PushTags,
     RebaseOnto, RebaseOntoRevision, InteractiveRebase, ResetAllChanges, CleanUntracked, RepositoryInfo,
-    StageAll, UnstageAll,
+    StageAll, UnstageAll, OpenTerminal, RemoveSubmodule,
 }
 
 impl ContextCommand {
     pub fn menu_group(self) -> u8 {
         use ContextCommand::*;
         match self {
-            Open | Reveal | Switch | Track | OpenSubmodule | WorktreeOpen | CheckoutRevision | StashApply | StashPop | TagCheckout | RepositoryInfo => 0,
+            Open | Reveal | OpenTerminal | Switch | Track | OpenSubmodule | WorktreeOpen | CheckoutRevision | StashApply | StashPop | TagCheckout | RepositoryInfo => 0,
             History | Pull | Push | PushBranches | PushTags | SetUpstream | FastForward | UpdateSubmodule | SyncSubmodule | TagPush | RemoteFetch | RemotePrune | CompareLocal | CompareCurrent | Blame | BlameCommit => 1,
             Prepare | Unstage | StageAll | UnstageAll | Restore | Create | Merge | RebaseOnto | PrimaryLines | AddSubmodule | BranchFromRevision | StashChanges | StashFiles | BranchHere | TagHere | RemoteAdd | WorktreeAdd | DeleteFromDisk | RestoreFileVersion | RestoreFileParent => 2,
             CherryPick | RevertRevision | RebaseOntoRevision | InteractiveRebase => 10,
-            Ignore | IgnoreExtension | IgnoreFolder | StopTracking | Rename | Delete | DiscardLines | ResetToHere | StashRename | StashDrop | TagDelete | RemoteEditUrl | RemoteRename | RemoteRemove | WorktreeRemove | WorktreePrune | UndoCommit | CleanUpBranches | ResetAllChanges | CleanUntracked => 3,
+            Ignore | IgnoreExtension | IgnoreFolder | StopTracking | Rename | Delete | DiscardLines | ResetToHere | StashRename | StashDrop | TagDelete | RemoveSubmodule | RemoteEditUrl | RemoteRename | RemoteRemove | WorktreeRemove | WorktreePrune | UndoCommit | CleanUpBranches | ResetAllChanges | CleanUntracked => 3,
             CopyPath | CopyFullPath | CopyBranch | CopyRevision | CopySubmodulePath | CopyInfo => 4,
             CopyLines | CopyLinesAsDiff | SelectAllLines => 5,
             UseMine | UseTheirs | MergeTool => 6,
@@ -64,7 +64,7 @@ impl ContextCommand {
             IgnoreExtension, IgnoreFolder, StopTracking, PastePatch, CompareLocal, CompareCurrent, Blame, BlameCommit,
             WorktreeAdd, WorktreeOpen, WorktreeRemove, WorktreePrune, BisectGood, BisectBad, LfsLock, LfsUnlock, DeleteFromDisk, UndoCommit,
             RestoreFileVersion, RestoreFileParent, SetUpstream, CleanUpBranches, PushBranches, PushTags,
-            RebaseOnto, RebaseOntoRevision, InteractiveRebase, ResetAllChanges, CleanUntracked, RepositoryInfo, StageAll, UnstageAll]
+            RebaseOnto, RebaseOntoRevision, InteractiveRebase, ResetAllChanges, CleanUntracked, RepositoryInfo, StageAll, UnstageAll, OpenTerminal, RemoveSubmodule]
             .into_iter().find(|command| *command as i32 == id)
     }
 }
