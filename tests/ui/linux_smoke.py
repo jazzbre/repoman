@@ -153,6 +153,14 @@ def check_ignore_whitespace(repository):
     find("example.txt  ·  Whitespace ignored")
     menu_option("File list", 9)  # Ignore Whitespace in Diffs
     shows("+  initial")
+    (repository / "example.txt").write_text("initial words\n")
+    shortcut("F5")
+    shows("+initial words")
+    diff = next(node.queryText() for node in descendants(app)
+                if node.getRoleName() == "text" and "+initial words" in node.queryText().getText(0, -1))
+    added = diff.getText(0, -1).index("+initial words")
+    assert "bg-color" in diff.getAttributes(added + len("+initial w"))[0], diff.getAttributes(added + len("+initial w"))
+    assert "bg-color" not in diff.getAttributes(added + 1)[0], diff.getAttributes(added + 1)
     (repository / "example.txt").write_text("changed\n")
     shortcut("F5")
     shows("+changed")
@@ -1162,7 +1170,7 @@ esac
             wait_for(lambda: any("hasn't recorded" in node.name for node in descendants(app)) if kept else not module.exists())
             assert module.exists() == kept
             untracked.unlink(missing_ok=True)
-        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, force push, remote branch deletion, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, submodule removal, menus during a refresh, busy states, open repository, new repository, stage all, activity log, Git, SVN, split and unified diffs, ignored whitespace, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
+        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, force push, remote branch deletion, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, submodule removal, menus during a refresh, busy states, open repository, new repository, stage all, activity log, Git, SVN, split and unified diffs, changed words, ignored whitespace, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
     except Exception:
         print("RepoMan exit status", process.poll())
         if process.poll() is None and "app" in globals():

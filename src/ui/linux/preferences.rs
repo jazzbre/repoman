@@ -64,6 +64,11 @@ impl Preview {
                     tag.set_property("foreground", color(foreground));
                 }
             }
+            for (name, background) in ["added-words", "removed-words"].into_iter().zip(palette.changed_words()) {
+                if let Some(tag) = buffer.tag_table().lookup(name) {
+                    tag.set_property("background", color(background));
+                }
+            }
         }
     }
 }

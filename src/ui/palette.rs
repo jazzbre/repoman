@@ -102,6 +102,10 @@ impl Palette {
         blend(self.accent, self.canvas, 195)
     }
 
+    pub(crate) fn changed_words(&self) -> [u32; 2] {
+        [blend(self.added_ink, self.added_line, 200), blend(self.removed_ink, self.removed_line, 200)]
+    }
+
     pub(crate) fn reference_chip(&self, kind: crate::vcs::history::LabelKind) -> ChipStyle {
         use crate::vcs::history::LabelKind;
         match kind {

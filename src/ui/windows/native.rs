@@ -488,11 +488,12 @@ fn font_table(appearance: &Appearance) -> String {
 
 fn diff_header(appearance: &Appearance) -> String {
     let colors = palette();
+    let [added_words, removed_words] = colors.changed_words();
     format!(
         r"{{\rtf1\ansi\deff1{}{}\f1\fs{} ",
         font_table(appearance),
         rtf_color_table(&[colors.ink, colors.added_ink, colors.removed_ink, colors.accent,
-            colors.added_line, colors.removed_line, colors.muted, colors.inactive_selection, colors.inspect]),
+            colors.added_line, colors.removed_line, colors.muted, colors.inactive_selection, colors.inspect, added_words, removed_words]),
         appearance.diff_font.points * 2
     )
 }
@@ -537,7 +538,14 @@ impl FormattedDiff {
         let has_hunks =
             kind == DocumentKind::RevisionPatch && text.lines().any(|line| line.starts_with("@@ "));
         let roles = crate::ui::conflicts::line_roles(text.lines().count(), &conflicts);
-        for (line, role) in text.lines().zip(&roles) {
+        let split = if matches!(kind, DocumentKind::File | DocumentKind::Conflict) {
+            SplitDiff::default()
+        }
+        else {
+            SplitDiff::parse(text)
+        };
+        let changed_words = split.changed_in_patch(roles.len());
+        for ((line, role), changed) in text.lines().zip(&roles).zip(changed_words) {
             let marker = line.as_bytes().first();
             let (color, mut background) = match (kind, marker, role) {
                 (DocumentKind::Conflict, _, LineRole::Marker) => (4, 0),
@@ -583,7 +591,16 @@ impl FormattedDiff {
                 }
             }
             let _ = write!(rtf, "\\highlight{background}\\cf{color} ");
-            for character in line.chars() {
+            let line_background = background;
+            for (position, character) in line.char_indices() {
+                if !changed.is_empty() && (position == changed.start || position == changed.end) {
+                    background = match marker {
+                        _ if position == changed.end => line_background,
+                        Some(b'+') => 10,
+                        _ => 11,
+                    };
+                    let _ = write!(rtf, "\\highlight{background} ");
+                }
                 if rtf.len() >= 16 * 1024 {
                     rtf.push_str("}\0");
                     chunks.push(rtf.into_bytes());
@@ -618,12 +635,7 @@ impl FormattedDiff {
         Self {
             media: None,
             chunks,
-            split: if matches!(kind, DocumentKind::File | DocumentKind::Conflict) {
-                SplitDiff::default()
-            }
-            else {
-                SplitDiff::parse(text)
-            },
+            split,
             hunks: (kind == DocumentKind::WorkingPatch).then(|| Hunks::parse(text)).flatten(),
             text: text.to_owned(),
             first_displayed_line: if has_hunks {

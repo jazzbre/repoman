@@ -619,6 +619,21 @@ pub(super) unsafe fn draw_row(window: HWND, control: i32, draw: &NMLVCUSTOMDRAW,
                 );
                 SetBkMode(dc, TRANSPARENT as i32);
                 let mut area = rect(gutter + scale(5), top, bounds.right, bottom);
+                if !selected && !entry.changed.is_empty() {
+                    let [start, end] = [entry.changed.start, entry.changed.end].map(|position| {
+                        let mut extent = area;
+                        let before = wide(&text[..position]);
+                        DrawTextW(
+                            dc,
+                            before.as_ptr(),
+                            (before.len() - 1) as i32,
+                            &mut extent,
+                            DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX | DT_EXPANDTABS,
+                        );
+                        if position == 0 { area.left } else { extent.right }
+                    });
+                    fill(dc, rect(start, top, end, bottom), colors.changed_words()[usize::from(entry.kind == LineKind::Removed)]);
+                }
                 let value = wide(text);
                 DrawTextW(
                     dc,

@@ -890,7 +890,7 @@ impl Desktop {
         self.window.menu_enabled(CLEAN_UP, self.dialog.is_none() && !view.fetching && !matches!(view.operation, Operation::Writing(_)));
         for (id, command) in LOCAL_CHANGES_MENU {
             let available = self.local_changes_selection(&repository).is_some_and(|selection| selection.available(command));
-            self.window.menu_enabled(id, ready && self.dialog.is_none() && available);
+            self.window.menu_enabled(id, view.accepts_context_commands() && self.dialog.is_none() && available);
         }
         let lfs_ready = ready && self.dialog.is_none() && view.snapshot.as_ref().is_some_and(|files| files.status.lfs == lfs::Availability::Available);
         for (id, _) in LFS_MENU {

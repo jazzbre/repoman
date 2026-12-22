@@ -41,7 +41,7 @@ impl Pane {
         ContextSelection { repository: self.repository.clone(), keys: self.keys.borrow().clone(), target }
     }
 
-    fn accepts_context_commands(&self) -> bool {
+    pub(super) fn accepts_context_commands(&self) -> bool {
         self.working.borrow().is_some() && self.queued_request.borrow().is_none() && (!self.busy.get() || self.refreshing.get())
     }
 

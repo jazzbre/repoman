@@ -264,7 +264,7 @@ pub struct FormattedDiff {
     text: String,
     pub(crate) hunks: Option<diff::Hunks>,
     conflicts: Vec<conflicts::ConflictBlock>,
-    unified: Vec<(String, LineKind)>,
+    unified: Vec<(String, LineKind, std::ops::Range<usize>)>,
     split: SplitDiff,
     tree: bool,
 }
@@ -272,9 +272,11 @@ pub struct FormattedDiff {
 impl FormattedDiff {
     pub fn historical(text: &str, tree: bool) -> Self {
         let text = text.replace('\0', "�");
+        let split = if tree { SplitDiff::default() } else { SplitDiff::parse(&text) };
         let unified = text
             .split_inclusive('\n')
-            .map(|line| {
+            .zip(split.changed_in_patch(text.lines().count()))
+            .map(|(line, changed)| {
                 let kind = if tree {
                     LineKind::Context
                 }
@@ -290,7 +292,7 @@ impl FormattedDiff {
                 else {
                     LineKind::Context
                 };
-                (line.to_owned(), kind)
+                (line.to_owned(), kind, changed)
             })
             .collect();
         Self {
@@ -298,7 +300,7 @@ impl FormattedDiff {
             hunks: None,
             conflicts: Vec::new(),
             unified,
-            split: if tree { SplitDiff::default() } else { SplitDiff::parse(&text) },
+            split,
             tree,
             text,
         }
@@ -379,6 +381,9 @@ impl Preview {
                 ("conflict-end", "#9c7f6f", "#9c7f6f"),
             ] {
                 buffer.create_tag(Some(name), &[("paragraph-background", &bg), ("foreground", &fg)]);
+            }
+            for name in ["added-words", "removed-words"] {
+                buffer.create_tag(Some(name), &[]);
             }
             if let Some(tag) = buffer.tag_table().lookup("conflict-bar") {
                 tag.set_weight(700);
@@ -626,7 +631,8 @@ impl Preview {
                     None => None,
                 }
             };
-            let append = |buffer: &gtk::TextBuffer, text: &str, kind: LineKind| {
+            let append = |buffer: &gtk::TextBuffer, text: &str, kind: LineKind, changed: std::ops::Range<usize>| {
+                let line_start = buffer.char_count();
                 let tag = match kind {
                     LineKind::Added => "added",
                     LineKind::Removed => "removed",
@@ -638,6 +644,11 @@ impl Preview {
                     }
                 };
                 buffer.insert_with_tags_by_name(&mut buffer.end_iter(), text, &[tag]);
+                if !changed.is_empty() {
+                    let [start, end] = [changed.start, changed.end]
+                        .map(|position| buffer.iter_at_offset(line_start + text[..position].chars().count() as i32));
+                    buffer.apply_tag_by_name(&format!("{tag}-words"), &start, &end);
+                }
             };
             for _ in 0..64 {
                 if index == end {
@@ -654,7 +665,9 @@ impl Preview {
                             LineKind::Removed => "-",
                             _ => " ",
                         };
-                        append(&preview.buffers[side + 1], &format!("{number:>5}  {sign}{}\n", line.text), line.kind);
+                        let margin = format!("{number:>5}  {sign}");
+                        let changed = line.changed.start + margin.len()..line.changed.end + margin.len();
+                        append(&preview.buffers[side + 1], &format!("{margin}{}\n", line.text), line.kind, changed);
                     }
                 }
                 else if let Some((tag, title)) = conflict_line(index) {
@@ -662,8 +675,8 @@ impl Preview {
                     buffer.insert_with_tags_by_name(&mut buffer.end_iter(), &format!(" {title}\n"), &[tag]);
                 }
                 else {
-                    let (text, kind) = &data.unified[index];
-                    append(&preview.buffers[0], text, *kind);
+                    let (text, kind, changed) = &data.unified[index];
+                    append(&preview.buffers[0], text, *kind, changed.clone());
                 }
                 index += 1;
             }
@@ -681,7 +694,7 @@ impl FormattedDiff {
     pub fn conflict(text: &str, blocks: Vec<conflicts::ConflictBlock>) -> Self {
         let mut data = Self::historical(text, true);
         data.conflicts = blocks;
-        for ((_, kind), role) in
+        for ((_, kind, _), role) in
             data.unified.iter_mut().zip(conflicts::line_roles(text.lines().count(), &data.conflicts))
         {
             use conflicts::LineRole::*;
@@ -895,7 +908,7 @@ impl Preview {
                     });
                     if let Some(dialog) = dialog.as_ref().and_then(|dialog| dialog.upgrade()) {
                         if let Some(id) =
-                            data.unified.get(line).and_then(|(text, _)| crate::vcs::blame::commit_of_line(text))
+                            data.unified.get(line).and_then(|(text, ..)| crate::vcs::blame::commit_of_line(text))
                         {
                             let id = id.to_owned();
                             item(menu, &format!("Show Commit {id} in History"), move || {

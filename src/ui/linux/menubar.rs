@@ -211,7 +211,7 @@ impl Desktop {
             View(option) => ready && pane.is_some_and(|pane| option.available(pane.repository.kind)),
             SelectAll => ready && pane.is_some_and(|pane| !pane.in_history() && pane.working.borrow().is_some()),
             Lfs(_) | Locks => ready && pane.is_some_and(Pane::has_lfs),
-            LocalChanges(command) => ready && pane.is_some_and(|pane| pane.local_changes_available(command)),
+            LocalChanges(command) => pane.is_some_and(|pane| pane.accepts_context_commands() && pane.local_changes_available(command)),
             Log | Scheme(_) | InterfaceFont | DiffFont | Single => self.activity.dialog.upgrade().is_none(),
             _ => true,
         }

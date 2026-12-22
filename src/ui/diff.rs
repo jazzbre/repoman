@@ -254,6 +254,32 @@ pub struct DiffLine {
     pub text: String,
     pub kind: LineKind,
     pub source: Option<usize>,
+    pub changed: Range<usize>,
+}
+
+fn changed_words(old: &str, new: &str) -> [Range<usize>; 2] {
+    let is_word = |character: char| character.is_alphanumeric() || character == '_';
+    let splits_word = |text: &str, position: usize| {
+        text[..position].chars().next_back().is_some_and(is_word) && text[position..].chars().next().is_some_and(is_word)
+    };
+    let solid = |text: &str| text.chars().filter(|character| !character.is_whitespace()).count();
+
+    let equal_length = |pairs: &mut dyn Iterator<Item = (char, char)>| -> usize {
+        pairs.take_while(|(left, right)| left == right).map(|(character, _)| character.len_utf8()).sum()
+    };
+    let mut start = equal_length(&mut old.chars().zip(new.chars()));
+    let mut tail = equal_length(&mut old[start..].chars().rev().zip(new[start..].chars().rev()));
+    let shared = solid(&old[..start]) + solid(&old[old.len() - tail..]);
+    if shared * 3 < solid(old).max(solid(new)) {
+        return [0..0, 0..0];
+    }
+    while splits_word(old, start) || splits_word(new, start) {
+        start -= old[..start].chars().next_back().map_or(0, char::len_utf8);
+    }
+    while splits_word(old, old.len() - tail) || splits_word(new, new.len() - tail) {
+        tail -= old[old.len() - tail..].chars().next().map_or(0, char::len_utf8);
+    }
+    [start..old.len() - tail, start..new.len() - tail]
 }
 
 impl DiffLine {
@@ -263,6 +289,7 @@ impl DiffLine {
             text: text.into(),
             kind,
             source,
+            changed: 0..0,
         }
     }
 
@@ -270,6 +297,8 @@ impl DiffLine {
         Self::new(None, "", LineKind::Padding, None)
     }
 }
+
+const TAB_COLUMNS: usize = 8;
 
 #[derive(Default, PartialEq, Eq)]
 pub struct SplitDiff {
@@ -293,10 +322,12 @@ impl SplitDiff {
             let mut left = removed.drain(..);
             let mut right = added.drain(..);
             for _ in 0..count {
-                rows.push([
+                let mut pair = [
                     left.next().unwrap_or_else(DiffLine::padding),
                     right.next().unwrap_or_else(DiffLine::padding),
-                ]);
+                ];
+                [pair[0].changed, pair[1].changed] = changed_words(&pair[0].text, &pair[1].text);
+                rows.push(pair);
             }
         };
         let mut lines = patch.lines().enumerate();
@@ -365,21 +396,52 @@ impl SplitDiff {
         let mut widths = [0; 2];
         for pair in &rows {
             for (side, line) in pair.iter().enumerate() {
-                widths[side] = widths[side].max(
-                    line.text
-                        .chars()
-                        .map(|character| {
-                            if character == '\t' {
-                                4
-                            }
-                            else {
-                                1
-                            }
-                        })
-                        .sum(),
-                );
+                let width = line.text.chars().fold(0, |column, character| {
+                    if character == '\t' {
+                        (column / TAB_COLUMNS + 1) * TAB_COLUMNS
+                    }
+                    else {
+                        column + 1
+                    }
+                });
+                widths[side] = widths[side].max(width);
             }
         }
         Self { rows, widths }
+    }
+
+    pub fn changed_in_patch(&self, line_count: usize) -> Vec<Range<usize>> {
+        let mut changed = vec![0..0; line_count];
+        for line in self.rows.iter().flatten().filter(|line| !line.changed.is_empty()) {
+            if let Some(source) = line.source {
+                changed[source] = line.changed.start + 1..line.changed.end + 1;
+            }
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_words_are_found_in_similar_lines_only() {
+        let changed = |old: &'static str, new: &'static str| {
+            let [left, right] = changed_words(old, new);
+            [&old[left], &new[right]]
+        };
+        assert_eq!(changed("let total = price * count;", "let total = price * amount;"), ["count", "amount"]);
+        assert_eq!(changed("open(path)", "open(path, mode)"), ["", ", mode"]);
+        assert_eq!(changed("value_one = 1", "value_two = 1"), ["value_one", "value_two"]);
+        assert_eq!(changed("naïve café = 1", "naïve cafés = 1"), ["café", "cafés"]);
+        assert_eq!(changed("aa aa", "aa aa aa"), ["", " aa"]);
+        assert_eq!(changed("return first;", "while running {"), ["", ""]);
+        assert_eq!(changed("", "added"), ["", ""]);
+
+        let patch = "@@ -1,2 +1,2 @@\n same\n-old name here\n+new name here\n";
+        let ranges = SplitDiff::parse(patch).changed_in_patch(patch.lines().count());
+        assert_eq!(ranges, [0..0, 0..0, 1..4, 1..4]);
+        assert_eq!(SplitDiff::parse("@@ -1 +1 @@\n-\tone\n+ab\ttwo\tx\n").widths, [11, 17]);
     }
 }
