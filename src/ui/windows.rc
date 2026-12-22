@@ -21,7 +21,6 @@ BEGIN
         MENUITEM "&Rename workspace...", 202
         MENUITEM "&Remove workspace...", 203
         MENUITEM SEPARATOR
-        MENUITEM "Retry workspace &settings", 212
         MENUITEM "E&xit\tCtrl+Q", 204
     END
     POPUP "&Repository"
@@ -56,7 +55,7 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "&Forget passphrase...", 218
     END
-    POPUP "&Appearance"
+    POPUP "Se&ttings"
     BEGIN
         MENUITEM "&Dark", 213
         MENUITEM "&Light", 214
@@ -66,6 +65,9 @@ BEGIN
         MENUITEM "Di&ff font and size...", 217
         MENUITEM SEPARATOR
         MENUITEM "&Single commit message box", 238
+        MENUITEM SEPARATOR
+        MENUITEM "Sa&ve settings again", 239
+        MENUITEM "Re&cover settings", 212
     END
 END
 

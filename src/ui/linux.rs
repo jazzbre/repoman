@@ -9,6 +9,7 @@ mod search;
 use super::references::{append_group, ReferenceRow, REFERENCE_GROUPS};
 use crate::settings::SearchBox;
 mod activity;
+use super::activity::LocalChangesMonitor;
 use activity::{Indicator, Indicators};
 mod forms;
 mod todo;
@@ -209,6 +210,7 @@ struct Desktop {
     identity: gtk::Box,
     workspaces: gtk::MenuButton,
     indicators: RefCell<Indicators>,
+    local_changes: RefCell<LocalChangesMonitor>,
     body: gtk::Box,
     activity: Rc<Activity>,
     panes: RefCell<HashMap<PathBuf, Rc<Pane>>>,
@@ -234,13 +236,16 @@ impl Desktop {
             identity: gtk::Box::new(Vertical, 0),
             workspaces: gtk::MenuButton::new(),
             indicators: RefCell::default(),
+            local_changes: RefCell::default(),
             body: gtk::Box::new(Vertical, 0),
             activity: Rc::default(),
             panes: RefCell::default(),
         });
         desktop.configure_window();
         let root = gtk::Box::new(Vertical, 0);
-        root.append(&desktop.menu_bar());
+        let menu_bar = desktop.menu_bar();
+        root.append(&menu_bar);
+        let menu_bar = menu_bar.downgrade();
         let weak = Rc::downgrade(&desktop);
         desktop.activity.bar.connect_label_notify(move |_| {
             let weak = weak.clone();
@@ -304,7 +309,9 @@ impl Desktop {
                             return glib::Propagation::Stop;
                         }
                         Key::comma => {
-                            app.appearance();
+                            if let Some(settings_menu) = menu_bar.upgrade().and_then(|bar| bar.last_child()) {
+                                settings_menu.activate();
+                            }
                             return glib::Propagation::Stop;
                         }
                         Key::S | Key::U if state.contains(ModifierType::SHIFT_MASK) => {
@@ -369,7 +376,7 @@ impl Desktop {
                     app.activity.error.take();
                 }
                 if let Err(error) = result {
-                    app.activity.error.replace(error);
+                    app.activity.error.replace(commands::unsaved_settings(&error));
                 }
                 if app.pending.replace(false) {
                     app.save();
@@ -528,7 +535,11 @@ impl Desktop {
             tab.add_css_class("repo");
             let caption = gtk::Box::new(Horizontal, 7);
             indicators.tabs.push(Indicator::repository(&caption, &repository.name()));
-            caption.append(&label(&repository.name()));
+            let name = gtk::Box::new(Horizontal, 0);
+            name.append(&label(&repository.name()));
+            let star = label("*");
+            name.append(&star);
+            caption.append(&name);
             tab.set_child(Some(&caption));
             tab.update_property(&[gtk::accessible::Property::Label(&repository.name())]);
             tab.set_focus_on_click(false);
@@ -537,6 +548,7 @@ impl Desktop {
                 tab.add_css_class("active");
             }
             self.tabs.append(&tab);
+            indicators.stars.push((tab, star));
         }
         self.activity.error.take();
         if let Some(repository) = workspace.active() {
@@ -1260,6 +1272,10 @@ impl Pane {
                         clear(&pane.notice);
                         match files {
                             Ok((files, selection)) => {
+                                if let Some(app) = pane.desktop.upgrade() {
+                                    let changes = files.snapshot.status.local_changes();
+                                    app.local_changes.borrow_mut().refreshed(&pane.repository.root, changes);
+                                }
                                 pane.show_files(files, selection);
                                 pane.rebuild_files();
                             }
@@ -2116,7 +2132,7 @@ fn load_settings(window: gtk::ApplicationWindow) {
                 content.set_halign(gtk::Align::Center);
                 content.append(&label(&error.message));
                 let owner = window.downgrade();
-                content.append(&button("Retry workspace settings", move || {
+                content.append(&button("Recover settings", move || {
                     if let Some(window) = owner.upgrade() {
                         load_settings(window);
                     }

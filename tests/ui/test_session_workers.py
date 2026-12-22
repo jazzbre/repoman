@@ -56,7 +56,7 @@ def body():
     ready("Beta", 2)
     reported("settings are unsaved")
     release("fail-save")
-    command(ID.RETRY_SETTINGS)
+    command(ID.SAVE_SETTINGS_AGAIN)
     reported("Ready", "Beta")
     assert "Pending workspace" in [entry["name"] for entry in saved_library()["workspaces"]]
     assert saved_session()["active_workspace"] == "Development"

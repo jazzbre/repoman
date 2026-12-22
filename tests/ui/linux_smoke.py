@@ -570,6 +570,40 @@ def check_commit_selection():
     select(0, {0})
 
 
+def starred_tabs():
+    tabs = [node for node in descendants(app)
+            if node.getRole() == pyatspi.ROLE_PUSH_BUTTON and node.description == "Has local changes"]
+    texts = [[label.name for label in descendants(tab)
+              if label.name and label.getState().contains(pyatspi.STATE_SHOWING)] for tab in tabs]
+    assert all(text[-1] == "*" for text in texts), texts
+    return [text[-2] for text in texts]
+
+
+def check_settings_menu():
+    config = root / "config/repoman"
+
+    def choose(key):
+        focus_main_window()
+        press_until("ctrl+comma", open_menu_items)
+        press_until(key, lambda: not open_menu_items())
+
+    def scheme():
+        return json.loads((config / "workspaces.json").read_text()).get("appearance", {}).get("scheme", "Dark")
+
+    config.chmod(0o500)
+    choose("l")
+    wait_for(lambda: next((node for node in descendants(app) if node.name.startswith(
+        "Workspace settings are unsaved. Choose Settings > Save settings again.")), None))
+    assert scheme() == "Dark"
+    config.chmod(0o700)
+    menu("t", "v")
+    wait_for(lambda: scheme() == "Light")
+    settled("git-demo")
+    choose("d")
+    wait_for(lambda: scheme() == "Dark")
+    settled("git-demo")
+
+
 def check_menus():
     def settings():
         return json.loads((root / "config/repoman/workspaces.json").read_text())
@@ -581,7 +615,7 @@ def check_menus():
         return [node.queryText().getText(0, node.queryText().characterCount) for node in draft()]
 
     assert [node.name for node in descendants(app) if node.getRole() == pyatspi.ROLE_MENU_ITEM][:4] == [
-        "Workspace", "Repository", "SSH keys", "Appearance"]
+        "Workspace", "Repository", "SSH keys", "Settings"]
     menu("w", "n")
     editors(find("New workspace"))[0].queryEditableText().setTextContents("Trial")
     click(find("Create"))
@@ -700,19 +734,19 @@ def check_menus():
     click(subject)
     shortcut("ctrl+v")
     wait_for(lambda: draft_text() == ["Fix", "Notes\nOne\nTwo\nThree"])
-    menu("a", "s")
+    menu("t", "s")
     wait_for(lambda: len(draft()) == 1)
     click(draft()[0])
     shortcut("ctrl+a")
     shortcut("ctrl+v")
     wait_for(lambda: draft_text() == [multiline])
-    menu("a", "s")
+    menu("t", "s")
     wait_for(lambda: draft_text() == ["Fix", "One\nTwo\nThree"])
     draft()[0].queryEditableText().setTextContents("Subject")
     draft()[1].queryEditableText().setTextContents("Body")
-    menu("a", "s")
+    menu("t", "s")
     wait_for(lambda: draft_text() == ["Subject\n\nBody"])
-    menu("a", "s")
+    menu("t", "s")
     wait_for(lambda: draft_text() == ["Subject", "Body"])
     click(find("Amend"))
     find("Amend last commit")
@@ -947,6 +981,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         location.queryEditableText().setTextContents(str(svn))
         command("xdotool", "key", "Return")
         find("Working copy  (1)")
+        wait_for(lambda: starred_tabs() == ["git-demo", "svn-demo"])
         click(find("git-demo"))
         find("Unstaged  (1)")
         check_activity_log()
@@ -977,6 +1012,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         commit("Commit staged", "Updated example")
         wait_for(lambda: command("git", "log", "-1", "--format=%s", cwd=git) == "Updated example")
         find("Staged  (0)")
+        wait_for(lambda: starred_tabs() == ["svn-demo"])
         click(find("All commits"))
         wait_for(lambda: any("Initial commit" in node.name for node in descendants(app)))
         find("Ready  ·  git-demo")
@@ -1039,11 +1075,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         find("example.txt")
         wait_for(lambda: any(node.queryText().getText(0, -1).strip() == "initial"
                              for node in descendants(app) if node.getRoleName() == "text"))
-        assert not any(node.name in ("Appearance", "SSH keys") and node.getRole() == pyatspi.ROLE_PUSH_BUTTON for node in descendants(app))
-        shortcut("ctrl+comma")
-        find("Color scheme")
-        click(find("Save"))
-        wait_for(lambda: all(window is None or window.name != "Appearance" for window in app))
+        check_settings_menu()
         menu("s", "g")
         find("Global SSH keys")
         click(find("Browse…"))
@@ -1070,9 +1102,12 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         assert view["history"] and view["inspector"] == 2 and view["dividers"]["sidebar"] > 0
         assert view["revision"] == command("git", "rev-parse", "feature", cwd=git)
         assert view["historical_file"] == "example.txt"
+        (svn / "never-opened.txt").write_text("new")
         process = subprocess.Popen([sys.argv[1]])
         app = wait_for(lambda: next((item for item in desktop if item.get_process_id() == process.pid), None))
         find("Ready  ·  git-demo")
+        wait_for(lambda: starred_tabs() == ["svn-demo"])
+        (svn / "never-opened.txt").unlink()
         find("example.txt")
         wait_for(lambda: any(node.queryText().getText(0, -1).strip() == "initial"
                              for node in descendants(app) if node.getRoleName() == "text"))
@@ -1088,7 +1123,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         click(push_button("Cancel"))
         wait_for(lambda: not any("Restore the backup saved" in node.name for node in descendants(app)))
         assert library.read_text() == "{" and not (config / "workspaces.unreadable.json").exists()
-        click(push_button("Retry workspace settings"))
+        click(push_button("Recover settings"))
         click(push_button("Restore backup"))
         find("Ready  ·  git-demo")
         assert (config / "workspaces.unreadable.json").read_text() == "{"

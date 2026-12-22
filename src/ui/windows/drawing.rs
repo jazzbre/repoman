@@ -39,6 +39,7 @@ pub(super) struct Surface {
     pub workspaces: Vec<String>,
     pub repository_activity: Vec<Option<Instant>>,
     pub workspace_activity: Vec<Option<Instant>>,
+    pub modified_tabs: Vec<bool>,
     pub reference_log: Option<Arc<History>>,
     pub reference_rows: Vec<ReferenceRow>,
     pub collapsed_reference_groups: Vec<&'static str>,
@@ -84,6 +85,7 @@ impl Surface {
             workspaces: Vec::new(),
             repository_activity: Vec::new(),
             workspace_activity: Vec::new(),
+            modified_tabs: Vec::new(),
             reference_log: None,
             reference_rows: Vec::new(),
             collapsed_reference_groups: Vec::new(),
@@ -854,19 +856,20 @@ pub(super) unsafe fn draw_control(item: &DRAWITEMSTRUCT, data: &Surface) {
                     Some(started) => spinner(dc, colors.accent, background, r.left + s(10), (r.top + r.bottom) / 2, s(5), s(1), started),
                     None => dot(dc, marker_color, r.left + s(10), (r.top + r.bottom) / 2, s(3)),
                 }
-                label(
-                    dc,
-                    data.fonts.normal,
-                    if selected {
-                        colors.ink
-                    }
-                    else {
-                        colors.muted
-                    },
-                    name,
-                    rect(r.left + s(19), r.top, r.right - s(7), r.bottom),
-                    0,
-                );
+                let name_color = if selected {
+                    colors.ink
+                }
+                else {
+                    colors.muted
+                };
+                let mut area = rect(r.left + s(19), r.top, r.right - s(7), r.bottom);
+                if data.modified_tabs.get(item.itemID as usize) == Some(&true) {
+                    let star_width = measure(dc, data.fonts.normal, "*");
+                    let star = (area.left + measure(dc, data.fonts.normal, name)).min(area.right - star_width);
+                    label(dc, data.fonts.normal, name_color, "*", rect(star, r.top, star + star_width, r.bottom), 0);
+                    area.right = star;
+                }
+                label(dc, data.fonts.normal, name_color, name, area, 0);
             }
             fill(
                 dc,

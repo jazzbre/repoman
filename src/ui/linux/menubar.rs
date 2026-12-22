@@ -8,7 +8,6 @@ pub(super) enum Command {
     New,
     Rename,
     RemoveWorkspace,
-    Retry,
     Exit,
     Open,
     RemoveRepository,
@@ -28,6 +27,7 @@ pub(super) enum Command {
     InterfaceFont,
     DiffFont,
     Single,
+    SaveSettingsAgain,
     View(ViewOption),
 }
 use crate::ui::commands::{ViewOption, ViewOption::*};
@@ -99,7 +99,7 @@ impl Desktop {
             &workspace,
             &[("_New workspace…", New), ("_Rename workspace…", Rename), ("Re_move workspace…", RemoveWorkspace)],
         );
-        self.section(&workspace, &[("Retry workspace _settings", Retry), ("E_xit", Exit)]);
+        self.section(&workspace, &[("E_xit", Exit)]);
         let repository = submenu("_Repository");
         self.section(&repository, &[("_Add local repository…", Open), ("_Remove from workspace…", RemoveRepository)]);
         self.section(
@@ -133,17 +133,18 @@ impl Desktop {
             &[("_Global…", GlobalKeys), ("_Workspace…", WorkspaceKeys), ("_Repository…", RepositoryKeys)],
         );
         self.section(&keys, &[("_Forget passphrase…", Forget)]);
-        let appearance = submenu("_Appearance");
+        let preferences = submenu("Se_ttings");
         self.section(
-            &appearance,
+            &preferences,
             &[
                 ("_Dark", Scheme(ColorScheme::Dark)),
                 ("_Light", Scheme(ColorScheme::Light)),
                 ("_Repo", Scheme(ColorScheme::Repo)),
             ],
         );
-        self.section(&appearance, &[("_Interface font and size…", InterfaceFont), ("Di_ff font and size…", DiffFont)]);
-        self.section(&appearance, &[("_Single commit message box", Single)]);
+        self.section(&preferences, &[("_Interface font and size…", InterfaceFont), ("Di_ff font and size…", DiffFont)]);
+        self.section(&preferences, &[("_Single commit message box", Single)]);
+        self.section(&preferences, &[("Sa_ve settings again", SaveSettingsAgain)]);
         let files = &self.menus.files;
         self.section(files, &[("View as _Tree", View(Tree(true))), ("View as _List", View(Tree(false)))]);
         self.section(files, &[("_Hide Untracked Files", View(HideUntracked)), ("Show _Ignored Files", View(Ignored))]);
@@ -205,7 +206,7 @@ impl Desktop {
                         .any(|repo| self.panes.borrow().get(&repo.root).is_some_and(|pane| pane.busy.get()))
             }
             Rename | Open => self.opening.get() == 0,
-            Retry => self.save_failed.get() && !self.saving.get(),
+            SaveSettingsAgain => self.save_failed.get() && !self.saving.get(),
             RemoveRepository | RepositoryKeys | Refresh | Cleanup => ready,
             Info => pane.is_some(),
             View(option) => ready && pane.is_some_and(|pane| option.available(pane.repository.kind)),
@@ -235,7 +236,7 @@ impl Desktop {
         match command {
             New | Rename => self.edit_workspace(command == Rename),
             RemoveWorkspace | RemoveRepository => self.remove(command == RemoveWorkspace),
-            Retry => self.save(),
+            SaveSettingsAgain => self.save(),
             Exit => self.window.close(),
             Checkout => self.checkout(),
             Open => self.choose_folder(),

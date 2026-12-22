@@ -263,6 +263,10 @@ pub(super) fn commit_message(subject: &str, body: &str) -> String {
     join_message(subject.trim_end(), body.trim_end()).replace("\r\n", "\n")
 }
 
+pub(super) fn unsaved_settings(error: &str) -> String {
+    format!("Workspace settings are unsaved. Choose Settings > Save settings again.\n{error}")
+}
+
 pub(super) fn clean_up_question(repository: &Repository, failed: Option<Action>, retry: bool) -> String {
     let name = repository.name();
     let cause = match (failed, repository.kind) {

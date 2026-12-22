@@ -227,6 +227,10 @@ pub struct Repository {
 }
 
 impl Repository {
+    pub fn local_changes(&self, keys: &[PathBuf]) -> Outcome<LocalChanges> {
+        self.kind.provider().status(self, keys, false).map(|status| status.local_changes())
+    }
+
     pub fn detect_folders(folders: &[PathBuf], confirm: impl Fn(String, &'static str) -> Outcome<bool>) -> (Vec<Self>, Vec<String>) {
         let mut repositories = Vec::new();
         let mut errors = Vec::new();
@@ -412,6 +416,13 @@ pub fn has_conflict_markers(path: &Path) -> bool {
     false
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LocalChanges {
+    Clean,
+    OnlyUntracked,
+    Modified,
+}
+
 #[derive(Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub in_progress: Option<InProgress>,
@@ -423,6 +434,18 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn local_changes(&self) -> LocalChanges {
+        self.changes
+            .iter()
+            .map(|change| match change.area {
+                Area::Ignored => LocalChanges::Clean,
+                Area::Untracked => LocalChanges::OnlyUntracked,
+                _ => LocalChanges::Modified,
+            })
+            .max()
+            .unwrap_or(LocalChanges::Clean)
+    }
+
     pub fn new(reference: String, changes: Vec<Change>, includes_ignored: bool) -> Self {
         let mut groups = [Vec::new(), Vec::new()];
         for (index, change) in changes.iter().enumerate() {

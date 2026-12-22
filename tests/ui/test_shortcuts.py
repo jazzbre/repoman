@@ -83,8 +83,12 @@ def body():
     write(first / "later.txt", "later\n")
     shortcut("R", expect=lambda: label(ID.LOCAL_PAGE) == "Local Changes (3)", description="Ctrl+R refreshes")
     settled()
-    shortcut(VK.COMMA, expect=popup, description="Ctrl+comma opens the Appearance menu")
-    assert ID.DARK_SCHEME in menu_entries(popup())[2]
+    shortcut(VK.COMMA, expect=popup, description="Ctrl+comma opens the Settings menu")
+    shot(popup(), "settings-menu.png")
+    entries = menu_entries(popup())[2]
+    assert {ID.DARK_SCHEME, ID.INTERFACE_FONT, ID.DIFF_FONT, ID.SINGLE_MESSAGE_BOX} < set(entries)
+    assert entries[ID.SAVE_SETTINGS_AGAIN][1] == "Sa&ve settings again" and entries[ID.RECOVER_SETTINGS][1] == "Re&cover settings"
+    assert not menu_enabled(ID.SAVE_SETTINGS_AGAIN) and not menu_enabled(ID.RECOVER_SETTINGS)
     dismiss_menu()
     key(main, VK.ESCAPE)
     send(main, 0x28, control(ID.CHANGES), 1)

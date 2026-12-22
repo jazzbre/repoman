@@ -29,9 +29,9 @@ def body():
     reported("Could not load workspace settings")
     answer(restore_prompt(), IDNO)
     assert library.read_text(encoding="utf-8") == "{" and not unreadable.exists(), "declining leaves the files alone"
-    assert menu_enabled(ID.RETRY_SETTINGS)
+    assert menu_enabled(ID.RECOVER_SETTINGS) and not menu_enabled(ID.SAVE_SETTINGS_AGAIN)
 
-    command(ID.RETRY_SETTINGS)
+    command(ID.RECOVER_SETTINGS)
     answer(restore_prompt(), IDYES)
     ready("Alpha")
     assert unreadable.read_text(encoding="utf-8") == "{", "the unreadable library is kept"

@@ -1,3 +1,4 @@
+use super::activity::LocalChangesMonitor;
 use super::commands::{self, PatchOrigin};
 use super::browser::{Browser, Inspector, Page, Read, ReadResult};
 use super::controls::*;
@@ -12,7 +13,7 @@ use crate::vcs::lfs::{self, LfsAction, LfsLock};
 use crate::vcs::branches::BranchAction;
 use crate::vcs::remotes::RemoteAction;
 use crate::vcs::submodules::SubmoduleAction;
-use crate::vcs::ProviderKind;
+use crate::vcs::{LocalChanges, ProviderKind};
 use crate::vcs::{SequenceKind, SequenceStep};
 use crate::vcs::{
     Action, Area, Change, CheckoutDefaults, CommitSource, Outcome, ProviderFeatures, RemoteCheckout, Repository, Snapshot,
@@ -35,6 +36,7 @@ enum Reply {
     RememberedKeys(Outcome<Vec<PathBuf>>),
     Forgotten(Outcome<()>),
     Loaded(Result<LoadedSettings, LoadError>),
+    LocalChangesChecked(Outcome<LocalChanges>),
     LibraryRestored(Outcome<()>),
     Saved(u64, bool, Outcome<()>),
     Answered(Outcome<Option<PromptAnswer>>),
@@ -387,6 +389,7 @@ struct Desktop {
     store: Option<Arc<SettingsStore>>,
     library_directory: PathBuf,
     library_state: LibraryState,
+    local_changes: LocalChangesMonitor,
     settings: Arc<Settings>,
     settings_revision: u64,
     library_dirty: bool,
@@ -425,6 +428,7 @@ pub(super) fn run(window: Window, library_directory: PathBuf) {
         store: None,
         library_directory,
         library_state: LibraryState::Loading,
+        local_changes: LocalChangesMonitor::default(),
         settings: Arc::new(Settings::default()),
         settings_revision: 0,
         library_dirty: false,
@@ -789,13 +793,8 @@ impl Desktop {
         self.window.menu_enabled(GLOBAL_KEYS, can_edit);
         self.window.menu_enabled(FORGET_PASSPHRASE, can_edit);
         self.window.menu_enabled(WORKSPACE_KEYS, can_edit);
-        self.window.menu_enabled(
-            RETRY_SETTINGS,
-            matches!(
-                self.library_state,
-                LibraryState::SaveFailed(_) | LibraryState::LoadFailed(_)
-            ),
-        );
+        self.window.menu_enabled(SAVE_SETTINGS_AGAIN, matches!(self.library_state, LibraryState::SaveFailed(_)));
+        self.window.menu_enabled(RECOVER_SETTINGS, matches!(self.library_state, LibraryState::LoadFailed(_)));
         let active = self.active();
         let browsing = active
             .as_ref()
@@ -998,6 +997,16 @@ impl Desktop {
         network && pending.is_some_and(|scope| scope.applies_to(&self.settings, &repository.root))
     }
 
+    fn check_next_repository(&mut self) {
+        let next = self.local_changes.start_next_check(self.settings.workspace(), |repository| {
+            self.views.get(&repository.root).is_some_and(RepositoryView::working)
+        });
+        if let Some(repository) = next {
+            let keys = self.settings.effective_keys(&repository.root).to_owned();
+            self.background(move || Reply::LocalChangesChecked(repository.local_changes(&keys)));
+        }
+    }
+
     fn show_activity(&mut self) {
         let now = Instant::now();
         for view in self.views.values_mut() {
@@ -1011,10 +1020,13 @@ impl Desktop {
         let (repositories, workspaces) = super::activity::starts(&self.settings, |repository| {
             self.views.get(&repository.root).and_then(|view| view.working_since)
         });
-        self.window.show_activity(repositories, workspaces);
+        self.window.show_activity(repositories, workspaces, self.local_changes.modified_tabs(&self.settings));
     }
 
     fn update_status(&mut self) {
+        if !self.closing {
+            self.check_next_repository();
+        }
         self.show_activity();
         let mut lines = Vec::new();
         for root in self.window.unlocking_repositories() {
@@ -1081,8 +1093,8 @@ impl Desktop {
         match &self.library_state {
             LibraryState::Loading => lines.push("Loading workspace settings…".into()),
             LibraryState::Saving => lines.push("Saving workspace settings…".into()),
-            LibraryState::SaveFailed(error) => lines.push(format!("Workspace settings are unsaved. Choose Workspace > Retry workspace settings.\n{error}")),
-            LibraryState::LoadFailed(error) => lines.push(format!("Could not load workspace settings. Choose Workspace > Retry workspace settings.\n{error}")),
+            LibraryState::SaveFailed(error) => lines.push(commands::unsaved_settings(error)),
+            LibraryState::LoadFailed(error) => lines.push(format!("Could not load workspace settings. Choose Settings > Recover settings.\n{error}")),
             LibraryState::Available => {}
         }
         if let Some(dialog) = &self.dialog {
@@ -1147,6 +1159,7 @@ impl Desktop {
                 lines.push("Add a repository to get started.".into());
             }
         }
+        lines.extend(self.local_changes.progress());
         if !self.notice.is_empty() {
             lines.push(self.notice.clone());
         }
@@ -1309,6 +1322,7 @@ impl Desktop {
         if !commands::refresh_due(view.scan_started) {
             return;
         }
+        self.local_changes.expire();
         match view.operation {
             Operation::Ready => self.scan(repository),
             Operation::Scanning | Operation::Listing => view.refresh_after_read = true,
@@ -1825,14 +1839,11 @@ impl Desktop {
                 });
                 self.controls();
             }
-            RETRY_SETTINGS => match self.library_state {
-                LibraryState::LoadFailed(_) => self.load(),
-                LibraryState::SaveFailed(_) => {
-                    self.start_save();
-                    self.controls();
-                }
-                _ => {}
-            },
+            RECOVER_SETTINGS if matches!(self.library_state, LibraryState::LoadFailed(_)) => self.load(),
+            SAVE_SETTINGS_AGAIN if matches!(self.library_state, LibraryState::SaveFailed(_)) => {
+                self.start_save();
+                self.controls();
+            }
             STATUS | ACTIVITY_LOG if !self.details_open => {
                 self.details_open = true;
                 self.controls();
@@ -2467,8 +2478,7 @@ impl Desktop {
                     }
                     Err(error) => {
                         self.library_state = LibraryState::LoadFailed(error.message);
-                        self.window
-                            .set_text(LOCATION, "Choose Workspace > Retry workspace settings.");
+                        self.window.set_text(LOCATION, "Choose Settings > Recover settings.");
                         if let Some(question) = error.restore_question {
                             self.prompt(DialogTarget::RestoreLibrary, Prompt::Confirm(question));
                         }
@@ -2477,6 +2487,7 @@ impl Desktop {
                 self.controls();
                 self.window.reveal();
             }
+            Reply::LocalChangesChecked(result) => self.local_changes.finish_check(result),
             Reply::LibraryRestored(result) => match result {
                 Ok(()) => self.load(),
                 Err(error) => {
@@ -2622,6 +2633,7 @@ impl Desktop {
                 }
                 match result {
                     Ok(refresh) => {
+                        self.local_changes.refreshed(&repository.root, refresh.snapshot.status.local_changes());
                         view.update(&refresh);
                         if is_active {
                             self.window.refresh_snapshot(refresh.snapshot, &view.selection, refresh.previous_rows.as_deref());

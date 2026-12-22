@@ -39,7 +39,7 @@ def body():
     shot(box, "remotes-add-on-push.png")
     answer(box)
     wait(lambda: run("git", "--git-dir", str(origin), "branch", "--format=%(refname:short)", check=False) == "main", "first push went to the new remote")
-    wait(lambda: g("rev-parse", "--abbrev-ref", "main@{u}") == "origin/main", "upstream set by the first push")
+    wait(lambda: run("git", "rev-parse", "--abbrev-ref", "main@{u}", cwd=git, check=False) == "origin/main", "upstream set by the first push")
 
     menu = remote_menu(REMOTES_HEADER)
     assert set(menu[2]) == {MENU.RemoteAdd}, menu[2]

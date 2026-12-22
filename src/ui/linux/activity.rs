@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(super) struct Indicators {
     pub tabs: Vec<Indicator>,
+    pub stars: Vec<(gtk::Button, gtk::Label)>,
     pub workspaces: Vec<Indicator>,
     pub selector: Indicator,
 }
@@ -92,7 +93,25 @@ impl Indicator {
 }
 
 impl Desktop {
-    pub(super) fn update_indicators(&self) {
+    fn check_next_repository(self: &Rc<Self>) {
+        let settings = self.settings.borrow();
+        let next = self.local_changes.borrow_mut().start_next_check(settings.workspace(), |repository| {
+            self.panes.borrow().get(&repository.root).is_some_and(|pane| pane.working_since.get().is_some())
+        });
+        let Some(repository) = next else {
+            return;
+        };
+        let keys = settings.effective_keys(&repository.root).to_owned();
+        let progress = self.local_changes.borrow().progress().unwrap_or_default();
+        let app = self.clone();
+        self.activity.task(progress, move || repository.local_changes(&keys), move |result| {
+            app.local_changes.borrow_mut().finish_check(result);
+            app.update_indicators();
+        });
+    }
+
+    pub(super) fn update_indicators(self: &Rc<Self>) {
+        self.check_next_repository();
         let settings = self.settings.borrow();
         let panes = self.panes.borrow();
         let (repositories, workspaces) = starts(&settings, |repo| {
@@ -102,6 +121,12 @@ impl Desktop {
         markers.selector.update(workspaces[settings.active_workspace]);
         for (marker, start) in markers.tabs.iter().zip(repositories).chain(markers.workspaces.iter().zip(workspaces)) {
             marker.update(start);
+        }
+        let modified_tabs = self.local_changes.borrow().modified_tabs(&settings);
+        for ((tab, star), modified) in markers.stars.iter().zip(modified_tabs) {
+            star.set_visible(modified);
+            let description = if modified { "Has local changes" } else { "" };
+            tab.update_property(&[gtk::accessible::Property::Description(description)]);
         }
     }
 }

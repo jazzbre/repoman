@@ -972,14 +972,15 @@ impl Window {
         dialog.show(owner)
     }
 
-    pub fn show_activity(&self, repositories: Vec<Option<Instant>>, workspaces: Vec<Option<Instant>>) {
+    pub fn show_activity(&self, repositories: Vec<Option<Instant>>, workspaces: Vec<Option<Instant>>, modified_tabs: Vec<bool>) {
         let mut surface = self.surface.borrow_mut();
-        if surface.repository_activity == repositories && surface.workspace_activity == workspaces {
+        if surface.repository_activity == repositories && surface.workspace_activity == workspaces && surface.modified_tabs == modified_tabs {
             return;
         }
         let working = repositories.iter().chain(&workspaces).any(Option::is_some);
         surface.repository_activity = repositories;
         surface.workspace_activity = workspaces;
+        surface.modified_tabs = modified_tabs;
         drop(surface);
         unsafe {
             if working {
@@ -1483,7 +1484,7 @@ impl Window {
                             None => continue,
                         },
                         VK_OEM_COMMA if control => {
-                            PostMessageW(self.handle, WM_SYSCOMMAND, SC_KEYMENU as usize, 'a' as isize);
+                            PostMessageW(self.handle, WM_SYSCOMMAND, SC_KEYMENU as usize, 't' as isize);
                             continue;
                         }
                         0x43 if control && diff_focus.is_some() => {

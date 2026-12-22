@@ -901,6 +901,28 @@ def row_color(id, expected):
     return any(client_pixel(hwnd, x, y, image) == expected for x in range(3, 55, 2) for y in range(2, 31, 2))
 
 
+def child_area(image, hwnd, inner=None):
+    window_area = image[0]
+    area = w.RECT()
+    u.GetWindowRect(hwnd, c.byref(area))
+    left, top = area.left - window_area.left, area.top - window_area.top
+    if inner is None:
+        return left, top, left + area.right - area.left, top + area.bottom - area.top
+    return left + inner.left, top + inner.top, left + inner.right, top + inner.bottom
+
+
+def tab_area(image, index):
+    strip = control(ID.REPOSITORIES)
+    item = w.RECT()
+    assert send(strip, 0x198, index, c.addressof(item)) != -1
+    return child_area(image, strip, item)
+
+
+def pixels_in(image, area):
+    left, top, right, bottom = area
+    return [pixel(image, x, y) for y in range(top, bottom) for x in range(left, right)]
+
+
 def build_tool(name, output=None):
     source = TESTS / "tools" / name
     target = tools / ((output or source.stem) + ".exe")

@@ -26,7 +26,7 @@ Use **Amend** to edit the last Git commit. Turn it off to restore your draft. **
 
 Click the status bar or choose **Repository → Activity log…** to see the current status and the last 300 Git and SVN commands, newest first. You can keep working while the report is open. Close and reopen it for a fresh snapshot.
 
-**Appearance** offers Dark, Light and Repo colors with separate interface and diff fonts. RepoMan restores window size, maximized state, pane dividers, active workspace, repository and selections on a normal exit. The desktop compositor controls window placement.
+**Settings** offers Dark, Light and Repo colors with separate interface and diff fonts. RepoMan restores window size, maximized state, pane dividers, active workspace, repository and selections on a normal exit. The desktop compositor controls window placement.
 
 Linux uses the same [keyboard shortcuts](#keyboard-shortcuts) as Windows.
 
@@ -54,9 +54,9 @@ cargo run --release
 
 The standalone executable is **target\release\repoman.exe**. RepoMan saves workspace membership and SSH key paths in **%APPDATA%\RepoMan\workspaces.json**. Beside it, **session.json** remembers the last workspace, the selected repository in each workspace, the window's normal position and size, its maximized state, and all four pane dividers. Existing selections carry over on the first launch after upgrading. If a monitor is disconnected, RepoMan brings the window back onto an available display.
 
-## Appearance
+## Settings
 
-The **Appearance** menu switches between **Dark** (the default), **Light**, and **Repo** (navy and blue). Choose **Interface font and size** for menus, controls, and history, or **Diff font and size** for code in both split and unified views. These choices apply immediately and are saved for all workspaces in **workspaces.json**.
+The **Settings** menu (Ctrl+,) holds what applies to every workspace. It switches between **Dark** (the default), **Light**, and **Repo** (navy and blue). Choose **Interface font and size** for menus, controls, and history, or **Diff font and size** for code in both split and unified views. These choices apply immediately and are saved for all workspaces in **workspaces.json**.
 
 ## Working copies
 
@@ -84,9 +84,11 @@ Right-click the repository name above the sidebar for **Repository Info**, to sh
 
 **All Commits** opens Git history with graph lanes, branches, remote references, tags, and stashes. Select a reference in the sidebar to browse its history. **All Revisions** opens the SVN log. Select a revision to read its message, inspect **Changes**, or browse the **File Tree** at that revision. Double-click a folder to expand it or a changed path in the summary to open its diff. **Local Changes** returns to the working copy. Drag a pane divider to resize it. Use **Split** or **Unified** to change the diff layout.
 
+A **\*** after the name on a repository's tab means it has local changes. Untracked files count unless **Hide Untracked Files** is on. RepoMan updates the open tab with every refresh. It checks the other tabs one at a time in the background, at startup and when you return to the window.
+
 The bottom status bar names running jobs across workspaces. Click it for full activity and error details. During **Fetch** or **Refresh**, you can browse commits, files, and diffs while RepoMan loads updates in the background. The loaded view stays visible if a refresh fails. Fetch locks conflicting actions in that repository. Commits and staging lock the affected repository pane. You can switch repositories throughout.
 
-Workspace settings save in the background. If a save fails, your changes stay in memory. Choose **Workspace → Retry workspace settings** to save them again. Closing RepoMan waits for pending writes while the window continues to respond.
+Workspace settings save in the background. If a save fails, your changes stay in memory. Choose **Settings → Save settings again** to retry. If the settings can't be loaded at startup, use **Recover settings**. Closing RepoMan waits for pending writes while the window continues to respond.
 
 ## Keyboard shortcuts
 
@@ -94,7 +96,7 @@ These work on Windows and Linux.
 
 | Shortcut | Action |
 | --- | --- |
-| Alt+W / Alt+R / Alt+S / Alt+A | Workspace / Repository / SSH keys / Appearance |
+| Alt+W / Alt+R / Alt+S / Alt+T | Workspace / Repository / SSH keys / Settings |
 | Ctrl+O | Open repository |
 | Ctrl+A | Select all changes in the active file group |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous repository |
@@ -111,7 +113,7 @@ These work on Windows and Linux.
 | Ctrl+Shift+S / Ctrl+Shift+U | Stage all / unstage all Git changes |
 | Ctrl+Enter | Commit from Local changes |
 | Ctrl+Alt+Enter | Commit and push Git changes |
-| Ctrl+, / Ctrl+Q | Appearance / Quit |
+| Ctrl+, / Ctrl+Q | Settings / Quit |
 
 ## SSH keys
 

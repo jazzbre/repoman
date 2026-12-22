@@ -128,58 +128,6 @@ impl Desktop {
         }
     }
 
-    pub(super) fn appearance(self: &Rc<Self>) {
-        let style = self.settings.borrow().appearance.clone();
-        let dialog = preferences_dialog(&self.window, "Appearance");
-        let body = dialog.content_area();
-        let scheme = gtk::DropDown::from_strings(&["Dark", "Light", "Repo"]);
-        scheme.set_selected(match style.scheme {
-            ColorScheme::Dark => 0,
-            ColorScheme::Light => 1,
-            ColorScheme::Repo => 2,
-        });
-        body.append(&label("Color scheme"));
-        body.append(&scheme);
-        let choose = |heading: &str, font: &FontChoice| {
-            body.append(&label(heading));
-            let picker = gtk::FontButton::with_font(&format!("{} {}", font.family, font.points));
-            body.append(&picker);
-            picker
-        };
-        let interface = choose("Interface font and size", &style.interface_font);
-        let diff = choose("Diff font and size", &style.diff_font);
-        let app = self.clone();
-        dialog.connect_response(move |dialog, response| {
-            if response == gtk::ResponseType::Accept {
-                let selected = |picker: &gtk::FontButton, previous: &FontChoice, max| {
-                    let Some(description) = picker.font_desc() else {
-                        return previous.clone();
-                    };
-                    FontChoice {
-                        family: description
-                            .family()
-                            .map(|name| name.to_string())
-                            .unwrap_or_else(|| previous.family.clone()),
-                        points: ((description.size() / pango::SCALE) as u16).clamp(FontChoice::MIN_POINTS, max),
-                    }
-                };
-                app.settings.borrow_mut().appearance = Appearance {
-                    scheme: match scheme.selected() {
-                        1 => ColorScheme::Light,
-                        2 => ColorScheme::Repo,
-                        _ => ColorScheme::Dark,
-                    },
-                    interface_font: selected(&interface, &style.interface_font, FontChoice::MAX_INTERFACE_POINTS),
-                    diff_font: selected(&diff, &style.diff_font, FontChoice::MAX_DIFF_POINTS),
-                };
-                app.apply_appearance();
-                app.save();
-            }
-            dialog.close();
-        });
-        dialog.present();
-    }
-
     pub(super) fn session(&self) -> SessionLayout {
         let mut layout = self.layout.borrow().clone();
         let (width, height) = self.window.default_size();
@@ -238,6 +186,7 @@ impl Desktop {
             else if external.replace(false) {
                 if let Some(pane) = app.active_pane() {
                     if commands::refresh_due(pane.last_scan.get()) && !pane.busy.get() {
+                        app.local_changes.borrow_mut().expire();
                         pane.refresh(None);
                     }
                 }
