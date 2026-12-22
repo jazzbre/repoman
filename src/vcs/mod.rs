@@ -765,4 +765,32 @@ mod checkout_tests {
         assert!(git(&repository.root, &["branch", "-r"]).contains("origin/side"));
         std::fs::remove_dir_all(&root).unwrap();
     }
+
+    #[test]
+    fn cloning_checks_out_files_with_long_paths() {
+        let root = std::env::current_dir().unwrap().join(".temp").join("long-paths");
+        let _ = std::fs::remove_dir_all(&root);
+        let source = root.join("source");
+        let long_path = format!("{}/mesh.txt", ["a_folder_name_of_thirty_letters"; 7].join("/"));
+        use super::process::run_git as git;
+        std::fs::create_dir_all(source.join(&long_path).parent().unwrap()).unwrap();
+        std::fs::write(source.join(&long_path), "first\n").unwrap();
+        git(&source, &["init", "-q", "-b", "main"]);
+        git(&source, &["config", "core.longpaths", "true"]);
+        git(&source, &["add", "."]);
+        git(&source, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "first"]);
+        let checkout = RemoteCheckout::from_fields(ProviderKind::Git, source.to_str().unwrap(), root.to_str().unwrap(), "copy", "").unwrap();
+        let repository = checkout.run(&[]).unwrap();
+        let cloned_file = repository.root.join(&long_path);
+        assert!(cloned_file.as_os_str().len() > 260);
+        assert_eq!(git(&repository.root, &["status", "--porcelain"]), "");
+        if cfg!(windows) {
+            assert_eq!(git(&repository.root, &["config", "--local", "core.longpaths"]), "true");
+            git(&repository.root, &["config", "--local", "--unset", "core.longpaths"]);
+        }
+        assert_eq!(repository.local_changes(&[]), Ok(LocalChanges::Clean));
+        std::fs::write(&cloned_file, "second\n").unwrap();
+        assert_eq!(repository.local_changes(&[]), Ok(LocalChanges::Modified));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

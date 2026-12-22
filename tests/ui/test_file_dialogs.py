@@ -39,6 +39,7 @@ def body():
     wait(lambda: text(child(box, FOLDER_TEXT)) == str(picked), "picked folder filled in")
     answer(box, IDCANCEL)
 
+    wait(lambda: menu_enabled(ID.ADD_FROM_URL), "Add from URL enabled")
     command(ID.ADD_FROM_URL)
     box = dialog("Add from URL")
     pick_folder(box, "Choose the parent folder for the new working copy", picked)

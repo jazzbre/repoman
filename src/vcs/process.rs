@@ -94,6 +94,8 @@ fn ssh_executable() -> &'static Path {
     })
 }
 
+pub const LONG_PATHS: &str = "core.longpaths=true";
+
 pub struct Client {
     kind: ProviderKind,
     command: Command,
@@ -131,6 +133,9 @@ impl Client {
                     command.arg("--literal-pathspecs");
                 }
                 command.arg("--no-pager").env("GIT_TERMINAL_PROMPT", "0");
+                if cfg!(windows) {
+                    command.args(["-c", LONG_PATHS]);
+                }
             }
             ProviderKind::Svn => {
                 command.arg("--non-interactive");

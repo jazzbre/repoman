@@ -2,7 +2,7 @@ from harness import *
 
 
 def git_status(repository):
-    return run("git", "status", "--short", "--untracked-files=all", cwd=repository)
+    return run("git", "--no-optional-locks", "status", "--short", "--untracked-files=all", cwd=repository)
 
 
 def menu_item_enabled(menu, id):
