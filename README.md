@@ -6,7 +6,7 @@ repoman checks Git or SVN when it opens or refreshes a repository. If the client
 
 ## Run on Linux
 
-On Ubuntu 24.04 amd64, open the release package in App Center or run `sudo apt install ./repoman_0.1.8_amd64.deb` in its download directory. Launch **repoman** from the applications menu or run `repoman`.
+On Ubuntu 24.04 amd64, open the release package in App Center or run `sudo apt install ./repoman_0.1.9_amd64.deb` in its download directory. Launch **repoman** from the applications menu or run `repoman`.
 
 To build from source with Rust 1.87 or later, run
 
