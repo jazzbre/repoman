@@ -8,19 +8,6 @@ def remote_tags(remote):
     return run("git", "--git-dir", str(remote), "tag", "--list", check=False).splitlines()
 
 
-def tag_menu(name):
-    filter_references(name)
-    for row in reversed(range(1, reference_rows())):
-        try:
-            menu = branch_menu(name, row)
-        except AssertionError:
-            continue
-        if MENU.TagPush in menu[2]:
-            return menu
-        dismiss_menu()
-    raise AssertionError(f"no tag row for {name}")
-
-
 def new_tag(name, message="", push=False):
     command(ID.HISTORY_PAGE_BUTTON)
     settled()

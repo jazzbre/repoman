@@ -219,7 +219,9 @@ pub fn apply(repository: &Repository, keys: &[PathBuf], newest_first: &[String],
             Ok(format!("Reset to {}.", short(first)))
         }
         RevisionRequest::Checkout { autostash } => {
-            let checkout = || git().args(&["switch", "--detach", first]).output().map(|_| format!("Checked out {} on a detached HEAD.", short(first)));
+            let checkout = || super::submodules::following(repository, keys, || {
+                git().args(&["switch", "--detach", first]).output().map(|_| format!("Checked out {} on a detached HEAD.", short(first)))
+            });
             if *autostash {
                 super::branches::with_stash(repository, keys, "repoman: checking out a commit", checkout)
             }
@@ -280,8 +282,9 @@ pub fn apply(repository: &Repository, keys: &[PathBuf], newest_first: &[String],
         RevisionRequest::NewBranch { name, checkout } => {
             git().args(&["branch", "--", name, first]).output()?;
             if *checkout {
-                git().args(&["switch", name]).output()?;
-                return Ok(format!("Created and checked out {name} at {}.", short(first)));
+                return super::submodules::following(repository, keys, || {
+                    git().args(&["switch", name]).output().map(|_| format!("Created and checked out {name} at {}.", short(first)))
+                });
             }
             Ok(format!("Created {name} at {}.", short(first)))
         }

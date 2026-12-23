@@ -206,7 +206,7 @@ impl Desktop {
                         .any(|repo| self.panes.borrow().get(&repo.root).is_some_and(|pane| pane.busy.get()))
             }
             Rename | Open => self.opening.get() == 0,
-            SaveSettingsAgain => self.save_failed.get() && !self.saving.get(),
+            SaveSettingsAgain => !self.activity.unsaved_settings.borrow().is_empty() && !self.saving.get(),
             RemoveRepository | RepositoryKeys | Refresh | Cleanup => ready,
             Info => pane.is_some(),
             View(option) => ready && pane.is_some_and(|pane| option.available(pane.repository.kind)),

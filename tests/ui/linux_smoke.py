@@ -312,6 +312,43 @@ def check_submodule_editing(parent, module):
     settled("parent")
 
 
+def check_submodules_follow_branches(parent, module):
+    def switch(name):
+        branch = wait_for(lambda: next((node for node in descendants(app) if node.name.endswith(f"  {name}")), None))
+        bounds = branch.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+        command("xdotool", "mousemove", str(bounds.x + 30), str(bounds.y + 8), "click", "3")
+        click(find(f"Switch to {name}"))
+        wait_for(lambda: command("git", "branch", "--show-current", cwd=parent) == name)
+        settled("parent")
+    author = ("-c", "user.name=Test", "-c", "user.email=test@example.org")
+    version = lambda: command("git", "rev-parse", "HEAD", cwd=module)
+    old = version()
+    command("git", "switch", "-q", "-c", "stays", cwd=parent)
+    command("git", *author, "commit", "-q", "-m", "Submodule", cwd=parent)
+    command("git", "switch", "-q", "-c", "moves", cwd=parent)
+    command("git", *author, "commit", "-q", "--allow-empty", "-m", "Next", cwd=root / "submodule-source")
+    new = command("git", "rev-parse", "HEAD", cwd=root / "submodule-source")
+    command("git", "update-index", "--cacheinfo", f"160000,{new},common", cwd=parent)
+    command("git", *author, "commit", "-q", "-m", "Next submodule", cwd=parent)
+    command("git", "switch", "-q", "stays", cwd=parent)
+    shortcut("F5")
+    settled("parent")
+    switch("moves")
+    wait_for(lambda: version() == new)
+    showing(lambda name: name == "Switched to moves. Updated common.")
+    find("Local changes  (0)")
+    switch("stays")
+    wait_for(lambda: version() == old)
+    command("git", *author, "commit", "-q", "--allow-empty", "-m", "Own work", cwd=module)
+    own = version()
+    switch("moves")
+    showing(lambda name: "Didn't update common" in name)
+    assert version() == own
+    command("git", "checkout", "-q", new, cwd=module)
+    shortcut("F5")
+    settled("parent")
+
+
 def check_file_restore():
     for label, content in [("Restore Version from ", "initial\n"), ("Restore This Version", "changed\n")]:
         right_click(showing(lambda name: name.endswith("example.txt")))
@@ -794,7 +831,7 @@ def check_menus():
     return_to_clone()
     menu("r", "c")
     click(find("Clean up"))
-    wait_for(lambda: any("Removed index.lock" in node.name and "Ready" in node.name for node in descendants(app)))
+    showing(lambda name: "Removed index.lock" in name)
     assert not lock.exists()
     click(find("All commits"))
     find("Initial commit")
@@ -1173,7 +1210,7 @@ esac
         wait_for(lambda: all(node.name != "Retry" for node in descendants(app)))
         find("Ready  ·  git-demo")
         menu("r", "l", "f")
-        wait_for(lambda: any("Fetched LFS objects" in node.name and "Ready" in node.name for node in descendants(app)))
+        showing(lambda name: "Fetched LFS objects" in name)
         menu("r", "l", "l")
         find("asset.bin  ·  tester  ·  #42")
         click(find("Unlock"))
@@ -1304,6 +1341,7 @@ esac
         app = wait_for(lambda: next((item for item in desktop if item.get_process_id() == process.pid), None))
         find("Ready  ·  parent")
         check_submodule_editing(parent, module)
+        check_submodules_follow_branches(parent, module)
         untracked = module / "untracked.txt"
         untracked.write_text("keep me\n")
         for kept in (True, False):
@@ -1314,7 +1352,7 @@ esac
             wait_for(lambda: any("hasn't recorded" in node.name for node in descendants(app)) if kept else not module.exists())
             assert module.exists() == kept
             untracked.unlink(missing_ok=True)
-        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, force push, remote branch deletion, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, submodule removal, submodule editing, remote and SVN URLs, menus during a refresh, busy states, open repository, new repository, stage all, activity log, Git, SVN, split and unified diffs, changed words, ignored whitespace, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
+        print("Menus, context actions, branch cleanup, repository info, shallow clones, publishing a new branch, new branch on a detached HEAD, force push, remote branch deletion, file restore, rebase, current commit, image diffs, blame, diff blocks, conflicts, tags, LFS, submodule removal, submodule editing, submodules following branches, remote and SVN URLs, menus during a refresh, busy states, open repository, new repository, stage all, activity log, Git, SVN, split and unified diffs, changed words, ignored whitespace, local changes menu, history, checkout, shortcuts, hidden SSH keys, settings, session restoration, workspace backup and tool detection passed")
     except Exception:
         print("repoman exit status", process.poll())
         if process.poll() is None and "app" in globals():

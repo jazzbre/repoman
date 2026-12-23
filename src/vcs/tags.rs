@@ -82,9 +82,9 @@ pub fn apply(repository: &Repository, keys: &[PathBuf], request: &TagRequest) ->
             git().args(&["push", "--", remote]).args(&refspecs).output()?;
             Ok(if names.len() == 1 { format!("Pushed tag {} to {remote}.", names[0]) } else { format!("Pushed {} tags to {remote}.", names.len()) })
         }
-        TagRequest::Checkout { name } => {
+        TagRequest::Checkout { name } => super::submodules::following(repository, keys, || {
             git().args(&["switch", "--detach", &format!("refs/tags/{name}")]).output()?;
             Ok(format!("Checked out tag {name} on a detached HEAD."))
-        }
+        }),
     }
 }

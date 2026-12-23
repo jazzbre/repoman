@@ -1,5 +1,6 @@
 use super::history::Reference;
 use super::process::Client;
+use super::submodules::following;
 use super::{Outcome, ProviderKind, Repository};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -248,21 +249,23 @@ pub fn pull(repository: &Repository, keys: &[PathBuf], request: &PullRequest, ex
         .strip_prefix(&request.remote)
         .and_then(|rest| rest.strip_prefix('/'))
         .ok_or("Choose a branch from the selected remote.")?;
-    let output = git()
-        .args(&[
-            "pull",
-            "--no-edit",
-            if request.rebase { "--rebase" } else { "--no-rebase" },
-            if request.autostash { "--autostash" } else { "--no-autostash" },
-            "--",
-            &request.remote,
-            remote_branch,
-        ])
-        .output();
-    match (output, super::git::sequence_in_progress(&repository.root)) {
-        (Err(_), Some(state)) => Ok(format!("{} stopped on conflicts. Resolve them, then continue.", state.description)),
-        (output, _) => Ok(String::from_utf8_lossy(&output?).lines().last().unwrap_or("Pull complete.").into()),
-    }
+    following(repository, keys, || {
+        let output = git()
+            .args(&[
+                "pull",
+                "--no-edit",
+                if request.rebase { "--rebase" } else { "--no-rebase" },
+                if request.autostash { "--autostash" } else { "--no-autostash" },
+                "--",
+                &request.remote,
+                remote_branch,
+            ])
+            .output();
+        match (output, super::git::sequence_in_progress(&repository.root)) {
+            (Err(_), Some(state)) => Ok(format!("{} stopped on conflicts. Resolve them, then continue.", state.description)),
+            (output, _) => Ok(String::from_utf8_lossy(&output?).lines().last().unwrap_or("Pull complete.").into()),
+        }
+    })
 }
 
 pub fn apply(
@@ -342,14 +345,16 @@ pub fn apply(
         BranchAction::Create => git().args(&["branch", "--no-track", "--", new_name, target]),
         BranchAction::Merge => {
             let arguments = MERGE_KINDS.iter().find(|(kind, ..)| *kind == options.merge).map_or(&[][..], |(.., arguments)| arguments);
-            let merged = git().args(&["merge", "--no-edit"]).args(arguments).args(&["--", target]).output();
-            return match (merged, options.merge, super::git::sequence_in_progress(&repository.root)) {
-                (Err(_), _, Some(state)) => Ok(format!("{} stopped on conflicts. Resolve them, then continue.", state.description)),
-                (Err(error), ..) => Err(error),
-                (Ok(_), MergeKind::Squash, _) => Ok(format!("Squashed {name} into staged changes. Commit them when ready.")),
-                (Ok(_), MergeKind::NoCommit, _) => Ok(format!("Merged {name} without committing. Review the changes, then continue the merge.")),
-                (Ok(output), ..) => Ok(String::from_utf8_lossy(&output).lines().last().unwrap_or("Merge complete.").to_owned()),
-            };
+            return following(repository, keys, || {
+                let merged = git().args(&["merge", "--no-edit"]).args(arguments).args(&["--", target]).output();
+                match (merged, options.merge, super::git::sequence_in_progress(&repository.root)) {
+                    (Err(_), _, Some(state)) => Ok(format!("{} stopped on conflicts. Resolve them, then continue.", state.description)),
+                    (Err(error), ..) => Err(error),
+                    (Ok(_), MergeKind::Squash, _) => Ok(format!("Squashed {name} into staged changes. Commit them when ready.")),
+                    (Ok(_), MergeKind::NoCommit, _) => Ok(format!("Merged {name} without committing. Review the changes, then continue the merge.")),
+                    (Ok(output), ..) => Ok(String::from_utf8_lossy(&output).lines().last().unwrap_or("Merge complete.").to_owned()),
+                }
+            });
         }
         BranchAction::Rename => git().args(&["branch", "-m", "--", name, new_name]),
         BranchAction::Delete if selected.group == "Remotes" => {
@@ -373,13 +378,12 @@ pub fn apply(
         }
         BranchAction::FastForward => {
             let upstream = selected.upstream.as_ref().ok_or("Set an upstream for this branch first.")?;
+            let summary = format!("Fast-forwarded {name} to {}.", upstream.name);
             if current == Some(target.as_str()) {
-                git().args(&["merge", "--ff-only", "--", &upstream.reference]).output()?;
+                return following(repository, keys, || git().args(&["merge", "--ff-only", "--", &upstream.reference]).output().map(|_| summary));
             }
-            else {
-                git().args(&["fetch", "--no-write-fetch-head", ".", &format!("{}:{target}", upstream.reference)]).output()?;
-            }
-            return Ok(format!("Fast-forwarded {name} to {}.", upstream.name));
+            git().args(&["fetch", "--no-write-fetch-head", ".", &format!("{}:{target}", upstream.reference)]).output()?;
+            return Ok(summary);
         }
         BranchAction::Push => {
             let tags = if options.push_tags { "--follow-tags" } else { "--no-follow-tags" };
@@ -402,11 +406,13 @@ pub fn apply(
         }
     };
     let summarize = |output: Vec<u8>| String::from_utf8_lossy(&output).lines().last().unwrap_or("Branch operation complete.").to_owned();
-    if !(options.autostash && options.switches(action)) {
+    if !options.switches(action) {
         let result = command.output().map(summarize);
         return if action == BranchAction::Push { result.map_err(explain_rejected_push) } else { result };
     }
-    with_stash(repository, keys, "repoman: switching branches", || command.output().map(summarize))
+    let summary = if action == BranchAction::Switch { format!("Switched to {name}.") } else { format!("Created and switched to {new_name}.") };
+    let switch = || following(repository, keys, || command.output().map(|_| summary));
+    if options.autostash { with_stash(repository, keys, "repoman: switching branches", switch) } else { switch() }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -589,6 +595,126 @@ mod tests {
         assert_eq!(run_git(&work, &["rev-parse", "--abbrev-ref", "feature/one@{upstream}"]), "origin/renamed/one");
         apply_batch(&repository, &[], &BranchBatch::Push { names: vec!["feature/two".into(), "feature/one".into()] }).unwrap();
         assert_eq!(run_git(&work, &["rev-parse", "--abbrev-ref", "feature/two@{upstream}"]), "origin/feature/two");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn submodules_follow_the_checked_out_branch_unless_they_hold_other_work() {
+        let root = std::env::current_dir().unwrap().join(".temp").join("follow-submodules");
+        let _ = std::fs::remove_dir_all(&root);
+        let (library, work) = (root.join("library"), root.join("work"));
+        let (module, extra) = (work.join("libs/lib"), work.join("extra"));
+        let commit = |directory: &Path, message: &str| {
+            run_git(directory, &["add", "-A"]);
+            run_git(directory, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", message]);
+            run_git(directory, &["rev-parse", "HEAD"])
+        };
+        let add = |path: &str| run_git(&work, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", "../library", path]);
+        for folder in [&library, &work] {
+            std::fs::create_dir_all(folder).unwrap();
+            run_git(folder, &["init", "-q", "-b", "main"]);
+        }
+        let [old, new] = ["old", "new"].map(|content| {
+            std::fs::write(library.join("version.txt"), content).unwrap();
+            commit(&library, content)
+        });
+        commit(&work, "without submodules");
+        run_git(&work, &["branch", "without"]);
+        add("libs/lib");
+        run_git(&module, &["checkout", "-q", &old]);
+        commit(&work, "uses the old library");
+        run_git(&work, &["switch", "-q", "-c", "newer"]);
+        run_git(&module, &["checkout", "-q", &new]);
+        add("extra");
+        commit(&work, "uses the new library");
+        run_git(&module, &["checkout", "-q", &old]);
+        run_git(&work, &["switch", "-q", "main"]);
+        std::fs::remove_dir_all(&extra).unwrap();
+
+        let repository = Repository { root: work.clone(), kind: ProviderKind::Git };
+        let run = |action: BranchAction, name: &str| {
+            let head = run_git(&work, &["symbolic-ref", "HEAD"]);
+            apply(&repository, &[], action, &local_branch(&work, name), Some(&head), "", None, BranchOptions::default()).unwrap()
+        };
+        let switch = |name: &str| run(BranchAction::Switch, name);
+        let version = || run_git(&module, &["rev-parse", "HEAD"]);
+
+        let summary = switch("newer");
+        assert!(summary.ends_with(" Updated extra, libs/lib."), "{summary}");
+        assert_eq!((version(), run_git(&extra, &["rev-parse", "HEAD"])), (new.clone(), new.clone()));
+        assert_eq!(run_git(&work, &["status", "--porcelain"]), "");
+        assert_eq!(switch("main"), "Switched to main. Updated libs/lib.");
+        assert_eq!(version(), old);
+
+        let own = commit(&module, "own work");
+        let summary = switch("newer");
+        assert!(summary.contains("Didn't update libs/lib, which had changes"), "{summary}");
+        assert_eq!(version(), own);
+
+        run_git(&module, &["checkout", "-q", &new]);
+        std::fs::write(module.join("version.txt"), "edited").unwrap();
+        assert!(switch("main").contains("Didn't update libs/lib"));
+        assert_eq!((version(), std::fs::read_to_string(module.join("version.txt")).unwrap()), (new.clone(), "edited".to_owned()));
+        run_git(&module, &["checkout", "-q", "--", "version.txt"]);
+
+        switch("without");
+        assert!(switch("main").ends_with(" Updated libs/lib."), "a folder left behind catches up");
+        assert_eq!(version(), old);
+        switch("without");
+        let own = commit(&module, "own work on no branch");
+        assert!(switch("main").contains("Didn't update libs/lib"));
+        assert_eq!(version(), own);
+
+        run_git(&module, &["checkout", "-q", &old]);
+        std::fs::remove_dir_all(&extra).unwrap();
+        std::fs::remove_dir_all(work.join(".git/modules/extra")).unwrap();
+        run_git(&work, &["config", "submodule.extra.url", &root.join("gone").to_string_lossy()]);
+        let summary = run(BranchAction::Merge, "newer");
+        assert!(summary.contains(" Updated libs/lib. Couldn't update extra. "), "{summary}");
+        assert_eq!((version(), run_git(&work, &["log", "-1", "--format=%s"])), (new, "uses the new library".to_owned()));
+        assert!(!switch("without").contains("update"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn submodules_follow_a_merge_with_conflicts_but_not_a_stopped_rebase() {
+        let root = std::env::current_dir().unwrap().join(".temp").join("follow-conflicts");
+        let _ = std::fs::remove_dir_all(&root);
+        let (library, work) = (root.join("library"), root.join("work"));
+        let module = work.join("lib");
+        for folder in [&library, &work] {
+            std::fs::create_dir_all(folder).unwrap();
+            run_git(folder, &["init", "-q", "-b", "main"]);
+            run_git(folder, &["config", "user.name", "Test"]);
+            run_git(folder, &["config", "user.email", "test@example.com"]);
+        }
+        let commit = |directory: &Path, content: &str| {
+            std::fs::write(directory.join("file.txt"), content).unwrap();
+            run_git(directory, &["add", "-A"]);
+            run_git(directory, &["commit", "-q", "-m", content]);
+            run_git(directory, &["rev-parse", "HEAD"])
+        };
+        let [old, new] = ["old", "new"].map(|content| commit(&library, content));
+        run_git(&work, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", "../library", "lib"]);
+        run_git(&module, &["checkout", "-q", &old]);
+        commit(&work, "base");
+        run_git(&work, &["switch", "-q", "-c", "topic"]);
+        run_git(&module, &["checkout", "-q", &new]);
+        commit(&work, "topic");
+        run_git(&work, &["switch", "-q", "main"]);
+        run_git(&module, &["checkout", "-q", &old]);
+        commit(&work, "main");
+        run_git(&work, &["remote", "add", "origin", "."]);
+        run_git(&work, &["config", "fetch.recurseSubmodules", "false"]);
+
+        let repository = Repository { root: work.clone(), kind: ProviderKind::Git };
+        for (rebase, abort, expected) in [(true, "rebase", &old), (false, "merge", &new)] {
+            let request = PullRequest { remote: "origin".into(), branch: "origin/topic".into(), rebase, autostash: false };
+            let summary = pull(&repository, &[], &request, "refs/heads/main").unwrap();
+            assert!(summary.contains("stopped on conflicts") && summary.contains("Updated lib") != rebase, "{summary}");
+            assert_eq!(&run_git(&module, &["rev-parse", "HEAD"]), expected);
+            run_git(&work, &[abort, "--abort"]);
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

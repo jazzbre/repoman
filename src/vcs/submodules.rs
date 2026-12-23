@@ -1,5 +1,6 @@
+use super::git::sequence_in_progress;
 use super::process::Client;
-use super::{Outcome, ProviderKind, Repository};
+use super::{Outcome, ProviderKind, Repository, SequenceKind};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,6 +238,61 @@ pub fn apply(repository: &Repository, keys: &[PathBuf], request: &SubmoduleReque
             Ok(format!("Removed submodule {path}. Commit the removal to record it."))
         }
     }
+}
+
+fn named(paths: &[String]) -> String {
+    if paths.len() > 3 { format!("{} submodules", paths.len()) } else { paths.join(", ") }
+}
+
+pub(super) fn following(repository: &Repository, keys: &[PathBuf], operation: impl FnOnce() -> Outcome<String>) -> Outcome<String> {
+    let before = list(repository, keys);
+    let summary = operation()?;
+    // A stopped rebase sits on a commit in the middle, and its next steps wouldn't move the submodules again.
+    let rebasing = sequence_in_progress(&repository.root).is_some_and(|sequence| sequence.kind == SequenceKind::Rebase);
+    let (Ok(before), Ok(after), false) = (before, list(repository, keys), rebasing) else {
+        return Ok(summary);
+    };
+    let (mut updated, mut kept, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    for submodule in after {
+        let previous = before.iter().find(|previous| previous.path == submodule.path);
+        let outdated = matches!(submodule.state, SubmoduleState::DifferentCommit | SubmoduleState::NotInitialized);
+        if !outdated || previous.is_some_and(|previous| previous.recorded == submodule.recorded || previous.state == SubmoduleState::NotInitialized) {
+            continue;
+        }
+        let safe_to_move = match previous {
+            Some(previous) => previous.state == SubmoduleState::Ready,
+            None => submodule.checked_out.is_empty() || checked_out_commit_is_on_a_branch(repository, keys, &submodule.path),
+        };
+        let path = submodule.path;
+        if !safe_to_move {
+            kept.push(path);
+            continue;
+        }
+        match apply(repository, keys, &SubmoduleRequest::Update { path: Some(path.clone()) }) {
+            Ok(_) => updated.push(path),
+            Err(error) => failed.push(format!("Couldn't update {path}. {error}")),
+        }
+    }
+    let mut notes = Vec::new();
+    if !updated.is_empty() {
+        notes.push(format!("Updated {}", named(&updated)));
+    }
+    if !kept.is_empty() {
+        notes.push(format!("Didn't update {}, which had changes or wasn't on the recorded commit", named(&kept)));
+    }
+    notes.extend(failed);
+    if notes.is_empty() {
+        return Ok(summary);
+    }
+    notes.insert(0, summary);
+    Ok(notes.iter().map(|note| format!("{}.", note.trim_end().trim_end_matches('.'))).collect::<Vec<_>>().join(" "))
+}
+
+fn checked_out_commit_is_on_a_branch(repository: &Repository, keys: &[PathBuf], path: &str) -> bool {
+    Client::new(ProviderKind::Git, &working_directory(repository, path), keys)
+        .args(&["for-each-ref", "--contains", "HEAD", "--count=1"])
+        .output()
+        .is_ok_and(|references| !references.is_empty())
 }
 
 fn update_to_latest(repository: &Repository, keys: &[PathBuf], submodule: &Submodule) -> Outcome<String> {

@@ -97,28 +97,33 @@ struct Activity {
     bar: gtk::Label,
     dialog: glib::WeakRef<gtk::Dialog>,
     running: RefCell<Vec<String>>,
+    unsaved_settings: RefCell<String>,
     error: RefCell<String>,
     current: RefCell<String>,
+    result: RefCell<String>,
+    result_label: gtk::Label,
 }
 
 impl Activity {
-    fn details(&self) -> String {
+    fn state(&self) -> String {
         let jobs = self.running.borrow();
         let state =
             if jobs.is_empty() { format!("Ready  ·  {}", self.current.borrow()) } else { jobs.join("    •    ") };
-        let error = self.error.borrow();
-        if error.is_empty() {
-            state
-        }
-        else {
-            format!("{error}    ·    {state}")
-        }
+        let mut messages = vec![self.unsaved_settings.borrow().clone(), self.error.borrow().clone(), state];
+        messages.retain(|message| !message.is_empty());
+        messages.join("    ·    ")
+    }
+
+    fn details(&self) -> String {
+        format!("{}\n{}", self.state(), self.result.borrow()).trim_end().to_owned()
     }
 
     fn update(&self) {
-        let text = self.details();
-        self.bar.set_tooltip_text(Some(&format!("{text}\nClick to open the activity log.")));
-        self.bar.set_text(&text.replace('\n', " "));
+        let tooltip = format!("{}\nClick to open the activity log.", self.details());
+        self.bar.set_tooltip_text(Some(&tooltip));
+        self.bar.set_text(&self.state().replace('\n', " "));
+        self.result_label.set_tooltip_text(Some(&tooltip));
+        self.result_label.set_text(self.result.borrow().lines().next().unwrap_or_default());
     }
 
     fn show_log(self: &Rc<Self>, owner: &gtk::ApplicationWindow) {
@@ -202,7 +207,6 @@ struct Desktop {
     menus: menubar::Menus,
     opening: Cell<usize>,
     checkout_defaults: RefCell<crate::vcs::CheckoutDefaults>,
-    save_failed: Cell<bool>,
     saving: Cell<bool>,
     pending: Cell<bool>,
     tabs: gtk::Box,
@@ -228,7 +232,6 @@ impl Desktop {
             menus: Default::default(),
             opening: Cell::new(0),
             checkout_defaults: RefCell::new(crate::vcs::CheckoutDefaults::new(glib::home_dir())),
-            save_failed: Cell::new(false),
             saving: Cell::new(false),
             pending: Cell::new(false),
             tabs: gtk::Box::new(Horizontal, 0),
@@ -332,12 +335,15 @@ impl Desktop {
         window.add_controller(keys);
         desktop.body.set_vexpand(true);
         root.append(&desktop.body);
-        let bar = &desktop.activity.bar;
-        bar.set_xalign(0.);
-        bar.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let messages = gtk::Box::new(Horizontal, 24);
+        for message in [&desktop.activity.bar, &desktop.activity.result_label] {
+            message.set_xalign(0.);
+            message.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            messages.append(message);
+        }
         let app = desktop.clone();
         let status = button("", move || app.activity.show_log(&app.window));
-        status.set_child(Some(bar));
+        status.set_child(Some(&messages));
         status.add_css_class("status");
         status.set_cursor_from_name(Some("pointer"));
         status.update_property(&[gtk::accessible::Property::Label("Activity log")]);
@@ -372,12 +378,7 @@ impl Desktop {
             move || store.save(&settings, layout, true),
             move |result| {
                 app.saving.set(false);
-                if app.save_failed.replace(result.is_err()) && result.is_ok() {
-                    app.activity.error.take();
-                }
-                if let Err(error) = result {
-                    app.activity.error.replace(commands::unsaved_settings(&error));
-                }
+                app.activity.unsaved_settings.replace(result.err().map(|error| commands::unsaved_settings(&error)).unwrap_or_default());
                 if app.pending.replace(false) {
                     app.save();
                 }
@@ -551,6 +552,7 @@ impl Desktop {
             indicators.stars.push((tab, star));
         }
         self.activity.error.take();
+        self.activity.result.take();
         if let Some(repository) = workspace.active() {
             self.activity.current.replace(repository.name());
             let mut panes = self.panes.borrow_mut();
@@ -584,6 +586,7 @@ impl Desktop {
             self.identity.append(&pane.title);
             self.identity.append(&pane.reference);
             self.body.append(&pane.root);
+            self.activity.result.replace(pane.last_result.borrow().clone());
             pane.keys.replace(settings.effective_keys(&repository.root).to_owned());
             pane.refresh(None);
         }
@@ -699,6 +702,7 @@ struct Pane {
     keys: RefCell<Vec<PathBuf>>,
     temporary: PathBuf,
     activity: Rc<Activity>,
+    last_result: RefCell<String>,
     root: gtk::Box,
     toolbar: gtk::Box,
     branch_buttons: RefCell<Vec<(BranchAction, gtk::Button)>>,
@@ -771,6 +775,7 @@ impl Pane {
             title: styled(&repository.name(), "title"),
             repository,
             activity,
+            last_result: RefCell::default(),
             temporary,
             keys: RefCell::default(),
             root: column(),
@@ -1136,6 +1141,14 @@ impl Pane {
         );
     }
 
+    fn show_result(&self, message: String) {
+        if self.root.parent().is_some() {
+            self.activity.result.replace(message.clone());
+            self.activity.update();
+        }
+        self.last_result.replace(message);
+    }
+
     fn error(&self, message: String) {
         self.activity.error.replace(format!("{} · {message}", self.repository.name()));
         self.activity.update();
@@ -1176,6 +1189,9 @@ impl Pane {
         self.update_actions();
         self.root.set_sensitive(matches!(action, None | Some(Action::Fetch)));
         self.activity.error.take();
+        if action.is_some() {
+            self.show_result(String::new());
+        }
         let repository = self.repository.clone();
         let keys = self.keys.borrow().clone();
         let temporary = self.temporary.clone();
@@ -1300,6 +1316,9 @@ impl Pane {
                                 return;
                             }
                         }
+                        if let (Some(_), Ok(message)) = (action, &operation) {
+                            pane.show_result(message.clone());
+                        }
                         match operation {
                             Err(error) if retry.is_some() && pane.root.is_mapped() && branches::blocked_by_local_changes(&error) => {
                                 if let Some(retry) = retry {
@@ -1323,11 +1342,6 @@ impl Pane {
                                 pane.error(error);
                             }
                             Ok(_) if action == Some(Action::Revision(crate::vcs::revisions::RevisionAction::Undo)) => pane.restore_message(),
-                            Ok(message)
-                                if matches!(action, Some(Action::CleanUp | Action::Lfs(_))) =>
-                            {
-                                pane.error(message)
-                            }
                             _ => {}
                         }
                         if let Some(action) = action {
