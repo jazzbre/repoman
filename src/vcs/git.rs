@@ -9,7 +9,7 @@ fn client(root: &Path, keys: &[PathBuf]) -> Client {
 }
 
 impl Provider for Git {
-    fn checkout(&self, url: &str, working_copy: &Path, destination: &Path, keys: &[PathBuf], depth: &[String]) -> Outcome<()> {
+    fn checkout(&self, url: &str, destination: &Path, keys: &[PathBuf], depth: &[String]) -> Outcome<()> {
         let depth: Vec<&str> = depth.iter().map(String::as_str).collect();
         let saved_settings: &[&str] = if cfg!(windows) {
             &["--config", LONG_PATHS]
@@ -17,7 +17,7 @@ impl Provider for Git {
         else {
             &[]
         };
-        client(destination, keys).in_directory(working_copy)
+        client(destination, keys)
             .args(&["clone", "--quiet"]).args(saved_settings).args(&depth).args(&["--", url, "."]).output()?;
         Ok(())
     }

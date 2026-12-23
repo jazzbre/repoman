@@ -18,9 +18,9 @@ pub(super) fn target(path: &str) -> String {
 }
 
 impl Provider for Subversion {
-    fn checkout(&self, url: &str, working_copy: &Path, destination: &Path, keys: &[PathBuf], depth: &[String]) -> Outcome<()> {
+    fn checkout(&self, url: &str, destination: &Path, keys: &[PathBuf], depth: &[String]) -> Outcome<()> {
         let depth: Vec<&str> = depth.iter().map(String::as_str).collect();
-        client(destination, keys).in_directory(working_copy)
+        client(destination, keys)
             .args(&["checkout", "--quiet"]).args(&depth).args(&["--", url, "."]).output()?;
         Ok(())
     }

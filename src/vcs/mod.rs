@@ -206,16 +206,19 @@ impl RemoteCheckout {
         let parent = dunce::canonicalize(parent)
             .map_err(|error| format!("Could not open {}. {error}", parent.display()))?;
         let destination = parent.join(name);
-        if destination.try_exists().map_err(|error| error.to_string())? {
-            return Err(format!("{} already exists. Choose a new folder name.", destination.display()));
+        fs::create_dir(&destination).map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => format!("{} already exists. Choose a new folder name.", destination.display()),
+            _ => format!("Could not create {}. {error}", destination.display()),
+        })?;
+        if let Err(error) = self.kind.provider().checkout(&self.url, &destination, keys, &self.depth.arguments()) {
+            let _ = fs::remove_dir(&destination);
+            return Err(if destination.exists() {
+                format!("Kept the unfinished download in {}. {error}", destination.display())
+            }
+            else {
+                error
+            });
         }
-        let staging = tempfile::Builder::new().prefix(".repoman-").tempdir_in(&parent)
-            .map_err(|error| format!("Could not create a working copy in {}. {error}", parent.display()))?;
-        let working_copy = staging.path().join("checkout");
-        fs::create_dir(&working_copy).map_err(|error| error.to_string())?;
-        self.kind.provider().checkout(&self.url, &working_copy, &destination, keys, &self.depth.arguments())?;
-        fs::rename(&working_copy, &destination)
-            .map_err(|error| format!("Could not move the working copy to {}. {error}", destination.display()))?;
         Ok(Repository { kind: self.kind, root: destination })
     }
 }
@@ -558,7 +561,7 @@ impl DiffOptions {
 }
 
 pub trait Provider: Sync + history::RevisionReader {
-    fn checkout(&self, url: &str, working_copy: &Path, destination: &Path, keys: &[PathBuf], depth: &[String]) -> Outcome<()>;
+    fn checkout(&self, url: &str, destination: &Path, keys: &[PathBuf], depth: &[String]) -> Outcome<()>;
     fn features(&self) -> ProviderFeatures;
     fn marker(&self) -> &'static str;
     fn working_root(&self, directory: &Path) -> Outcome<PathBuf>;
@@ -763,6 +766,37 @@ mod checkout_tests {
         assert_eq!(git(&repository.root, &["rev-list", "--count", "HEAD"]), "2");
         assert_eq!(git(&repository.root, &["rev-parse", "--is-shallow-repository"]), "true");
         assert!(git(&repository.root, &["branch", "-r"]).contains("origin/side"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_clone_keeps_only_what_was_downloaded() {
+        let root = std::env::current_dir().unwrap().join(".temp").join("failed-clone");
+        let _ = std::fs::remove_dir_all(&root);
+        let source = root.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        use super::process::run_git as git;
+        git(&source, &["init", "-q", "-b", "main"]);
+        git(&source, &["update-index", "--add", "--cacheinfo", "100644,1111111111111111111111111111111111111111,lost.txt"]);
+        let tree = git(&source, &["write-tree", "--missing-ok"]);
+        let commit = git(&source, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit-tree", "-m", "lost file", &tree]);
+        git(&source, &["update-ref", "refs/heads/main", &commit]);
+        let clone = |kind, url: &str, depth| {
+            RemoteCheckout::from_fields(kind, url, root.to_str().unwrap(), "copy", depth).unwrap().run(&[]).unwrap_err()
+        };
+        let absent = format!("file:///{}/absent", root.to_string_lossy().replace('\\', "/").trim_start_matches('/'));
+        for (kind, depth) in [(ProviderKind::Git, ""), (ProviderKind::Svn, "Full")] {
+            let error = clone(kind, &absent, depth);
+            assert!(error.contains("absent") && !error.contains("Kept"), "{error}");
+            assert!(!root.join("copy").exists());
+        }
+        let source = source.to_str().unwrap();
+        let error = clone(ProviderKind::Git, source, "");
+        assert!(error.starts_with("Kept the unfinished download in ") && error.contains("lost.txt"), "{error}");
+        assert_eq!(git(&root.join("copy"), &["rev-parse", "HEAD"]), commit);
+        std::fs::write(root.join("copy").join("mine.txt"), "mine").unwrap();
+        assert!(clone(ProviderKind::Git, source, "").contains("already exists"));
+        assert_eq!(std::fs::read_to_string(root.join("copy").join("mine.txt")).unwrap(), "mine");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

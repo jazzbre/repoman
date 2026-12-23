@@ -215,11 +215,6 @@ impl Client {
         self
     }
 
-    pub fn in_directory(mut self, directory: &Path) -> Self {
-        self.command.current_dir(directory);
-        self
-    }
-
     fn record_exit(&self, started: Instant, status: std::process::ExitStatus, stderr: &[u8]) {
         let summary = match status.code() {
             Some(0) => "ok".to_owned(),

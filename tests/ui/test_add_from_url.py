@@ -37,6 +37,14 @@ def remembered_form():
     return box, provider[0][provider[1]], text(child(box, GIT_DEPTH)), combo_items(box, SVN_DEPTH)[1], text(child(box, PARENT)), text(child(box, IDOK))
 
 
+def repository_with_a_lost_file():
+    folder = git_repository(fixture / "lost file")
+    g("update-index", "--add", "--cacheinfo", f"100644,{'1' * 40},lost.txt", cwd=folder)
+    commit = g("commit-tree", "-m", "lost file", g("write-tree", "--missing-ok", cwd=folder), cwd=folder)
+    g("update-ref", "HEAD", commit, cwd=folder)
+    return folder
+
+
 def body():
     destination_parent.mkdir()
     git_repository(existing_repo, {"readme.txt": "git contents\n"}, "initial")
@@ -73,7 +81,7 @@ def body():
     answer(box)
     wait(lambda: "Cloning custom git into Projects" in status(), "background clone in the source workspace")
     wait(lambda: ssh_log.exists(), "local SSH probe started")
-    assert not target_git.exists()
+    assert target_git.exists() and not (target_git / "readme.txt").exists() and str(target_git) not in roots(0), "clone goes straight into its folder"
     assert enable(ID.WORKSPACE) and label(ID.TITLE) == "Second" and menu_enabled(ID.ADD_FROM_URL)
     choose(ID.WORKSPACE, 0)
     ready(existing_repo.name)
@@ -104,20 +112,15 @@ def body():
     wait(lambda: "already exists" in status(), "existing destination rejected")
     assert roots(1) == before and (target_svn / "example.txt").read_text() == "svn contents\n"
 
-    collision = destination_parent / "late collision"
-    delay.touch()
-    answer(form(0, "ssh://offline.invalid/repository.git", collision.name))
-    wait(lambda: "Cloning late collision" in status(), "clone in progress")
-    write(collision / "keep.txt", "belongs to the user")
-    wait(lambda: "Clone failed" in status(), "destination created during transfer")
-    delay.unlink()
-    assert (collision / "keep.txt").read_text() == "belongs to the user" and roots(1) == before
-    assert not list(destination_parent.glob(".repoman-*"))
+    unfinished = destination_parent / "unfinished"
+    answer(form(0, str(repository_with_a_lost_file()), unfinished.name))
+    wait(lambda: "Clone failed for unfinished in Second. Kept the unfinished download in" in status(), "downloaded commits kept")
+    assert g("log", "--format=%s", cwd=unfinished) == "lost file" and roots(1) == before
 
     broken = fixture / "absent"
     answer(form(0, broken.as_uri(), "can retry"))
     wait(lambda: "Clone failed" in status(), "clone failure")
-    assert not (destination_parent / "can retry").exists() and not list(destination_parent.glob(".repoman-*"))
+    assert not (destination_parent / "can retry").exists()
     answer(form(1, broken.as_uri(), "can retry"))
     wait(lambda: "Check out failed" in status(), "checkout failure")
     assert roots(1) == before and not (destination_parent / "can retry").exists()
