@@ -1,6 +1,5 @@
 use super::*;
-use crate::ui::conflicts::{self, Pick};
-use crate::ui::palette::blend;
+use crate::ui::conflicts;
 use windows_sys::Win32::UI::Shell::DefSubclassProc;
 
 pub(super) const CONFLICT_BUTTONS: [i32; 3] = [
@@ -8,16 +7,6 @@ pub(super) const CONFLICT_BUTTONS: [i32; 3] = [
     ContextCommand::TakeTheirs as i32,
     ContextCommand::TakeBoth as i32,
 ];
-
-pub fn conflict_pick(command: ContextCommand) -> Option<Pick> {
-    Some(match command {
-        ContextCommand::TakeOurs => Pick::Ours,
-        ContextCommand::TakeTheirs => Pick::Theirs,
-        ContextCommand::TakeBoth => Pick::OursThenTheirs,
-        ContextCommand::TakeBothTheirsFirst => Pick::TheirsThenOurs,
-        _ => return None,
-    })
-}
 
 impl FormattedDiff {
     pub fn source_text(&self) -> &str {
@@ -159,25 +148,6 @@ impl Window {
     }
 }
 
-struct ConflictColors {
-    bands: [u32; 3],
-    bar: u32,
-    bar_ink: u32,
-    current: u32,
-    mark: u32,
-}
-
-fn conflict_colors() -> ConflictColors {
-    let colors = palette();
-    ConflictColors {
-        bands: [colors.added_line, colors.inspect, colors.inactive_selection],
-        bar: blend(colors.accent, colors.canvas, 70),
-        bar_ink: colors.canvas,
-        current: colors.accent,
-        mark: blend(colors.accent, colors.canvas, 110),
-    }
-}
-
 unsafe fn line_top(diff: HWND, line: usize) -> Option<i32> {
     let character = SendMessageW(diff, EM_LINEINDEX, line, 0);
     if character < 0 {
@@ -200,7 +170,7 @@ unsafe fn paint_conflicts(diff: HWND, surface: &Surface) {
     let Some(document) = surface.diff.as_ref().filter(|document| document.is_conflict()) else {
         return;
     };
-    let colors = conflict_colors();
+    let colors = palette().conflict_colors();
     let mut client: RECT = zeroed();
     GetClientRect(diff, &mut client);
     let first = SendMessageW(diff, EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as usize;

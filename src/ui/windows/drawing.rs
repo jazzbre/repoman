@@ -3,7 +3,7 @@ use crate::vcs::bisect::BisectMark;
 use crate::ui::browser::{FilePage, Inspector, Page};
 use crate::ui::diff::LineKind;
 use crate::vcs::history::{History, LabelKind};
-use crate::ui::palette::blend;
+use crate::ui::palette::{blend, file_badge};
 
 
 
@@ -275,19 +275,6 @@ pub(super) unsafe fn dot(dc: HDC, color: u32, x: i32, y: i32, r: i32) {
     SetDCBrushColor(dc, color);
     Ellipse(dc, x - r, y - r, x + r + 1, y + r + 1);
 }
-fn file_badge(status: &str) -> (&str, u32) {
-    match status {
-        "New" => ("+", rgb(70, 167, 90)),
-        "Added" | "A" => ("A", rgb(51, 114, 181)),
-        "Deleted" | "D" => ("D", rgb(186, 65, 64)),
-        "Missing" => ("−", rgb(181, 96, 65)),
-        "Ignored" => ("I", rgb(98, 109, 124)),
-        "Renamed" | "R" => ("R", rgb(92, 144, 191)),
-        status if crate::vcs::CONFLICT_STATUSES.contains(&status) => ("!", rgb(207, 89, 82)),
-        "Modified" | "M" | "Properties" => ("M", rgb(187, 149, 43)),
-        _ => ("•", rgb(105, 126, 150)),
-    }
-}
 pub(super) fn initials(author: &str) -> String {
     author
         .split_whitespace()
@@ -451,14 +438,7 @@ pub(super) unsafe fn draw_row(window: HWND, control: i32, draw: &NMLVCUSTOMDRAW,
                 if revision.head && !selected {
                     fill(dc, rect(0, top, client.right, bottom), colors.head_row());
                 }
-                let graph_colors = [
-                    colors.accent,
-                    rgb(119, 187, 101),
-                    rgb(72, 166, 228),
-                    rgb(201, 124, 206),
-                    rgb(238, 127, 99),
-                    rgb(99, 196, 185),
-                ];
+                let graph_colors = colors.graph_colors();
                 let graph = &revision.graph;
                 let lane_x = |lane: usize| scale(10) + scale(13) * lane.min(15) as i32;
                 let mut max_lane = graph.lane;

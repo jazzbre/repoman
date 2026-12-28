@@ -1,7 +1,7 @@
-#[cfg(windows)]
-#[path = "windows/controls.rs"]
+#[cfg(any(windows, target_os = "macos"))]
+#[path = "desktop_controls.rs"]
 mod native;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub use native::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,7 +49,7 @@ impl ContextCommand {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn from_id(id: i32) -> Option<Self> {
         use ContextCommand::*;
         [Open, Reveal, History, Prepare, Unstage, Ignore, Restore, CopyPath, CopyFullPath,
@@ -69,9 +69,9 @@ impl ContextCommand {
     }
 }
 pub enum Prompt {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     RemoteCheckout { workspace: String, defaults: crate::vcs::CheckoutDefaults },
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     ForgetPassphrase(Vec<std::path::PathBuf>),
     ReviewFiles {
         title: String,
@@ -79,19 +79,19 @@ pub enum Prompt {
         files: std::sync::Arc<super::working_files::WorkingFiles>,
         indices: std::sync::Arc<Vec<usize>>,
     },
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Input {
         title: String,
         description: Option<String>,
         initial: String,
     },
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Folder,
     SavePatch { name: String },
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     OpenPatch,
     Confirm(String),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Details { title: String, text: String },
     Form(Form),
 }

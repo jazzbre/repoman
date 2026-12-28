@@ -5,9 +5,13 @@ mod settings;
 mod linux_ssh;
 #[cfg(windows)]
 mod ssh;
+#[cfg(target_os = "macos")]
+use ui::ssh;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod ui;
 mod vcs;
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn main() {
     #[cfg(target_os = "linux")]
     if let Some(success) = linux_ssh::askpass() {
@@ -18,4 +22,9 @@ fn main() {
         std::process::exit(i32::from(result.is_err()));
     }
     ui::run();
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn main() {
+    eprintln!("repoman supports Windows, macOS and Linux desktops.");
 }

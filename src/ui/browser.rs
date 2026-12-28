@@ -226,7 +226,57 @@ impl Default for Browser {
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+impl Comparison {
+    pub fn title(&self) -> String {
+        let short = |id: &str| {
+            if !id.starts_with("refs/") {
+                return id.chars().take(8).collect::<String>();
+            }
+            id.strip_prefix("refs/heads/").or_else(|| id.strip_prefix("refs/remotes/")).unwrap_or(id).to_owned()
+        };
+        let target = self.target.as_deref().map_or_else(|| "local changes".to_owned(), short);
+        format!("Comparing {} with {target}", short(&self.base))
+    }
+}
+
 impl Browser {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn headings(&self, name: &str, git: bool) -> (String, String, &'static str) {
+        let displayed_scope = self.log.as_ref().map_or(&self.scope, |log| &log.scope);
+        let sidebar = match (&self.page, displayed_scope) {
+            (Page::History, HistoryScope::File(path)) => format!("File history · {path}"),
+            _ => name.to_owned(),
+        };
+        let scope_name = match displayed_scope {
+            HistoryScope::All if git => "All Commits",
+            HistoryScope::All => "All Revisions",
+            HistoryScope::Reference(reference) => ["refs/heads/", "refs/remotes/", "refs/tags/"]
+                .into_iter()
+                .find_map(|prefix| reference.strip_prefix(prefix))
+                .unwrap_or(reference),
+            HistoryScope::File(path) => crate::ui::working_files::filename(path),
+            HistoryScope::Reflog => "Reflog",
+        };
+        let history_title = match &self.log {
+            Some(log) => {
+                let count = format!("{}{}", log.revisions.len(), if log.more { "+" } else { "" });
+                if log.filter.is_searching() {
+                    match &log.searched_back_to {
+                        Some(oldest) => format!("{scope_name} · {count} found · back to {oldest}"),
+                        None => format!("{scope_name} · {count} found"),
+                    }
+                }
+                else {
+                    format!("{scope_name} ({count})")
+                }
+            }
+            None => scope_name.to_owned(),
+        };
+        let changes_tab = if self.comparison().is_some() { "Comparison" } else { "Changes" };
+        (sidebar, history_title, changes_tab)
+    }
+
     pub fn set_diff_options(&mut self, options: DiffOptions) {
         if std::mem::replace(&mut self.diff_options, options) != options {
             self.preview = None;
@@ -560,6 +610,26 @@ impl Browser {
 mod tests {
     use super::*;
     use crate::vcs::{Action, branches::BranchAction};
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn desktop_headings_follow_provider_and_history_scope() {
+        let mut browser = Browser::default();
+        browser.show_history(HistoryScope::All);
+        assert_eq!(browser.headings("project", true).1, "All Commits");
+        assert_eq!(browser.headings("project", false).1, "All Revisions");
+        browser.show_history(HistoryScope::File("src/example.txt".into()));
+        assert_eq!(
+            browser.headings("project", true),
+            ("File history · src/example.txt".into(), "example.txt".into(), "Changes")
+        );
+        browser.show_history(HistoryScope::Reference("refs/remotes/origin/main".into()));
+        assert_eq!(browser.headings("project", true).1, "origin/main");
+        let comparison = Comparison { base: "refs/heads/topic".into(), target: None };
+        assert_eq!(comparison.title(), "Comparing topic with local changes");
+        let comparison = Comparison { base: "refs/tags/release".into(), target: Some("1234567890".into()) };
+        assert_eq!(comparison.title(), "Comparing refs/tags/release with 12345678");
+    }
 
     #[test]
     fn switching_branch_resets_reference_scope_and_keeps_file_history() {

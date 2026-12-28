@@ -11,12 +11,14 @@ pub(crate) fn blend(color: u32, background: u32, background_share: u32) -> u32 {
     channel(0) | channel(8) | channel(16)
 }
 
+#[cfg_attr(target_os = "macos", derive(serde::Serialize))]
 pub(crate) struct ChipStyle {
     pub fill: u32,
     pub border: u32,
     pub ink: u32,
 }
 
+#[cfg_attr(target_os = "macos", derive(serde::Serialize))]
 pub(crate) struct Palette {
     pub chrome: u32,
     pub canvas: u32,
@@ -97,7 +99,48 @@ pub(crate) static REPO: Palette = Palette {
     removed_line: rgb(87, 53, 68),
 };
 
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn file_badge(status: &str) -> (&str, u32) {
+    match status {
+        "New" => ("+", rgb(70, 167, 90)),
+        "Added" | "A" => ("A", rgb(51, 114, 181)),
+        "Deleted" | "D" => ("D", rgb(186, 65, 64)),
+        "Missing" => ("−", rgb(181, 96, 65)),
+        "Ignored" => ("I", rgb(98, 109, 124)),
+        "Renamed" | "R" => ("R", rgb(92, 144, 191)),
+        status if crate::vcs::CONFLICT_STATUSES.contains(&status) => ("!", rgb(207, 89, 82)),
+        "Modified" | "M" | "Properties" => ("M", rgb(187, 149, 43)),
+        _ => ("•", rgb(105, 126, 150)),
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", derive(serde::Serialize))]
+pub(crate) struct ConflictColors {
+    pub bands: [u32; 3],
+    pub bar: u32,
+    pub bar_ink: u32,
+    pub current: u32,
+    pub mark: u32,
+}
+
 impl Palette {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn conflict_colors(&self) -> ConflictColors {
+        ConflictColors {
+            bands: [self.added_line, self.inspect, self.inactive_selection],
+            bar: blend(self.accent, self.canvas, 70),
+            bar_ink: self.canvas,
+            current: self.accent,
+            mark: blend(self.accent, self.canvas, 110),
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn graph_colors(&self) -> [u32; 6] {
+        [self.accent, rgb(119, 187, 101), rgb(72, 166, 228), rgb(201, 124, 206), rgb(238, 127, 99), rgb(99, 196, 185)]
+    }
+
     pub(crate) fn head_row(&self) -> u32 {
         blend(self.accent, self.canvas, 195)
     }

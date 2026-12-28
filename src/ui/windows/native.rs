@@ -13,7 +13,6 @@ mod menu;
 #[path = "context.rs"]
 mod context;
 pub use context::{copy_text, fits_in_trash, move_to_recycle_bin, open_path, open_terminal, paste_text};
-pub use conflict_view::conflict_pick;
 #[path = "palette.rs"]
 mod palette;
 #[path = "placement.rs"]
@@ -928,7 +927,7 @@ impl Window {
             {
                 return self.patch_actions.get()[slot].is_some();
             }
-            if ContextCommand::from_id(id).and_then(conflict_view::conflict_pick).is_some() {
+            if ContextCommand::from_id(id).and_then(conflict_pick).is_some() {
                 return self.conflict_command_enabled();
             }
             if ContextCommand::from_id(id).is_some() {

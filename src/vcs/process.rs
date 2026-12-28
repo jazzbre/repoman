@@ -151,15 +151,15 @@ impl Client {
                 authentication.as_ref().and_then(|registration| registration.as_ref().ok())
                     .map(|request| request.environment())
             };
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let helper = std::env::current_exe().ok().zip(serde_json::to_string(keys).ok());
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let environment = helper.as_ref().map(|(executable, paths)| [
                 ("SSH_ASKPASS", executable.as_os_str()),
                 ("SSH_ASKPASS_REQUIRE", std::ffi::OsStr::new("force")),
                 ("REPOMAN_ASKPASS_KEYS", std::ffi::OsStr::new(paths)),
             ]);
-            #[cfg(not(any(windows, target_os = "linux")))]
+            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
             let environment: Option<[(&str, &std::ffi::OsStr); 0]> = None;
             if let Some(environment) = environment {
                 match kind {
@@ -257,6 +257,8 @@ impl Client {
         else if error.kind() == io::ErrorKind::NotFound {
             let install = match self.kind {
                 ProviderKind::Git if cfg!(windows) => "Install Git for Windows with command-line support.",
+                ProviderKind::Git if cfg!(target_os = "macos") => "Install Git with xcode-select --install or brew install git.",
+                ProviderKind::Svn if cfg!(target_os = "macos") => "Install Subversion with brew install subversion.",
                 ProviderKind::Git => "Install Git (Ubuntu: sudo apt install git).",
                 ProviderKind::Svn if cfg!(windows) => "Install the Subversion command-line tools (svn.exe).",
                 ProviderKind::Svn => "Install Subversion (Ubuntu: sudo apt install subversion).",
@@ -462,6 +464,9 @@ fn command_error(stderr: &[u8], stdout: &[u8]) -> String {
         || details.contains("Can't create tunnel") && details.contains("No such file or directory") && details.contains("ssh") {
         let guide = if cfg!(windows) {
             "Enable OpenSSH Client in Windows Optional Features and check PATH."
+        }
+        else if cfg!(target_os = "macos") {
+            "Check that the macOS OpenSSH client is available at /usr/bin/ssh."
         }
         else {
             "Install the OpenSSH client (Ubuntu: sudo apt install openssh-client)."

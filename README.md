@@ -1,8 +1,30 @@
 # repoman
 
-repoman is a desktop client for local Git repositories and SVN working copies. It has a native Windows interface and an experimental GTK4 interface for Linux. A workspace can contain both repository types. A repository can belong to several workspaces.
+repoman is a desktop client for local Git repositories and SVN working copies. It has native Windows and macOS interfaces and an experimental GTK4 interface for Linux. A workspace can contain both repository types. A repository can belong to several workspaces.
 
 repoman checks Git or SVN when it opens or refreshes a repository. If the client is missing, install the suggested command-line tools and choose **Retry** for a saved repository or open the folder again. Restart repoman if the installer changed your PATH. Git LFS is checked for repositories that declare an LFS filter in the root `.gitattributes`. SSH guidance appears when a command cannot start SSH. repoman does not install tools.
+
+## Run on macOS
+
+Open **repoman.app** on macOS 12 or later. The universal build runs on Intel and Apple Silicon. Install the command-line clients you use. Apple's Command Line Tools include Git. Homebrew users can install Subversion with `brew install subversion` and Git LFS with `brew install git-lfs` followed by `git lfs install`.
+
+Choose **Workspace → Open Repository** (⌘O), drop folders on the window, or use **Add from URL**. Switch repositories with Control-Tab and Control-Shift-Tab. Use ⌘1 for local changes, ⌘2 for history, and ⌘3 through ⌘5 for the history inspector. ⌘F focuses search, ⌘R refreshes, and ⌘⇧H jumps to HEAD. Select changed lines or hover over a changed block to stage, unstage or discard it. F7 and Shift-F7 move between conflicts. Use ⌘Return to commit and ⌘⌥Return to commit and push. Click the status bar to see activity across repositories.
+
+Choose **Dark**, **Light**, or **Repo** from **Settings**. The editor, lists, and diff viewer use the same palettes as Windows. Settings and session data live in `~/Library/Application Support/RepoMan`. Configured SSH keys use OpenSSH. **Remember in Keychain** stores a passphrase in the login keychain. Use **SSH Keys → Forget Passphrase** to remove it.
+
+### Build and test on macOS
+
+Use Rust 1.87 or later and Xcode with the macOS SDK and Swift compiler. For a development build, run `cargo run --locked`. To package both architectures, run
+
+~~~sh
+rustup target add x86_64-apple-darwin aarch64-apple-darwin
+bash packaging/macos.sh
+open target/repoman.app
+~~~
+
+The packaging script gives the bundle an ad hoc signature for local use. Distribution with a Developer ID and notarization is a separate step.
+
+Run `cargo test --locked` for Rust tests. With Git, SVN, svnadmin and Python 3 installed, run `python3 tests/ui/macos_smoke.py` from a logged-in Mac desktop. It builds a test version, opens an AppKit window and exercises temporary repositories under `.temp`. The UI test driver is excluded from release builds.
 
 ## Run on Linux
 
@@ -136,4 +158,6 @@ Choose **SSH keys → Forget passphrase…** to clear repoman’s session copy a
 - **src/vcs/** contains the provider interface, provider discovery, and the Git and SVN adapters.
 - **src/settings.rs** owns workspace persistence and identity resolution.
 - **src/ui/desktop.rs** handles navigation, background operations, and repository view state. Each repository has its own operation state. A diff result is matched to its repository and status generation before display.
-- **src/ui/windows/** and **src/ui/windows.rc** wrap the Win32 controls and dialogs. The changes list requests visible rows on demand. A future desktop backend can reuse the controller, settings, and providers.
+- **src/ui/windows/** and **src/ui/windows.rc** wrap the Win32 controls and dialogs. The changes list requests visible rows on demand.
+- **src/ui/macos/** contains the Swift AppKit window and Rust platform adapter. The macOS and Windows interfaces share the desktop controller, actions and control identifiers. Cargo generates the Swift identifiers from **src/ui/desktop_controls.rs**.
+- **src/ui/linux.rs** and **src/ui/linux/** implement the GTK4 desktop.

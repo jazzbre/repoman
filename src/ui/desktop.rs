@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
-#[path = "windows/actions.rs"]
+#[path = "actions.rs"]
 mod actions;
 #[path = "commit_area.rs"]
 mod commit_area;
@@ -32,6 +32,7 @@ use super::context::{ContextSelection, ContextRequest, Target};
 
 enum Reply {
     CommitPaste(commit_area::PasteTarget, Outcome<String>),
+    #[cfg(windows)]
     Unlock(crate::ssh::Unlock),
     RememberedKeys(Outcome<Vec<PathBuf>>),
     Forgotten(Outcome<()>),
@@ -415,16 +416,18 @@ struct Desktop {
 
 pub(super) fn run(window: Window, library_directory: PathBuf) {
     let (sender, receiver) = mpsc::channel();
-    let unlock_sender = sender.clone();
-    let wake = window.waker();
+    #[cfg(windows)]
+    let (unlock_sender, wake) = (sender.clone(), window.waker());
+    #[cfg(windows)]
     crate::ssh::on_unlock(move |request| {
         if unlock_sender.send(Reply::Unlock(request)).is_ok() {
             wake();
         }
     });
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
     let mut desktop = Desktop {
         window,
-        checkout_defaults: CheckoutDefaults::new(std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default()),
+        checkout_defaults: CheckoutDefaults::new(home.map(PathBuf::from).unwrap_or_default()),
         store: None,
         library_directory,
         library_state: LibraryState::Loading,
@@ -531,6 +534,7 @@ impl Desktop {
     }
 
     fn request_close(&mut self) {
+        #[cfg(windows)]
         self.window.cancel_unlocks();
         self.save_layout_if_changed();
         if self.dialog.is_some() {
@@ -1029,6 +1033,7 @@ impl Desktop {
         }
         self.show_activity();
         let mut lines = Vec::new();
+        #[cfg(windows)]
         for root in self.window.unlocking_repositories() {
             lines.push(format!("Waiting for SSH key passphrase for {}…", repository_name(root)));
         }
@@ -1668,8 +1673,8 @@ impl Desktop {
                 ContextCommand::from_id(id),
                 Some(ContextCommand::PrimaryLines | ContextCommand::DiscardLines)
             ) => self.apply_lines(id == ContextCommand::DiscardLines as i32),
-            id if ContextCommand::from_id(id).and_then(platform::conflict_pick).is_some() => {
-                self.resolve_block(ContextCommand::from_id(id).and_then(platform::conflict_pick).unwrap());
+            id if ContextCommand::from_id(id).and_then(conflict_pick).is_some() => {
+                self.resolve_block(ContextCommand::from_id(id).and_then(conflict_pick).unwrap());
             }
             id if matches!(
                 ContextCommand::from_id(id),
@@ -2360,6 +2365,7 @@ impl Desktop {
         let active = self.settings.workspace().active_repository.clone();
         match reply {
             Reply::CommitPaste(target, result) => self.finish_commit_paste(target, result),
+            #[cfg(windows)]
             Reply::Unlock(request) => {
                 if !self.closing {
                     if let Err(error) = self.window.show_unlock(request) {

@@ -53,6 +53,9 @@ fn git(root: &Path, keys: &[PathBuf]) -> Client {
 pub const INSTALL_GUIDE: &str = if cfg!(windows) {
     "Git LFS is unavailable. Install Git LFS from git-lfs.com, run git lfs install, then refresh."
 }
+else if cfg!(target_os = "macos") {
+    "Git LFS is unavailable. Run brew install git-lfs and git lfs install, then refresh."
+}
 else {
     "Git LFS is unavailable. Install git-lfs (Ubuntu: sudo apt install git-lfs), run git lfs install, then refresh."
 };

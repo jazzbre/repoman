@@ -1,6 +1,9 @@
 use std::path::Path;
 use std::process::Command;
 
+#[path = "packaging/macos.rs"]
+mod macos;
+
 fn git_build_version() -> Option<String> {
     let checkout = std::env::var("CARGO_MANIFEST_DIR").ok()?;
     let safe_directory = format!(
@@ -39,10 +42,16 @@ fn git_build_version() -> Option<String> {
 }
 
 fn main() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+    let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if matches!(target.as_str(), "windows" | "macos") {
         let version = git_build_version().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
         println!("cargo:rustc-env=REPOMAN_BUILD_VERSION={version}");
         println!("cargo:rerun-if-changed=src/ui/splash.bmp");
+    }
+    if target == "macos" {
+        macos::build();
+    }
+    else if target == "windows" {
         println!("cargo:rerun-if-changed=src/ui/repoman.ico");
         println!("cargo:rerun-if-changed=src/ui/windows.rc");
         println!("cargo:rerun-if-changed=src/ui/windows.manifest");

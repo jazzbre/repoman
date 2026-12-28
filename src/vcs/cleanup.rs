@@ -68,7 +68,7 @@ fn held_open(path: &Path) -> bool {
     std::fs::OpenOptions::new().read(true).share_mode(0).open(path).is_err()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn held_open(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
 
@@ -77,7 +77,19 @@ fn held_open(path: &Path) -> bool {
     if !lock.is_file() || lock.nlink() != 1 {
         return true;
     }
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(result) = std::process::Command::new("/usr/sbin/lsof").args(["-t", "--"]).arg(path).output() else {
+            return true;
+        };
+        // lsof returns 1 for no matches and for errors. Keep the lock on any diagnostic.
+        if result.status.code() != Some(1) || !result.stdout.is_empty() || !result.stderr.is_empty() {
+            return true;
+        }
+    }
+    #[cfg(target_os = "linux")]
     let Ok(processes) = std::fs::read_dir("/proc") else { return true };
+    #[cfg(target_os = "linux")]
     for process in processes.flatten() {
         if process.file_name().to_string_lossy().parse::<u32>().is_err() {
             continue;
@@ -94,7 +106,18 @@ fn held_open(path: &Path) -> bool {
     !path.symlink_metadata().is_ok_and(|current| current.dev() == lock.dev() && current.ino() == lock.ino())
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn held_open(_path: &Path) -> bool {
     true
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn lock_cleanup_distinguishes_open_and_abandoned_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("index.lock");
+    let file = std::fs::File::create(&path).unwrap();
+    assert!(held_open(&path));
+    drop(file);
+    assert!(!held_open(&path));
 }

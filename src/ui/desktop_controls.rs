@@ -1,5 +1,6 @@
 use super::{ContextCommand, Form};
 use crate::settings::SearchBox;
+use crate::ui::conflicts::Pick;
 use crate::vcs::{branches::BranchAction, stashes::StashAction, Action, RemoteCheckout};
 
 pub const WORKSPACE: i32 = 101;
@@ -162,6 +163,16 @@ pub const TOOLBAR_BUTTONS: [(i32, Action); 6] = [
     (NEW_BRANCH, Action::Branch(BranchAction::Create)),
     (STASH, Action::Stash(StashAction::Save)),
 ];
+
+pub fn conflict_pick(command: ContextCommand) -> Option<Pick> {
+    Some(match command {
+        ContextCommand::TakeOurs => Pick::Ours,
+        ContextCommand::TakeTheirs => Pick::Theirs,
+        ContextCommand::TakeBoth => Pick::OursThenTheirs,
+        ContextCommand::TakeBothTheirsFirst => Pick::TheirsThenOurs,
+        _ => return None,
+    })
+}
 
 pub enum PromptAnswer {
     Text(String),

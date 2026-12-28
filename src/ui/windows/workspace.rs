@@ -1301,37 +1301,8 @@ impl Window {
                     .unwrap_or_default();
             }
         }
-        let displayed_scope = browser.log.as_ref().map_or(&browser.scope, |log| &log.scope);
-        match (&browser.page, displayed_scope) {
-            (Page::History, HistoryScope::File(path)) => self.set_text(SIDEBAR_TITLE, &format!("File history · {path}")),
-            _ => self.set_text(SIDEBAR_TITLE, name),
-        }
-        let scope_name = match displayed_scope {
-            HistoryScope::All if git => "All Commits",
-            HistoryScope::All => "All Revisions",
-            HistoryScope::Reference(reference) => ["refs/heads/", "refs/remotes/", "refs/tags/"]
-                .into_iter()
-                .find_map(|prefix| reference.strip_prefix(prefix))
-                .unwrap_or(reference),
-            HistoryScope::File(path) => crate::ui::working_files::filename(path),
-            HistoryScope::Reflog => "Reflog",
-        };
-        let history_title = match &browser.log {
-            Some(log) => {
-                let count = format!("{}{}", log.revisions.len(), if log.more { "+" } else { "" });
-                if log.filter.is_searching() {
-                    match &log.searched_back_to {
-                        Some(oldest) => format!("{scope_name} · {count} found · back to {oldest}"),
-                        None => format!("{scope_name} · {count} found"),
-                    }
-                }
-                else {
-                    format!("{scope_name} ({count})")
-                }
-            }
-            None => scope_name.to_owned(),
-        };
-        let changes_tab = if browser.comparison().is_some() { "Comparison" } else { "Changes" };
+        let (sidebar, history_title, changes_tab) = browser.headings(name, git);
+        self.set_text(SIDEBAR_TITLE, &sidebar);
         if self.text(TAB_CHANGES) != changes_tab {
             self.set_text(TAB_CHANGES, changes_tab);
             unsafe { InvalidateRect(self.control(TAB_CHANGES), null(), 0); }
@@ -1519,9 +1490,7 @@ impl Window {
                 }),
             );
             if let Some(comparison) = browser.comparison().filter(|_| browser.tab == Inspector::Changes) {
-                let short = |id: &str| id.strip_prefix("refs/heads/").or_else(|| id.strip_prefix("refs/remotes/")).unwrap_or(id).chars().take(if id.starts_with("refs/") { usize::MAX } else { 8 }).collect::<String>();
-                let target = comparison.target.as_deref().map_or_else(|| "local changes".to_owned(), short);
-                self.set_text(REVISION_TITLE, &format!("Comparing {} with {target}", short(&comparison.base)));
+                self.set_text(REVISION_TITLE, &comparison.title());
             }
             if browser.tab != Inspector::Commit {
                 let node = browser

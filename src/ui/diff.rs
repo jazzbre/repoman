@@ -159,7 +159,8 @@ impl Hunks {
     }
 
     pub fn block_at(&self, line: usize) -> Option<Range<usize>> {
-        self.blocks.iter().find(|block| block.contains(&line)).cloned()
+        let index = self.blocks.partition_point(|block| block.end <= line);
+        self.blocks.get(index).filter(|block| block.contains(&line)).cloned()
     }
 
     pub fn has_changes(&self, lines: &Range<usize>) -> bool {
