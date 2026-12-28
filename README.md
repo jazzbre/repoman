@@ -6,7 +6,7 @@ repoman checks Git or SVN when it opens or refreshes a repository. If the client
 
 ## Run on macOS
 
-Open **repoman.app** on macOS 12 or later. The universal build runs on Intel and Apple Silicon. Install the command-line clients you use. Apple's Command Line Tools include Git. Homebrew users can install Subversion with `brew install subversion` and Git LFS with `brew install git-lfs` followed by `git lfs install`.
+Unzip **repoman-0.2.0-macos-universal.zip** and open **repoman.app** on macOS 12 or later. The download is ad hoc signed and has not been notarized by Apple, so macOS may block the first launch. The universal build runs on Intel and Apple Silicon. Install the command-line clients you use. Apple's Command Line Tools include Git. Homebrew users can install Subversion with `brew install subversion` and Git LFS with `brew install git-lfs` followed by `git lfs install`.
 
 Choose **Workspace → Open Repository** (⌘O), drop folders on the window, or use **Add from URL**. Switch repositories with Control-Tab and Control-Shift-Tab. Use ⌘1 for local changes, ⌘2 for history, and ⌘3 through ⌘5 for the history inspector. ⌘F focuses search, ⌘R refreshes, and ⌘⇧H jumps to HEAD. Select changed lines or hover over a changed block to stage, unstage or discard it. F7 and Shift-F7 move between conflicts. Use ⌘Return to commit and ⌘⌥Return to commit and push. Click the status bar to see activity across repositories.
 
@@ -28,7 +28,7 @@ Run `cargo test --locked` for Rust tests. With Git, SVN, svnadmin and Python 3 i
 
 ## Run on Linux
 
-On Ubuntu 24.04 amd64, open the release package in App Center or run `sudo apt install ./repoman_0.1.9_amd64.deb` in its download directory. Launch **repoman** from the applications menu or run `repoman`.
+On Ubuntu 24.04 amd64, open the release package in App Center or run `sudo apt install ./repoman_0.2.0_amd64.deb` in its download directory. Launch **repoman** from the applications menu or run `repoman`.
 
 To build from source with Rust 1.87 or later, run
 
