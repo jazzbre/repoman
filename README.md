@@ -66,6 +66,12 @@ xvfb-run -a dbus-run-session -- /usr/bin/python3 tests/ui/linux_smoke.py target/
 
 To check file row colors against KDE’s light GTK theme, install `breeze-gtk-theme` and prefix the command with `GTK_THEME=Breeze`.
 
+To check diff text at 125% Wayland scaling, install `sway grim fonts-dejavu-core` and run the test on its own headless display.
+
+~~~sh
+dbus-run-session -- /usr/bin/python3 tests/ui/linux_diff_font.py target/release/repoman
+~~~
+
 The remaining sections describe the Windows client.
 
 ## Run on Windows

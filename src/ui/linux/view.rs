@@ -370,6 +370,13 @@ impl Preview {
         let views: [gtk::TextView; 3] = std::array::from_fn(|_| {
             gtk::TextView::builder().monospace(true).editable(false).left_margin(6).top_margin(5).build()
         });
+        // At fractional scales GTK can lose the top stroke of glyphs like 5 and 7.
+        if let Ok(mut options) = gtk::cairo::FontOptions::new() {
+            options.set_hint_style(gtk::cairo::HintStyle::Full);
+            for view in &views {
+                view.set_font_options(Some(&options));
+            }
+        }
         let buffers = std::array::from_fn(|index| {
             let buffer = views[index].buffer();
             for (name, bg, fg) in [
