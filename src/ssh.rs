@@ -352,6 +352,15 @@ impl Drop for Registration {
     }
 }
 
+fn confirm_host(message: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO};
+    let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), text.as_ptr(), windows_sys::w!("Trust SSH host?"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES
+    }
+}
+
 pub fn askpass_helper() -> Option<io::Result<()>> {
     let validating = std::env::var_os(VALIDATE).is_some();
     let name = std::env::var_os(HELPER_PIPE);
@@ -371,6 +380,9 @@ pub fn askpass_helper() -> Option<io::Result<()>> {
                 return Err(io::Error::other("Invalid passphrase."));
             }
             return io::stdout().write_all(&secret.0);
+        }
+        if let Some(result) = crate::ssh_host::answer(&prompt.to_string_lossy(), confirm_host) {
+            return result;
         }
         if std::env::var_os("SSH_ASKPASS_PROMPT").is_some() {
             return Err(io::Error::other("Unsupported SSH prompt."));

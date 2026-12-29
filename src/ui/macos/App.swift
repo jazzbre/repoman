@@ -39,6 +39,20 @@ private var desktop: DesktopWindow!
 
 private func process(_ message: Payload) -> Any? {
     switch message.string(0) {
+    case "confirmHost":
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Trust SSH Host?"
+        alert.informativeText = message.string(1)
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Trust Host")
+        #if UI_TEST
+            testHostConfirmation(alert)
+        #endif
+        return alert.runModal() == .alertSecondButtonReturn
     case "unlock", "keys", "forget": return keychain(message)
     case "trash":
         do {

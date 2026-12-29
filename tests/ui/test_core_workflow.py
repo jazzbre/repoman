@@ -66,6 +66,18 @@ def keys_by_scope():
     file_dialog("Choose a private key", global_key)
     wait(lambda: text(child(editor, 301)) == str(global_key), "selected hidden SSH key")
     answer(editor)
+    permissions = dialog("SSH key permissions")
+    assert str(global_key) in text(child(permissions, 400))
+    assert text(child(permissions, IDOK)) == "Fix Permissions"
+    answer(permissions, IDCANCEL)
+    editor = dialog("Global SSH keys")
+    assert text(child(editor, 301)) == str(global_key)
+    answer(editor)
+    answer(dialog("SSH key permissions"))
+    wait(lambda: saved_library().get("ssh_keys") == [str(global_key)], "fixed key saved")
+    acl = fixture / "key-acl.txt"
+    run("icacls", str(global_key), "/save", str(acl))
+    assert ";;;WD)" not in acl.read_text(encoding="utf-16")
     edit(ID.WORKSPACE_KEYS, "Workspace SSH keys", workspace_key)
     edit(ID.REPOSITORY_KEYS, "Repository SSH keys", f"{repository_key}\r\n{global_key}")
     wait(lambda: enable(ID.FETCH), "repository keys applied")
@@ -224,6 +236,8 @@ def body():
     write(svn / "other.txt", "left out\n")
     for key in (global_key, workspace_key, repository_key):
         write(key, "Test identity path only\n")
+        run("icacls", str(key), "/inheritance:r", "/grant:r", run("whoami") + ":F")
+    run("icacls", str(global_key), "/grant", "*S-1-1-0:R")
     start_at()
     git_commit_stage_and_retry()
     keys_by_scope()

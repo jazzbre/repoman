@@ -131,6 +131,24 @@ def remembered_forget_and_svn():
     fetched()
 
 
+def answer_host_prompt(response):
+    # The OpenSSH helper displays the message box in a separate process.
+    def find_prompt():
+        matches = []
+
+        @enum_proc
+        def inspect(window, _):
+            if title(window) == "Trust SSH host?" and u.IsWindowVisible(window):
+                if any("127.0.0.1" in text(control) and "SHA256:" in text(control) for control in descendants(window)):
+                    matches.append(window)
+            return True
+
+        u.EnumWindows(inspect, 0)
+        return next(iter(matches), None)
+
+    post(wait(find_prompt, "SSH host confirmation", 12), 0x111, response, 0)
+
+
 def rotated_and_unknown_host():
     updated = "changed " + secrets.token_hex(8)
     run(str(WINDOWS_SSH / "ssh-keygen.exe"), "-p", "-f", str(key), "-P", secret, "-N", updated)
@@ -144,12 +162,20 @@ def rotated_and_unknown_host():
     fetched()
     (fixture / "hosts").write_text("")
     fetch()
+    answer_host_prompt(IDNO)
     wait(lambda: enable(ID.FETCH) and "Fetching failed" in status(), "unknown host rejected", 12)
     command(ID.ACTIVITY_LOG)
     activity = dialog("Activity")
     assert any("Host key verification failed" in text(hwnd) for hwnd in descendants(activity)), "the activity log shows the host key error"
     post(activity, 0x111, IDCANCEL, 0)
     assert not any(t.startswith("Unlock SSH key") for _, t in windows())
+    assert not (fixture / "hosts").read_text()
+    fetch()
+    answer_host_prompt(IDYES)
+    fetched()
+    assert (fixture / "hosts").read_text()
+    fetch()
+    fetched()
     close()
     assert not any(secret in path.read_text(encoding="utf-8") for path in profile.glob("*.json")), "no passphrase in the settings"
 

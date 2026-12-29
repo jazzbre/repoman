@@ -155,7 +155,11 @@ repoman uses the first nonempty list in the following order.
 2. The active workspace.
 3. Global settings.
 
-Clear a list to inherit. With all three lists empty, each client uses its own SSH configuration. With keys selected, Git SSH remotes and SVN's standard **svn+ssh** tunnel use OpenSSH. Trust the server with OpenSSH before connecting. An SSH agent can supply an unlocked key.
+Clear a list to inherit. With all three lists empty, each client uses its own SSH configuration. With keys selected, Git SSH remotes and SVN's standard **svn+ssh** tunnel use OpenSSH. An SSH agent can supply an unlocked key.
+
+When you save SSH keys, repoman checks the files and lists any with overly broad permissions. **Fix Permissions** sets the listed files to `0600` on macOS and Linux. On Windows it disables permission inheritance and grants access only to your account. Ownership stays unchanged. **Cancel** returns to the editor without saving. Git and SVN operations never trigger this repair.
+
+When OpenSSH asks whether to trust a new host, repoman shows the host and its SHA256 fingerprint. Compare it with a trusted record from the server administrator. Confirm only if it matches. OpenSSH saves the accepted key in its known hosts file. If a saved key changes, repoman leaves the warning in place.
 
 When OpenSSH requests a selected key’s passphrase, repoman opens an **Unlock SSH key** prompt for that repository. You can switch repositories while it waits. Unlocking remembers the passphrase for this repoman session. Check **Remember this key in Windows Credential Manager** to reuse it after restarting repoman or Windows. Workspaces using the same key share the remembered passphrase.
 

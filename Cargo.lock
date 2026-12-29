@@ -780,6 +780,7 @@ dependencies = [
  "fs2",
  "gtk4",
  "image",
+ "libc",
  "regex",
  "roxmltree",
  "serde",

@@ -1,7 +1,25 @@
 import AppKit
 
+func testHostConfirmation(_ alert: NSAlert) {
+    guard let button = ProcessInfo.processInfo.environment["REPOMAN_TEST_HOST_BUTTON"] else { return }
+    precondition(alert.informativeText.contains("example.org (192.0.2.1)"))
+    precondition(alert.informativeText.contains("ED25519 fingerprint: SHA256:0123456789012345678901234567890123456789012"))
+    precondition(alert.buttons.first?.title == "Cancel")
+    DispatchQueue.main.async {
+        alert.buttons.first { $0.title == button }!.performClick(nil)
+    }
+}
+
 func startSmokeTest(_ app: DesktopWindow) {
     guard ProcessInfo.processInfo.environment["REPOMAN_MACOS_UI_TEST"] == "1" else { return }
+    func findButton(_ view: NSView, _ title: String) -> NSButton? {
+        if let button = view as? NSButton, button.title == title { return button }
+        for child in view.subviews {
+            if let found = findButton(child, title) { return found }
+        }
+        return nil
+    }
+    let testKey = ProcessInfo.processInfo.environment["REPOMAN_TEST_KEY"]!
     func firstInput(_ view: NSView) -> NSTextField? {
         if let field = view as? NSTextField, field.isEditable { return field }
         for child in view.subviews {
@@ -259,6 +277,23 @@ func startSmokeTest(_ app: DesktopWindow) {
             sheet.defaultButtonCell?.performClick(nil)
         case 37:
             guard rebaseVerified, app.window.attachedSheet == nil else { return }
+            app.performCommand(app.menuItems[GLOBAL_KEYS]!)
+        case 38, 40:
+            guard let sheet = app.window.attachedSheet, let editor = sheet.initialFirstResponder as? NSTextView else { return }
+            if phase == 40 {
+                precondition(editor.string == testKey)
+                let attributes = try! FileManager.default.attributesOfItem(atPath: testKey)
+                precondition(attributes[.posixPermissions] as? Int == 0o644)
+            }
+            editor.string = testKey
+            sheet.defaultButtonCell?.performClick(nil)
+        case 39, 41:
+            guard let sheet = app.window.attachedSheet, let fix = findButton(sheet.contentView!, "Fix Permissions") else { return }
+            precondition(sheet.defaultButtonCell !== fix.cell && fix.keyEquivalent != "\r")
+            if phase == 39 { findButton(sheet.contentView!, "Cancel")!.performClick(nil) }
+            else { fix.performClick(nil) }
+        case 42:
+            guard ready, app.window.attachedSheet == nil else { return }
             timer.invalidate()
             print("Mac smoke passed")
             app.window.performClose(nil)

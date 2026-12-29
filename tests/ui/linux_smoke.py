@@ -1003,6 +1003,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
     private_key = root / ".ssh" / ".test-key"
     private_key.parent.mkdir()
     private_key.touch()
+    private_key.chmod(0o644)
     git = root / "git-demo"
     svn = root / "svn-demo"
     command("git", "init", "-q", git)
@@ -1019,6 +1020,21 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
     command("svn", "checkout", "-q", (root / "server").as_uri(), svn)
     (svn / "sample.txt").write_text("sample\n")
     desktop = pyatspi.Registry.getDesktop(0)
+    prompt = ("The authenticity of host 'example.org (192.0.2.1)' can't be established.\n"
+              "ED25519 key fingerprint is: SHA256:0123456789012345678901234567890123456789012\n"
+              "Are you sure you want to continue connecting (yes/no/[fingerprint])? ")
+    for button, expected in [("Cancel", b""), ("Trust Host", b"yes\n")]:
+        helper = dict(os.environ, REPOMAN_ASKPASS_KEYS="[]")
+        process = subprocess.Popen([sys.argv[1], prompt], env=helper, stdout=subprocess.PIPE)
+        try:
+            app = wait_for(lambda: next((item for item in desktop if item.get_process_id() == process.pid), None))
+            click(find(button))
+            assert process.communicate(timeout=10)[0] == expected
+            assert (process.returncode == 0) == bool(expected)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
     process = subprocess.Popen([sys.argv[1], git])
     try:
         app = wait_for(lambda: next((item for item in desktop if item.get_process_id() == process.pid), None))
@@ -1145,6 +1161,13 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         wait_for(lambda: all(window is None or window.name != "Private key" for window in app))
         assert command("gsettings", "get", "org.gtk.gtk4.Settings.FileChooser", "show-hidden") == "false"
         click(find("Save"))
+        find("Fix Permissions")
+        shortcut("Return")
+        wait_for(lambda: not any(node.name == "Fix Permissions" for node in descendants(app)))
+        assert private_key.stat().st_mode & 0o777 == 0o644
+        click(find("Save"))
+        click(find("Fix Permissions"))
+        wait_for(lambda: private_key.stat().st_mode & 0o777 == 0o600)
         config = root / "config" / "repoman"
         wait_for(lambda: (config / "workspaces.json").exists()
                  and json.loads((config / "workspaces.json").read_text()).get("ssh_keys") == [str(private_key)])

@@ -14,6 +14,9 @@ pub fn forget(key: &Path) -> Outcome<()> {
 pub fn askpass() -> Option<bool> {
     let configured = std::env::var("REPOMAN_ASKPASS_KEYS").ok()?;
     let prompt = std::env::args().nth(1).unwrap_or_default();
+    if let Some(result) = crate::ssh_host::answer(&prompt, |message| request(json!(["confirmHost", message])) == true) {
+        return Some(result.is_ok());
+    }
     let keys: Vec<PathBuf> = serde_json::from_str(&configured).unwrap_or_default();
     let Some(key) = keys
         .into_iter()

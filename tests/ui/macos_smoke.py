@@ -14,6 +14,17 @@ binary = Path(environment.get("CARGO_TARGET_DIR", root / "target")) / "debug/rep
 with tempfile.TemporaryDirectory(dir=scratch) as directory:
     home = Path(directory)
     environment.update(HOME=directory, GIT_CONFIG_NOSYSTEM="1")
+    prompt = ("The authenticity of host 'example.org (192.0.2.1)' can't be established.\n"
+              "ED25519 key fingerprint is: SHA256:0123456789012345678901234567890123456789012\n"
+              "Are you sure you want to continue connecting (yes/no/[fingerprint])? ")
+    for button, expected in [("Cancel", b""), ("Trust Host", b"yes\n")]:
+        helper = dict(environment, REPOMAN_ASKPASS_KEYS="[]", REPOMAN_TEST_HOST_BUTTON=button)
+        result = subprocess.run([binary.resolve(), prompt], env=helper, stdout=subprocess.PIPE, timeout=15)
+        assert result.stdout == expected and (result.returncode == 0) == bool(expected)
+    key = home / "test identity"
+    key.write_text("fixture")
+    key.chmod(0o644)
+    environment["REPOMAN_TEST_KEY"] = str(key)
     git = home / "git-project"
     svn = home / "svn-project"
     server = home / "server"
@@ -36,6 +47,7 @@ with tempfile.TemporaryDirectory(dir=scratch) as directory:
     hook.write_text("#!/bin/sh\nsleep 2\n")
     hook.chmod(0o755)
     run(binary.resolve(), git, svn)
+    assert key.stat().st_mode & 0o777 == 0o600
     subject = subprocess.check_output(["git", "log", "-1", "--format=%s"], cwd=git, env=environment)
     run("git", "show-ref", "--verify", "--quiet", "refs/heads/mac-smoke", cwd=git)
     assert subject.strip() == b"Mac smoke commit"

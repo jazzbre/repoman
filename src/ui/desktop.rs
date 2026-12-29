@@ -2115,10 +2115,20 @@ impl Desktop {
                 return;
             }
             DialogTarget::Keys(scope) => {
+                let appearance = self.settings.appearance.clone();
+                let owner = self.window.dialog_owner();
                 self.checking_keys = Some(scope);
                 self.background(move || {
                     let keys = parse_keys(&value);
-                    let result = validate_keys(&keys);
+                    let result = validate_keys(&keys, |message| {
+                        let form = Form {
+                            title: "SSH key permissions".into(),
+                            intro: String::new(),
+                            fields: vec![Field::Note(message)],
+                            confirm: FormButton::Destructive("Fix Permissions"),
+                        };
+                        platform::ask(Prompt::Form(form), appearance, owner).map(|answer| answer.is_some())
+                    });
                     Reply::KeysChecked(keys, result)
                 });
                 return;

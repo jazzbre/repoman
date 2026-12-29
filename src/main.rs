@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod settings;
+mod ssh_host;
 #[cfg(target_os = "linux")]
 mod linux_ssh;
 #[cfg(windows)]

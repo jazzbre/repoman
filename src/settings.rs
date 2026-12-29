@@ -18,13 +18,15 @@ pub fn parse_keys(text: &str) -> Vec<PathBuf> {
     text.lines().map(str::trim).filter(|line| !line.is_empty()).map(PathBuf::from).collect()
 }
 
-pub fn validate_keys(keys: &[PathBuf]) -> Result<(), String> {
+mod key_permissions;
+
+pub fn validate_keys(keys: &[PathBuf], confirm: impl FnOnce(String) -> Result<bool, String>) -> Result<(), String> {
     for key in keys {
         if !key.is_absolute() || !key.is_file() {
             return Err(format!("Choose an existing SSH key file with an absolute path. {}", key.display()));
         }
     }
-    Ok(())
+    key_permissions::check(keys, confirm)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

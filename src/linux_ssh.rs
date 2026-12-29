@@ -52,9 +52,27 @@ fn remember(key: &Path, passphrase: &[u8]) -> Result<(), String> {
     }
 }
 
+fn confirm_host(message: &str) -> bool {
+    if gtk::init().is_err() {
+        return false;
+    }
+    let dialog = gtk::MessageDialog::builder()
+        .text("Trust SSH host?")
+        .secondary_text(message)
+        .message_type(gtk::MessageType::Warning)
+        .build();
+    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    dialog.add_button("Trust Host", gtk::ResponseType::Accept);
+    dialog.set_default_response(gtk::ResponseType::Cancel);
+    gtk::glib::MainContext::default().block_on(dialog.run_future()) == gtk::ResponseType::Accept
+}
+
 pub fn askpass() -> Option<bool> {
     let configured = std::env::var("REPOMAN_ASKPASS_KEYS").ok()?;
     let prompt = std::env::args().nth(1).unwrap_or_default();
+    if let Some(result) = crate::ssh_host::answer(&prompt, confirm_host) {
+        return Some(result.is_ok());
+    }
     let keys: Vec<PathBuf> = serde_json::from_str(&configured).unwrap_or_default();
     let Some(key) = keys
         .into_iter()

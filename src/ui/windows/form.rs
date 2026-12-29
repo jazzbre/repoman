@@ -149,10 +149,11 @@ fn template(form: &Form) -> Vec<u32> {
     }
     top += 6;
     let cancel_left = DIALOG_WIDTH - MARGIN - BUTTON_WIDTH;
-    let confirm_left = cancel_left - 6 - BUTTON_WIDTH;
+    let confirm_width = BUTTON_WIDTH.max(form.confirm.label().len() as i16 * 4 + 8);
+    let confirm_left = cancel_left - 6 - confirm_width;
     let button_style = |default: bool| WS_TABSTOP | if default { BS_DEFPUSHBUTTON as u32 } else { BS_PUSHBUTTON as u32 };
     let cancel = form.confirm.cancel_by_default();
-    push_item(&mut words, BUTTON_CLASS, form.confirm.label(), IDOK, button_style(!cancel), [confirm_left, top, BUTTON_WIDTH, 16]);
+    push_item(&mut words, BUTTON_CLASS, form.confirm.label(), IDOK, button_style(!cancel), [confirm_left, top, confirm_width, 16]);
     push_item(&mut words, BUTTON_CLASS, "Cancel", IDCANCEL, button_style(cancel), [cancel_left, top, BUTTON_WIDTH, 16]);
     words[8] = (top + 16 + 8) as u16;
     let mut aligned = vec![0u32; words.len().div_ceil(2)];

@@ -346,11 +346,22 @@ impl Desktop {
                 let dialog = dialog.clone();
                 let warning = warning.clone();
                 let desktop = app.clone();
+                let owner = glib::SendWeakRef::from(dialog.downgrade());
                 dialog.set_sensitive(false);
                 app.activity.task(
                     "Checking SSH keys".into(),
                     move || {
-                        crate::settings::validate_keys(&keys)?;
+                        crate::settings::validate_keys(&keys, |message| {
+                            let (sender, receiver) = std::sync::mpsc::channel();
+                            glib::idle_add_once(move || {
+                                if let Some(owner) = owner.upgrade().filter(|owner| owner.is_visible()) {
+                                    forms::confirm(&owner, &message, "Fix Permissions", move |approved| {
+                                        let _ = sender.send(approved);
+                                    });
+                                }
+                            });
+                            Ok(receiver.recv().unwrap_or(false))
+                        })?;
                         Ok(keys)
                     },
                     move |result| {
