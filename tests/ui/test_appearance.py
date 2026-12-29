@@ -33,6 +33,10 @@ def bgr(hex_color):
 def choose_scheme(id, expected):
     command(id)
     wait(lambda: background(ID.CHANGES) == expected, "scheme " + expected)
+    ink = {ID.LIGHT_SCHEME: "202936", ID.DARK_SCHEME: "eee7df", ID.REPO_SCHEME: "e0efff"}[id]
+    for file_list in (ID.CHANGES, ID.STAGED):
+        assert send(control(file_list), 0x1025, 0, 0) == bgr(expected), "file row background"
+        assert send(control(file_list), 0x1023, 0, 0) == bgr(ink), "file name color"
     submenu = u.GetSubMenu(u.GetMenu(main), 3)
     assert [scheme for scheme in (ID.DARK_SCHEME, ID.LIGHT_SCHEME, ID.REPO_SCHEME) if u.GetMenuState(submenu, scheme, 0) & 8] == [id], "checked scheme"
     assert send(main, 0x120, ord("l") | (16 << 16), submenu) == (2 << 16) | 1, "menu caption and keyboard mnemonic survived the switch"

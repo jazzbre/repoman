@@ -645,6 +645,18 @@ def check_settings_menu():
     settled("git-demo")
 
 
+def check_unselected_file_row():
+    click(find("sub/one"))
+    command("xdotool", "mousemove", "0", "0")
+    bounds = find("sub/two").queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+    point = f"{os.environ['DISPLAY']}+{bounds.x + bounds.width // 2},{bounds.y + bounds.height // 2}"
+    background = subprocess.check_output([
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "x11grab", "-video_size", "1x1", "-draw_mouse", "0",
+        "-i", point, "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
+    ])
+    assert background.hex() == "0e1420", f"Unselected file row background: {background.hex()}"
+
+
 def check_menus():
     def settings():
         return json.loads((root / "config/repoman/workspaces.json").read_text())
@@ -725,6 +737,7 @@ def check_menus():
     shortcut("F5")
     find("Unstaged  (2)")
     find("Ready  ·  clone")
+    check_unselected_file_row()
     shortcut("ctrl+f")
     command("xdotool", "type", "one")
     find("Unstaged  (1 of 2)")

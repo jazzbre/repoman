@@ -23,6 +23,7 @@ button:hover, row:hover { background: @rm_button; }
 button.active, .strip button.active { background: @rm_inactive; color: @rm_ink; border-bottom-color: @rm_accent; }
 .strip button.active { background: @rm_panel; color: @rm_accent; }
 row { padding: 0 7px; min-height: 23px; }
+list > row { background: transparent; color: @rm_ink; }
 row:selected, .primary, .avatar { background: @rm_selected; color: @rm_ink; }
 list:not(:focus-within) row:selected { background: @rm_inactive; }
 paned > separator { background: @rm_edge; min-width: 1px; min-height: 1px; }

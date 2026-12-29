@@ -58,11 +58,13 @@ Under WSL, repoman defaults to Cairo software rendering to avoid WSLg graphics d
 
 WSL runs Linux Git with its own configuration. If Windows and Linux report different changes for the same checkout, compare `git config --get core.autocrlf` in both environments before staging files. For a Windows checkout that uses `core.autocrlf=true`, try `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=true ./target/release/repoman` in WSL to match that setting for one run.
 
-To run the Linux UI smoke test, install `xvfb xauth xdotool dbus-daemon python3-pyatspi` and run
+To run the Linux UI smoke test, install `xvfb xauth xdotool dbus-daemon python3-pyatspi ffmpeg` and run
 
 ~~~sh
 xvfb-run -a dbus-run-session -- /usr/bin/python3 tests/ui/linux_smoke.py target/release/repoman
 ~~~
+
+To check file row colors against KDE’s light GTK theme, install `breeze-gtk-theme` and prefix the command with `GTK_THEME=Breeze`.
 
 The remaining sections describe the Windows client.
 
