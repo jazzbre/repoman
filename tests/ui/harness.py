@@ -1031,7 +1031,8 @@ def gated_build():
     target = SCRATCH / "target-gated"
     shutil.rmtree(checkout, ignore_errors=True)
     shutil.copytree(ROOT / "src", checkout / "src")
-    for name in ["Cargo.toml", "Cargo.lock", "build.rs"]:
+    for name in ["Cargo.toml", "Cargo.lock", "build.rs", "packaging/macos.rs"]:
+        (checkout / name).parent.mkdir(exist_ok=True)
         shutil.copyfile(ROOT / name, checkout / name)
     with (checkout / "src/main.rs").open("a", encoding="utf-8") as file:
         file.write(GATE_FUNCTION)
