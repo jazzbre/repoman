@@ -150,15 +150,9 @@ impl Pane {
         }
     }
 
-    pub(super) fn group_actions(
-        self: &Rc<Self>,
-        section: &gtk::Expander,
-        entries: &gtk::Box,
-        group: &'static str,
-        log: Arc<History>,
-    ) {
+    pub(super) fn group_actions(self: &Rc<Self>, section: &gtk::Expander, group: &'static str, log: &History) {
         let target = match group {
-            "Remotes" => Target::NewRemote { push_branch: unpushed_branch(&log), push_after: false },
+            "Remotes" => Target::NewRemote { push_branch: unpushed_branch(log), push_after: false },
             "Stashes" => Target::Stash(None),
             "Submodules" => Target::Submodule(None),
             "Worktrees" => Target::NewWorktree,
@@ -175,49 +169,29 @@ impl Pane {
                 pane.populate(menu, target.clone());
             }
         });
-        let count = match group {
-            "Remotes" => log.remotes.len(),
-            _ => return,
-        };
-        let weak = Rc::downgrade(self);
-        let extra = gtk::Box::new(Vertical, 0);
-        entries.append(&extra);
-        let parent = extra.downgrade();
-        let mut next = 0;
-        glib::idle_add_local(move || {
-            let Some(entries) = parent.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            let end = (next + PAGE).min(count);
-            for index in next..end {
-                let remote = &log.remotes[index];
-                let (name, value, target) = (remote.name.clone(), remote.url.clone(), Target::Remote(remote.clone()));
-                let row = gtk::Box::new(Horizontal, 0);
-                row.set_focusable(true);
-                row.append(&label(&name));
-                copy_shortcut(&row, value);
-                let owner = weak.clone();
-                context(&row, move |menu| {
-                    if let Some(pane) = owner.upgrade() {
-                        pane.populate(menu, target.clone());
-                    }
-                });
-                entries.append(&row);
-            }
-            next = end;
-            if end == count {
-                glib::ControlFlow::Break
-            }
-            else {
-                glib::ControlFlow::Continue
+    }
+
+    pub(super) fn remote_actions(self: &Rc<Self>, row: &impl IsA<gtk::Widget>, remote: &crate::vcs::remotes::Remote) {
+        copy_shortcut(row, remote.url.clone());
+        let remote = remote.clone();
+        let owner = Rc::downgrade(self);
+        context(row, move |menu| {
+            if let Some(pane) = owner.upgrade() {
+                pane.populate(menu, Target::Remote(remote.clone()));
             }
         });
     }
+
     pub(super) fn submodule_row(self: &Rc<Self>, entries: &gtk::Box, module: &crate::vcs::submodules::Submodule, depth: u8) {
-        let row = gtk::Box::new(Horizontal, 0);
+        let name = module.path.rsplit('/').next().unwrap_or(&module.path);
+        let row = reference_content(depth, "·", name);
+        row.add_css_class("reference-leaf");
         row.set_focusable(true);
-        row.set_margin_start(i32::from(depth) * 12);
-        row.append(&label(&[module.path.as_str(), module.state.label()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("  ·  ")));
+        row.set_tooltip_text(Some(&module.path));
+        let state = module.state.label();
+        if !state.is_empty() {
+            row.append(&styled(state, "branch-note"));
+        }
         copy_shortcut(&row, module.path.clone());
         let target = Target::Submodule(Some(module.clone()));
         let owner = Rc::downgrade(self);

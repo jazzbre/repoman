@@ -174,6 +174,19 @@ def showing(predicate):
                                  if predicate(node.name) and node.getState().contains(pyatspi.STATE_SHOWING)), None))
 
 
+def reference_label(group, name):
+    def locate():
+        section = next((node for node in descendants(app) if node.getRole() == pyatspi.ROLE_PUSH_BUTTON
+                        and node.name.split(" ", 1)[0] == group and node.getState().contains(pyatspi.STATE_SHOWING)), None)
+        if section:
+            labels = [node for node in descendants(section) if node.getRole() == pyatspi.ROLE_LABEL
+                      and node.name.lstrip("▸▾ ") == name]
+            assert len(labels) <= 1, f"Duplicate {group} row for {name}"
+            if labels:
+                return labels[0]
+    return wait_for(locate)
+
+
 def check_ignore_whitespace(repository):
     def shows(text):
         return wait_for(lambda: any(text in node.queryText().getText(0, -1)
@@ -219,20 +232,24 @@ def check_branch_cleanup():
     click(next(node for node in descendants(dialog) if node.name == "Delete"))
     wait_for(lambda: "stale" not in command("git", "branch", "--format=%(refname:short)", cwd=git).split())
     assert "feature" in command("git", "branch", "--format=%(refname:short)", cwd=git).split()
+    wait_for(lambda: not any(window and window.name == "Clean up branches" for window in app))
     find("Ready  ·  git-demo")
 
 
 def check_repository_info():
     titles = wait_for(lambda: [node for node in descendants(app) if node.name == "git-demo" and node.getRole() == pyatspi.ROLE_LABEL
                                and node.getState().contains(pyatspi.STATE_SHOWING)])
-    right_click(max(titles, key=lambda node: node.queryComponent().getExtents(pyatspi.WINDOW_COORDS).y))
-    find("Show in File Manager")
+    title = max(titles, key=lambda node: node.queryComponent().getExtents(pyatspi.WINDOW_COORDS).y)
+    def open_menu():
+        right_click(title)
+        return any(node.name == "Show in File Manager" for node in descendants(app))
+    wait_for(open_menu)
     find("Copy Full Path")
     find("Edit Remote URL…")
     click(find("Open in Terminal"))
     wait_for(lambda: terminal_report.exists() and terminal_report.read_text() == f"{git}\n")
     find("Ready  ·  git-demo")
-    right_click(max(titles, key=lambda node: node.queryComponent().getExtents(pyatspi.WINDOW_COORDS).y))
+    right_click(title)
     click(find("Repository Info…"))
     dialog = wait_for(lambda: next((window for window in app if window is not None and window.name == "Repository info · git-demo"), None))
     view = wait_for(lambda: next((node for node in descendants(dialog) if node.getRole() == pyatspi.ROLE_TEXT), None))
@@ -289,8 +306,7 @@ def check_clone_url(clone):
 
 def check_submodule_editing(parent, module):
     def submodule_menu():
-        headings = wait_for(lambda: [node for node in descendants(app) if node.name.startswith("Submodules common")])
-        right_click(next(node for node in descendants(headings[-1]) if node.name.startswith("common")))
+        right_click(reference_label("Submodules", "common"))
     source = root / "submodule-source"
     command("git", "clone", "-q", git, source)
     command("git", "switch", "-q", "-c", "followed", cwd=source)
@@ -314,7 +330,7 @@ def check_submodule_editing(parent, module):
 
 def check_submodules_follow_branches(parent, module):
     def switch(name):
-        branch = wait_for(lambda: next((node for node in descendants(app) if node.name.endswith(f"  {name}")), None))
+        branch = reference_label("Branches", name)
         bounds = branch.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
         command("xdotool", "mousemove", str(bounds.x + 30), str(bounds.y + 8), "click", "3")
         click(find(f"Switch to {name}"))
@@ -470,13 +486,17 @@ def check_force_push_and_remote_delete(clone):
     command("git", "branch", "-q", "-D", "reworded", cwd=clone)
     shortcut("F5")
     find("Ready  ·  clone")
-    click(showing(lambda name: name == "▸  origin"))
-    right_click(showing(lambda name: name == "  ·   reworded"))
+    origin = reference_label("Remotes", "origin")
+    origin_x = origin.queryComponent().getExtents(pyatspi.WINDOW_COORDS).x
+    click(origin)
+    branch = reference_label("Remotes", "reworded")
+    assert branch.queryComponent().getExtents(pyatspi.WINDOW_COORDS).x == origin_x + 14
+    right_click(branch)
     click(find("Delete origin/reworded…"))
     click(find("Continue"))
     wait_for(lambda: not command("git", "for-each-ref", "refs/heads/reworded", cwd=destination))
     find("Ready  ·  clone")
-    click(showing(lambda name: name == "▾  origin"))
+    click(reference_label("Remotes", "origin"))
 
 
 def check_detached_new_branch(clone):
@@ -543,7 +563,7 @@ def check_rebase():
         git_command("commit", "-qm", f"Rebase {name}")
     click(find("Refresh"))
     find("Ready  ·  git-demo")
-    right_click(showing(lambda name: name.endswith("  rebase-base")))
+    right_click(reference_label("Branches", "rebase-base"))
     click(find("Rebase 'rebase-demo' onto rebase-base…"))
     click(button_in(find("Rebase"), "Rebase"))
     wait_for(lambda: subjects()[:3] == ["Rebase two", "Rebase one", "Base extra"])
@@ -709,9 +729,12 @@ def check_menus():
     click(confirm)
     wait_for(lambda: all(window is None or window.name != "Pull" for window in app))
     find("Ready  ·  clone")
+    branch = reference_label("Branches", command("git", "branch", "--show-current", cwd=clone))
+    origin = reference_label("Remotes", "origin")
+    assert origin.queryComponent().getExtents(pyatspi.WINDOW_COORDS).x == branch.queryComponent().getExtents(pyatspi.WINDOW_COORDS).x
     for target, actions in [
         ("Remotes", ["Add Remote…"]),
-        ("origin", ["Fetch origin", "Prune origin", "Edit URL of origin…", "Remove origin…"]),
+        ("origin", ["Fetch origin", "Prune origin", "Edit URL of origin…", "Rename origin…", "Remove origin…", "Copy Remote URL"]),
         ("Submodules", ["Add Submodule…", "Update All Submodules"]),
         ("Worktrees", ["New Worktree…", "Prune Worktrees"]),
         ("Stashes", ["Stash Changes…"]),
@@ -877,6 +900,10 @@ def check_menus():
 
 def check_activity_log():
     command("git", "remote", "add", "origin", str(root / "missing-remote.git"), cwd=git)
+    shortcut("F5")
+    right_click(reference_label("Remotes", "origin"))
+    find("Fetch origin")
+    command("xdotool", "key", "Escape")
     command("git", "config", "remote.origin.uploadpack",
             'for i in $(seq 1 200); do [ -f .git/release-fetch ] && break; sleep 0.05; done; git upload-pack', cwd=git)
     click(find("Fetch"))
@@ -1096,7 +1123,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         click(find("Create"))
         wait_for(lambda: command("git", "tag", cwd=git) == "smoke-tag")
         find("Ready  ·  git-demo")
-        tag_label = wait_for(lambda: next((node for node in descendants(app) if node.name.endswith("  smoke-tag")), None))
+        tag_label = reference_label("Tags", "smoke-tag")
         right_click(tag_label)
         find("Check Out smoke-tag…")
         find("Push smoke-tag…")
@@ -1112,7 +1139,7 @@ with tempfile.TemporaryDirectory(dir=".temp") as directory:
         wait_for(lambda: any(node.queryText().getText(0, -1).strip() == "changed"
                              for node in descendants(app) if node.getRoleName() == "text"))
         click(find("Commit"))
-        branch = wait_for(lambda: next((node for node in descendants(app) if node.name.endswith("  feature")), None))
+        branch = reference_label("Branches", "feature")
         click(branch)
         find("Ready  ·  git-demo")
         assert command("git", "branch", "--show-current", cwd=git) != "feature"
@@ -1381,8 +1408,7 @@ esac
         untracked = module / "untracked.txt"
         untracked.write_text("keep me\n")
         for kept in (True, False):
-            headings = wait_for(lambda: [node for node in descendants(app) if node.name.startswith("Submodules common")])
-            right_click(next(node for node in descendants(headings[-1]) if node.name.startswith("common")))
+            right_click(reference_label("Submodules", "common"))
             click(find("Remove common…"))
             click(find("Continue"))
             wait_for(lambda: any("hasn't recorded" in node.name for node in descendants(app)) if kept else not module.exists())

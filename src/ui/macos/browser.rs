@@ -328,6 +328,7 @@ impl Window {
             .iter()
             .map(|row| match *row {
                 ReferenceRow::ProjectUrl => json!([log.project_url, "", 0, false]),
+                ReferenceRow::Remote { index } => json!([log.remotes[index].name, "·", 1, false]),
                 ReferenceRow::Group(group) => {
                     json!([group, if state.collapsed.contains(group) { "▸" } else { "▾" }, 0, true])
                 }
@@ -435,6 +436,7 @@ impl Window {
     pub fn context_remote(&self, point: Option<Point>) -> Option<(Option<String>, Point)> {
         let name = match self.reference_row()? {
             ReferenceRow::Group("Remotes") => None,
+            ReferenceRow::Remote { index } => Some(self.browser.log.as_ref()?.remotes.get(index)?.name.clone()),
             ReferenceRow::Folder {
                 group: "Remotes",
                 index,

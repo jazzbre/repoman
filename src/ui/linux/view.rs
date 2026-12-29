@@ -30,6 +30,18 @@ pub(super) fn styled(text: &str, class: &str) -> gtk::Label {
     widget
 }
 
+pub(super) fn reference_content(depth: u8, icon: &str, name: &str) -> gtk::Box {
+    let content = gtk::Box::new(Horizontal, 0);
+    content.set_margin_start(7 + i32::from(depth) * 14);
+    let marker = label(icon);
+    marker.set_width_request(14);
+    content.append(&marker);
+    let caption = label(name);
+    caption.set_hexpand(true);
+    content.append(&caption);
+    content
+}
+
 pub(super) fn mark(button: &gtk::Button, active: bool) {
     if active {
         button.add_css_class("active");

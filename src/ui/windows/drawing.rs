@@ -160,6 +160,9 @@ impl Surface {
                 .map_or("", |pair| &pair[(control == SPLIT_NEW) as usize].text),
             REFS => match self.reference_rows.get(row) {
                 Some(ReferenceRow::Group(name)) => name,
+                Some(ReferenceRow::Remote { index }) => self.reference_log.as_ref()
+                    .and_then(|log| log.remotes.get(*index))
+                    .map_or("", |remote| &remote.name),
                 Some(ReferenceRow::Folder { group, index, end, .. }) => self
                     .reference_log
                     .as_ref()
@@ -682,6 +685,10 @@ pub(super) unsafe fn draw_row(window: HWND, control: i32, draw: &NMLVCUSTOMDRAW,
                     let indent = x + scale(14) * (*depth as i32 + 1);
                     label(dc, data.fonts.normal, secondary_ink, "·", rect(indent, top, indent + scale(10), bottom), 0);
                     label(dc, data.fonts.normal, colors.ink, text, rect(indent + scale(10), top, state_left - scale(4), bottom), 0);
+                }
+                Some(ReferenceRow::Remote { .. }) => {
+                    label(dc, data.fonts.normal, secondary_ink, "·", rect(x + scale(14), top, x + scale(24), bottom), 0);
+                    label(dc, data.fonts.normal, colors.ink, text, rect(x + scale(24), top, bounds.right, bottom), 0);
                 }
                 Some(ReferenceRow::ProjectUrl) => {
                     label(dc, data.fonts.normal, secondary_ink, text, rect(x + scale(14), top, bounds.right, bottom), 0);

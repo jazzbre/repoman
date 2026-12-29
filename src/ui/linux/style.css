@@ -7,6 +7,7 @@ textview { color: @rm_ink; font-family: DIFF_FONT, monospace; font-size: DIFF_SI
 .sidebar, .sidebar list, .heading, .editor { background: @rm_panel; }
 .sidebar { padding: 3px 6px; }
 .sidebar button { background: transparent; padding: 2px 7px; }
+.sidebar .reference-leaf { min-height: 19px; padding: 2px 7px; }
 .sidebar entry { margin: 3px 1px 9px; }
 .sidebar expander > title { font-weight: bold; padding: 5px 0; }
 .title { font-weight: bold; padding: 5px 6px; }

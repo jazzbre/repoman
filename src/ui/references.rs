@@ -7,6 +7,7 @@ pub(super) const REFERENCE_GROUPS: [&str; 6] = ["Branches", "Remotes", "Tags", "
 pub(crate) enum ReferenceRow {
     Group(&'static str),
     Folder { group: &'static str, index: usize, depth: u8, end: u16, expanded: bool },
+    Remote { index: usize },
     Reference { index: usize, depth: u8 },
     Submodule { index: usize, depth: u8 },
     ProjectUrl,
@@ -44,6 +45,20 @@ pub(super) fn append_group(
         filtering || toggles.contains(&format!("{group}/{folder}")) != opened_by_default
     };
     push_reference_tree(rows, log, group, &members, expanded);
+    if group == "Remotes" {
+        // A newly configured remote can have no tracking branches to create its folder.
+        for (index, remote) in log.remotes.iter().enumerate() {
+            if pattern.is_some_and(|pattern| !pattern.is_match(&remote.name)) {
+                continue;
+            }
+            let has_folder = members.iter().any(|&member| {
+                references[member].name.strip_prefix(&remote.name).is_some_and(|suffix| suffix.starts_with('/'))
+            });
+            if !has_folder {
+                rows.push(ReferenceRow::Remote { index });
+            }
+        }
+    }
 }
 
 fn reference_order(left: &str, right: &str) -> std::cmp::Ordering {
@@ -112,6 +127,38 @@ fn push_reference_tree(
 mod tests {
     use super::*;
     use crate::vcs::history::Reference;
+    use crate::vcs::remotes::Remote;
+
+    #[test]
+    fn remotes_have_one_row_with_or_without_matching_branches() {
+        let mut history = History::default();
+        history.remotes = ["origin", "orig"].map(|name| Remote { name: name.into(), url: String::new() }).into();
+        history.references = ["origin/main", "origin/work/task"]
+            .map(|name| Reference {
+                group: "Remotes",
+                name: name.into(),
+                target: String::new(),
+                current: false,
+                upstream: None,
+                symbolic: false,
+            })
+            .into();
+        let mut rows = Vec::new();
+        let toggles = HashSet::new();
+        append_group(&mut rows, &history, "Remotes", None, &toggles);
+        assert!(matches!(rows.as_slice(), [
+            ReferenceRow::Folder { depth: 0, expanded: false, .. },
+            ReferenceRow::Remote { index: 1 },
+        ]));
+        rows.clear();
+        let filter = regex::Regex::new("task$").unwrap();
+        append_group(&mut rows, &history, "Remotes", Some(&filter), &toggles);
+        assert!(matches!(rows.as_slice(), [
+            ReferenceRow::Folder { depth: 0, expanded: true, .. },
+            ReferenceRow::Folder { depth: 1, expanded: true, .. },
+            ReferenceRow::Reference { index: 1, depth: 2 },
+        ]));
+    }
 
     #[test]
     fn folders_follow_current_branch_and_filters_reveal_hidden_matches() {

@@ -191,6 +191,7 @@ impl Window {
         let surface = self.surface.borrow();
         match *surface.reference_rows.get(row)? {
             ReferenceRow::Group("Remotes") => Some((None, anchor)),
+            ReferenceRow::Remote { index } => Some((Some(surface.reference_log.as_ref()?.remotes.get(index)?.name.clone()), anchor)),
             ReferenceRow::Folder { group: "Remotes", index, depth: 0, end, .. } => {
                 Some((Some(surface.reference_log.as_ref()?.tree_name("Remotes", index).get(..end as usize)?.to_owned()), anchor))
             }

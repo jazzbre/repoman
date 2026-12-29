@@ -96,6 +96,18 @@ def body():
     wait(lambda: g("remote").splitlines() == ["primary"], "remote removed")
     assert not any(branch.startswith("upstream/") for branch in remote_branches())
 
+    settled()
+    initial_rows = reference_rows()
+    g("remote", "add", "upstream", str(upstream))
+    menu = remote_menu(SECOND_REMOTE)
+    assert labels(menu)[MENU.RemoteFetch] == "Fetch upstream"
+    assert reference_rows() == initial_rows + 1
+    click(menu, MENU.RemoteFetch)
+    wait(lambda: "upstream/main" in remote_branches(), "fetched the empty remote")
+    settled()
+    assert reference_rows() == initial_rows + 1, "duplicate remote after first fetch"
+    g("remote", "remove", "upstream")
+
     g("switch", "-q", "-c", "feature/new")
     command(ID.REFRESH)
     settled()

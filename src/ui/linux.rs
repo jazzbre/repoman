@@ -1778,7 +1778,7 @@ impl Pane {
                 }
             });
             let entries = gtk::Box::new(Vertical, 0);
-            self.group_actions(&section, &entries, group, log.clone());
+            self.group_actions(&section, group, &log);
             self.reference_batch(&entries, log.clone(), indices.into_iter());
             section.set_child(Some(&entries));
             groups.append(&section);
@@ -1803,7 +1803,7 @@ impl Pane {
                     let leaf = path.rsplit('/').next().unwrap_or(path);
                     let arrow = if expanded { "▾" } else { "▸" };
                     let weak = Rc::downgrade(self);
-                    let folder = button(&format!("{arrow}  {leaf}"), move || {
+                    let folder = button("", move || {
                         if let Some(pane) = weak.upgrade() {
                             if !pane.filter.text().is_empty() {
                                 return;
@@ -1816,9 +1816,25 @@ impl Pane {
                             pane.show_references();
                         }
                     });
-                    folder.set_margin_start(i32::from(depth) * 12);
+                    folder.set_child(Some(&reference_content(depth, arrow, leaf)));
+                    folder.update_property(&[gtk::accessible::Property::Label(leaf)]);
+                    folder.update_state(&[gtk::accessible::State::Expanded(Some(expanded))]);
+                    if group == "Remotes" {
+                        if let Some(remote) = log.remotes.iter().find(|remote| remote.name == path) {
+                            self.remote_actions(&folder, remote);
+                        }
+                    }
                     view::folder_keys(&folder, &folder, expanded);
                     entries.append(&folder);
+                    continue;
+                }
+                ReferenceRow::Remote { index } => {
+                    let remote = &log.remotes[index];
+                    let row = reference_content(0, "·", &remote.name);
+                    row.add_css_class("reference-leaf");
+                    row.set_focusable(true);
+                    self.remote_actions(&row, remote);
+                    entries.append(&row);
                     continue;
                 }
                 ReferenceRow::Submodule { index, depth } => {
@@ -1830,7 +1846,6 @@ impl Pane {
             let reference = &log.references[index];
             let group = reference.group;
             let row = gtk::Box::new(Horizontal, 0);
-            row.set_margin_start(i32::from(depth) * 12);
             let icon = if reference.current {
                 "✓"
             }
@@ -1851,11 +1866,12 @@ impl Pane {
             });
             let name =
                 if depth == 0 { &reference.name } else { reference.name.rsplit('/').next().unwrap_or(&reference.name) };
-            let text = label(&format!("  {icon}   {name}"));
+            let text = reference_content(depth, icon, name);
             if reference.current {
                 text.add_css_class("current");
             }
             entry.set_child(Some(&text));
+            entry.update_property(&[gtk::accessible::Property::Label(name)]);
             entry.set_hexpand(true);
             entry.set_tooltip_text(Some(&reference.name));
             row.append(&entry);
