@@ -88,7 +88,13 @@ pub fn exposed(file: &File) -> io::Result<bool> {
 
 pub fn restrict(file: &File) -> io::Result<()> {
     with_owner(file, |owner, _| unsafe {
-        let handle = ReOpenFile(file.as_raw_handle(), WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0);
+        // SetSecurityInfo needs READ_CONTROL as well as WRITE_DAC when disabling inheritance.
+        let handle = ReOpenFile(
+            file.as_raw_handle(),
+            READ_CONTROL | WRITE_DAC,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            0,
+        );
         if handle == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
         }

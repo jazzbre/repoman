@@ -71,7 +71,7 @@ def startup_scan_diff_and_save_overlap():
 
 def key_validation_and_write_locks():
     identity = fixture / "identity.key"
-    write(identity, "Test path\n")
+    write_private_key_fixture(identity)
     hold("keys")
     edit(ID.REPOSITORY_KEYS, "Repository SSH keys", identity)
     entered("keys")

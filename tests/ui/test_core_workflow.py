@@ -58,8 +58,15 @@ def git_commit_stage_and_retry():
 
 
 def keys_by_scope():
+    def global_key_acl():
+        acl = fixture / "key-acl.txt"
+        run("icacls", str(global_key), "/save", str(acl))
+        return acl.read_text(encoding="utf-16-le")
+
     run("attrib", "+H", str(global_key.parent))
     run("attrib", "+H", str(global_key))
+    original_acl = global_key_acl()
+    assert ";;;WD)" in original_acl
     command(ID.GLOBAL_KEYS)
     editor = dialog("Global SSH keys")
     post(editor, 0x111, 302, 0)
@@ -72,12 +79,11 @@ def keys_by_scope():
     answer(permissions, IDCANCEL)
     editor = dialog("Global SSH keys")
     assert text(child(editor, 301)) == str(global_key)
+    assert global_key_acl() == original_acl, "Cancel changed the key permissions"
     answer(editor)
     answer(dialog("SSH key permissions"))
     wait(lambda: saved_library().get("ssh_keys") == [str(global_key)], "fixed key saved")
-    acl = fixture / "key-acl.txt"
-    run("icacls", str(global_key), "/save", str(acl))
-    assert ";;;WD)" not in acl.read_text(encoding="utf-16")
+    assert ";;;WD)" not in global_key_acl()
     edit(ID.WORKSPACE_KEYS, "Workspace SSH keys", workspace_key)
     edit(ID.REPOSITORY_KEYS, "Repository SSH keys", f"{repository_key}\r\n{global_key}")
     wait(lambda: enable(ID.FETCH), "repository keys applied")
@@ -235,8 +241,7 @@ def body():
     write(svn / "a@b.txt", "first selected diff\n")
     write(svn / "other.txt", "left out\n")
     for key in (global_key, workspace_key, repository_key):
-        write(key, "Test identity path only\n")
-        run("icacls", str(key), "/inheritance:r", "/grant:r", run("whoami") + ":F")
+        write_private_key_fixture(key)
     run("icacls", str(global_key), "/grant", "*S-1-1-0:R")
     start_at()
     git_commit_stage_and_retry()

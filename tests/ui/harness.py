@@ -267,6 +267,11 @@ def write(path, content):
     Path(path).write_text(content, encoding="utf-8")
 
 
+def write_private_key_fixture(path):
+    write(path, "Test identity path only\n")
+    run("icacls", str(path), "/inheritance:r", "/grant:r", run("whoami") + ":F")
+
+
 def git_repository(folder, files=None, message="first", branch="main"):
     folder.mkdir(parents=True, exist_ok=True)
     run("git", "init", "-q", "-b", branch, cwd=folder)
